@@ -1,0 +1,138 @@
+import { useState } from 'react'
+import { BookOpen, Brain, Check, Cpu, KeyRound, Layers3, LockKeyhole, Pencil, Plus, Settings2, ShieldCheck, Sparkles, Trash2, Wrench, X } from 'lucide-react'
+
+export type SettingsCapabilities = {
+  model: string
+  configured: boolean
+  agent_actions: Record<string, boolean>
+  tools: { id: string; name: string; description: string; approval_required: boolean; enabled: boolean }[]
+  skills: { id: string; name: string; description: string; tools: string[]; preconditions: string[]; enabled: boolean; installed: boolean; available: boolean; missing_tools: string[]; category?: string; kind?: string }[]
+  skills_enabled: Record<string, boolean>
+  skills_installed: Record<string, boolean>
+  rag: { enabled: boolean; auto_search: boolean; search_limit: number; top_k: number; chunk_size: number; chunk_overlap: number }
+  memory: { enabled: boolean; top_k: number }
+}
+
+export type AgentMemory = { id: string; scope: 'global' | 'project'; project_id: string | null; category: string; content: string; created_at: string; updated_at: string }
+
+type Props = {
+  config: SettingsCapabilities | null
+  apiKeyDraft: string
+  setApiKeyDraft: (value: string) => void
+  settingsBusy: boolean
+  settingsMessage: string
+  onUpdate: (next: SettingsCapabilities) => void
+  onSave: () => void
+  onTest: () => void
+  memories: AgentMemory[]
+  projectId: string
+  projectName: string
+  onCreateMemory: (scope: 'global' | 'project', content: string) => Promise<void>
+  onUpdateMemory: (id: string, content: string) => Promise<void>
+  onDeleteMemory: (id: string) => Promise<void>
+  onClose: () => void
+}
+
+const sections = [
+  { id: 'model', label: '模型与 API', icon: KeyRound },
+  { id: 'tools', label: '工具调用', icon: Wrench },
+  { id: 'skills', label: 'Skills', icon: Layers3 },
+  { id: 'rag', label: '知识库与 RAG', icon: BookOpen },
+  { id: 'memory', label: '记忆', icon: Brain },
+  { id: 'safety', label: '执行与安全', icon: ShieldCheck },
+] as const
+
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+  return <label className="settings-toggle" aria-label={label}>
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)}/>
+    <span className="settings-toggle-track"><i/></span>
+  </label>
+}
+
+export default function SettingsCenter(props: Props) {
+  const [section, setSection] = useState<string>('model')
+  const [memoryDraft, setMemoryDraft] = useState('')
+  const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global')
+  const [memoryBusy, setMemoryBusy] = useState(false)
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null)
+  const [editingMemoryContent, setEditingMemoryContent] = useState('')
+  const config = props.config
+  const updateRag = (key: keyof SettingsCapabilities['rag'], value: boolean | number) => {
+    if (!config) return
+    props.onUpdate({ ...config, rag: { ...config.rag, [key]: value } })
+  }
+  const addMemory = async () => {
+    setMemoryBusy(true)
+    try { await props.onCreateMemory(memoryScope, memoryDraft); setMemoryDraft('') }
+    finally { setMemoryBusy(false) }
+  }
+  const saveMemoryEdit = async () => {
+    if (!editingMemoryId || !editingMemoryContent.trim()) return
+    setMemoryBusy(true)
+    try { await props.onUpdateMemory(editingMemoryId, editingMemoryContent.trim()); setEditingMemoryId(null); setEditingMemoryContent('') }
+    finally { setMemoryBusy(false) }
+  }
+  const title = sections.find(item => item.id === section)?.label || '全面设置'
+
+  return <div className="modal-backdrop settings-backdrop" onClick={props.onClose}>
+    <section className="settings-center" role="dialog" aria-modal="true" aria-label="全面设置" onClick={event => event.stopPropagation()}>
+      <header className="settings-center-header">
+        <div className="settings-center-brand"><span><Settings2 size={17}/></span><div><b>设置</b><small>PerfPilot · 本地工作区</small></div></div>
+        <div className="settings-center-heading"><h2>{title}</h2><p>统一管理 Agent、工具、Skills 与知识库行为。</p></div>
+        <button className="settings-center-close" onClick={props.onClose} aria-label="关闭设置"><X size={17}/></button>
+      </header>
+      <div className="settings-center-body">
+        <nav className="settings-center-nav" aria-label="设置分类">
+          {sections.map(item => { const Icon = item.icon; return <button key={item.id} className={section === item.id ? 'selected' : ''} onClick={() => setSection(item.id)}><Icon size={16}/><span>{item.label}</span>{section === item.id && <i/>}</button> })}
+        </nav>
+        <main className="settings-center-content">
+          {!config ? <div className="settings-center-loading"><span className="settings-spinner"/>正在读取本机设置…</div> : <>
+            {section === 'model' && <div className="settings-section">
+              <div className="settings-section-title"><span className="settings-section-icon"><Sparkles size={17}/></span><div><h3>模型与 API</h3><p>配置用于对话、规划和候选方案生成的模型。</p></div></div>
+              <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? 'DeepSeek 已连接配置' : '尚未配置模型 API'}</b><small>{config.configured ? `当前模型：${config.model}` : '填写 API Key 后可启用模型规划'}</small></div><button className="settings-test-button" onClick={props.onTest} disabled={props.settingsBusy || !config.configured}>{props.settingsBusy ? '验证中…' : '测试连接'}</button></div>
+              <label className="settings-field">API Key<input type="password" autoComplete="new-password" value={props.apiKeyDraft} onChange={event => props.setApiKeyDraft(event.target.value)} placeholder={config.configured ? '密钥已保存在本机；输入新密钥可替换' : '粘贴 DeepSeek API Key'}/><small>密钥写入本地 API 的忽略文件，不会返回到界面。</small></label>
+              <label className="settings-field">模型<select value={config.model} onChange={event => props.onUpdate({ ...config, model: event.target.value })}><option value="deepseek-flash">DeepSeek Flash · 快速任务规划</option><option value="deepseek-v4-pro">DeepSeek V4 Pro · 复杂分析</option></select></label>
+            </div>}
+            {section === 'tools' && <div className="settings-section">
+              <div className="settings-section-title"><span className="settings-section-icon"><Wrench size={17}/></span><div><h3>Agent 工具调用</h3><p>控制 Agent 可以建议和发起哪些动作；设备工具是否可用仍由本机探测决定。</p></div></div>
+              <div className="settings-info-banner"><LockKeyhole size={15}/>所有会执行项目代码的工具仍需要运行授权，并在隔离副本内执行。</div>
+              <div className="settings-capability-list">{config.tools.map(tool => <article className="settings-capability-row" key={tool.id}><div className="settings-capability-icon"><Cpu size={15}/></div><div className="settings-capability-copy"><b>{tool.name}</b><small>{tool.description}</small><code>{tool.id}</code></div><div className="settings-capability-meta">{tool.approval_required && <span>需运行授权</span>}<Toggle label={`启用${tool.name}`} checked={config.agent_actions[tool.id] ?? tool.enabled} onChange={enabled => props.onUpdate({ ...config, agent_actions: { ...config.agent_actions, [tool.id]: enabled } })}/></div></article>)}</div>
+            </div>}
+            {section === 'skills' && <div className="settings-section">
+              <div className="settings-section-title"><span className="settings-section-icon"><Layers3 size={17}/></span><div><h3>Skills</h3><p>启用的 Skill 才会进入能力路由，并可在 SkillHub 中打开。</p></div></div>
+              <div className="settings-capability-list">{config.skills.filter(skill => skill.installed).map(skill => <article className="settings-capability-row" key={skill.id}><div className="settings-capability-icon"><Layers3 size={15}/></div><div className="settings-capability-copy"><b>{skill.name}</b><small>{skill.description}</small><code>{skill.category || skill.id} · 工具：{skill.tools.join(', ') || 'Agent 分析'}</code>{skill.missing_tools.length > 0 && <em>本机缺少：{skill.missing_tools.join(', ')}</em>}</div><div className="settings-capability-meta"><span className={skill.available ? 'settings-capability-ready' : 'settings-capability-missing'}>{skill.available ? '设备可用' : '缺少工具'}</span><Toggle label={`启用 Skill：${skill.name}`} checked={config.skills_enabled[skill.id] ?? skill.enabled} onChange={enabled => props.onUpdate({ ...config, skills_enabled: { ...config.skills_enabled, [skill.id]: enabled } })}/></div></article>)}</div>
+              <p className="settings-safety-note">共安装 {config.skills.filter(skill => skill.installed).length} 项技能。添加或卸载技能请前往左侧 SkillHub 商店。</p>
+            </div>}
+            {section === 'rag' && <div className="settings-section">
+              <div className="settings-section-title"><span className="settings-section-icon"><BookOpen size={17}/></span><div><h3>知识库与 RAG</h3><p>设定联网检索、项目资料切片和 Agent 取回上下文的范围。</p></div></div>
+              <div className="settings-preference-row"><div><b>启用项目知识库</b><small>让对话、规划与候选生成检索已保存资料。</small></div><Toggle label="启用项目知识库" checked={config.rag.enabled} onChange={value => updateRag('enabled', value)}/></div>
+              <div className="settings-preference-row"><div><b>优化时自动联网搜索</b><small>开始自动优化时搜索并保存公开技术资料。</small></div><Toggle label="优化时自动联网搜索" checked={config.rag.auto_search} onChange={value => updateRag('auto_search', value)}/></div>
+              <div className="settings-number-grid">
+                <label className="settings-field">每次联网搜索结果<input type="number" min={1} max={10} value={config.rag.search_limit} onChange={event => updateRag('search_limit', Number(event.target.value))}/><small>范围：1–10</small></label>
+                <label className="settings-field">每次取回资料数<input type="number" min={1} max={8} value={config.rag.top_k} onChange={event => updateRag('top_k', Number(event.target.value))}/><small>范围：1–8</small></label>
+                <label className="settings-field">知识切片字符数<input type="number" min={500} max={8000} step={100} value={config.rag.chunk_size} onChange={event => updateRag('chunk_size', Number(event.target.value))}/><small>范围：500–8000</small></label>
+                <label className="settings-field">相邻切片重叠<input type="number" min={0} max={1200} step={20} value={config.rag.chunk_overlap} onChange={event => updateRag('chunk_overlap', Number(event.target.value))}/><small>必须小于切片长度</small></label>
+              </div>
+            </div>}
+            {section === 'safety' && <div className="settings-section">
+              <div className="settings-section-title"><span className="settings-section-icon"><ShieldCheck size={17}/></span><div><h3>执行与安全</h3><p>本地代码运行和项目数据处理的固定保护规则。</p></div></div>
+              <div className="settings-safety-list"><article><Check size={16}/><div><b>运行项目命令前需授权</b><small>Agent 的工具建议不能绕过界面授权。</small></div><span>始终启用</span></article><article><Check size={16}/><div><b>在隔离项目副本中实验</b><small>候选修改不会覆盖导入的原始项目。</small></div><span>始终启用</span></article><article><Check size={16}/><div><b>排除密钥和敏感文件</b><small>导入快照与文件上下文过滤常见凭据文件。</small></div><span>始终启用</span></article></div>
+              <p className="settings-safety-note">这些保护项不可在设置中关闭。工具调用和 Skill 的开关不会授予额外的本机权限。</p>
+            </div>}
+            {section === 'memory' && <div className="settings-section memory-settings">
+              <div className="settings-section-title"><span className="settings-section-icon"><Brain size={17}/></span><div><h3>长期记忆</h3><p>只保存你明确指定的偏好与项目决策，并在后续相关对话中带入上下文。</p></div></div>
+              <div className="settings-preference-row"><div><b>自动召回记忆</b><small>优先加载当前项目记忆，再加载全局偏好。当前请求始终优先。</small></div><Toggle label="自动召回记忆" checked={config.memory.enabled} onChange={value => props.onUpdate({ ...config, memory: { ...config.memory, enabled: value } })}/></div>
+              <label className="settings-field memory-limit">每次最多召回<input type="number" min={1} max={30} value={config.memory.top_k} onChange={event => props.onUpdate({ ...config, memory: { ...config.memory, top_k: Number(event.target.value) } })}/><small>1–30 条，范围包含全局与项目记忆</small></label>
+              <div className="memory-create"><div><b>添加一条记忆</b><small>例如：回答优先用中文，并区分实测结果与推测。</small></div><div className="memory-create-form"><select value={memoryScope} onChange={event => setMemoryScope(event.target.value as 'global' | 'project')} aria-label="记忆范围"><option value="global">全局偏好</option><option value="project" disabled={!props.projectId}>{props.projectName ? `项目 · ${props.projectName}` : '当前项目'}</option></select><textarea value={memoryDraft} onChange={event => setMemoryDraft(event.target.value)} maxLength={2000} placeholder="写下希望 Agent 后续记住的内容…"/><button className="settings-save" disabled={!memoryDraft.trim() || memoryBusy || (memoryScope === 'project' && !props.projectId)} onClick={() => void addMemory()}><Plus size={14}/>{memoryBusy ? '保存中…' : '保存记忆'}</button></div></div>
+              <div className="memory-list-heading"><b>已保存的记忆</b><span>{props.memories.length} 条</span></div>
+              <div className="memory-list">{props.memories.map(memory => <article className="memory-row" key={memory.id}><span className="memory-scope-icon"><Brain size={14}/></span><div><div className="memory-meta"><b>{memory.scope === 'global' ? '全局偏好' : '项目决策'}</b><span>{memory.category}</span></div>{editingMemoryId === memory.id ? <textarea className="memory-edit-input" value={editingMemoryContent} maxLength={2000} onChange={event => setEditingMemoryContent(event.target.value)} autoFocus/> : <p>{memory.content}</p>}<small>{new Date(memory.updated_at).toLocaleString()}</small></div><div className="memory-row-actions">{editingMemoryId === memory.id ? <><button aria-label="保存记忆修改" title="保存" disabled={!editingMemoryContent.trim() || memoryBusy} onClick={() => void saveMemoryEdit()}><Check size={14}/></button><button aria-label="取消编辑" title="取消" onClick={() => { setEditingMemoryId(null); setEditingMemoryContent('') }}><X size={14}/></button></> : <button aria-label="编辑记忆" title="编辑记忆" onClick={() => { setEditingMemoryId(memory.id); setEditingMemoryContent(memory.content) }}><Pencil size={14}/></button>}<button aria-label="删除这条记忆" title="删除记忆" onClick={() => void props.onDeleteMemory(memory.id)}><Trash2 size={14}/></button></div></article>)}{props.memories.length === 0 && <div className="memory-empty"><Brain size={20}/><b>还没有保存的记忆</b><span>在聊天中使用“记住：…”或在这里添加。</span></div>}</div>
+              <p className="settings-safety-note">记忆保存在本机数据库。召回时会随项目上下文发送给已配置的模型；请勿保存 API Key、密码等秘密。</p>
+            </div>}
+            {props.settingsMessage && <div className="settings-center-message">{props.settingsMessage}</div>}
+          </>}
+        </main>
+      </div>
+      <footer className="settings-center-footer"><span>设置保存在 PerfPilot 本机</span><div><button className="settings-cancel" onClick={props.onClose}>关闭</button><button className="settings-save" onClick={props.onSave} disabled={!config || props.settingsBusy}>{props.settingsBusy ? '正在保存…' : '保存设置'}</button></div></footer>
+    </section>
+  </div>
+}

@@ -1,0 +1,57 @@
+.cuda-lab-shell { display: grid; gap: 16px; margin: 16px 0 24px; }
+.app-shell[data-module="CUDA 优化台"] .chat-home, .app-shell[data-module="CUDA 优化台"] .agent-conversation, .app-shell[data-module="CUDA 优化台"] .agent-trial-panel { display: none; }
+.work-mode[data-module="CUDA 优化台"] .agent-conversation, .work-mode[data-module="CUDA 优化台"] .agent-trial-panel { display: none; }
+.work-mode[data-module="CUDA 优化台"] .page-content, .agent-mode[data-module="CUDA 优化台"] .page-content { display: block; overflow: auto; }
+.work-mode[data-module="CUDA 优化台"] .module-screen, .agent-mode[data-module="CUDA 优化台"] .module-screen { display: block; min-height: 100%; overflow: visible; }
+.work-mode[data-module="CUDA 优化台"] .optimizer-workbench { display: grid; }
+.cuda-lab-hero { position: relative; min-height: 166px; display: flex; align-items: center; justify-content: space-between; gap: 24px; overflow: hidden; padding: 25px 28px; background: radial-gradient(ellipse at 88% 5%, rgb(84 143 114 / 18%), transparent 40%), linear-gradient(120deg, #222927, #202323 70%); border: 1px solid #424d47; border-radius: 12px; }
+.cuda-lab-hero::after { content: ''; position: absolute; width: 250px; height: 250px; right: 116px; top: -138px; border: 1px solid rgb(142 200 169 / 9%); border-radius: 50%; box-shadow: 0 0 0 28px rgb(142 200 169 / 3%), 0 0 0 58px rgb(142 200 169 / 2%); pointer-events: none; }
+.cuda-lab-hero-main { position: relative; z-index: 1; max-width: 700px; }
+.cuda-lab-eyebrow { display: inline-flex; align-items: center; gap: 7px; color: #a5d9bd; font: 10px 'DM Mono', monospace; letter-spacing: 1.2px; }
+.cuda-lab-hero h2 { margin: 12px 0 8px; color: #edf1ee; font-size: 23px; letter-spacing: -.55px; }
+.cuda-lab-hero p { max-width: 680px; color: #a6afaa; font-size: 12px; line-height: 1.7; }
+.cuda-lab-chip { position: relative; z-index: 1; min-width: 154px; display: flex; align-items: center; gap: 10px; padding: 11px 13px; background: rgb(28 33 31 / 84%); border: 1px solid #414a45; border-radius: 9px; }
+.cuda-lab-chip > span { width: 8px; height: 8px; background: #d1a775; border-radius: 50%; box-shadow: 0 0 10px rgb(209 167 117 / 35%); }
+.cuda-lab-chip > span.ready { background: #84d5aa; box-shadow: 0 0 10px rgb(132 213 170 / 65%); }
+.cuda-lab-chip b, .cuda-lab-chip small { display: block; }
+.cuda-lab-chip b { color: #e4e9e6; font-size: 12px; }
+.cuda-lab-chip small { margin-top: 4px; color: #929c96; font-size: 10px; }
+.cuda-lab-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.cuda-lab-overview article { min-width: 0; min-height: 92px; display: flex; flex-direction: column; justify-content: center; padding: 13px 15px; background: #202323; border: 1px solid #373d3b; border-radius: 9px; }
+.cuda-lab-overview small { color: #929c96; font-size: 10px; }
+.cuda-lab-overview b { overflow: hidden; margin-top: 7px; color: #e5eae7; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.cuda-lab-overview span { overflow: hidden; margin-top: 5px; color: #87918b; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.cuda-lab-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(270px, .7fr); align-items: start; gap: 14px; }
+.cuda-lab-card { min-width: 0; padding: 18px; background: #202323; border: 1px solid #393f3d; border-radius: 10px; }
+.cuda-lab-card-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 17px; }
+.cuda-lab-card-heading > span { width: 33px; height: 33px; display: grid; place-items: center; color: #a2d9bd; background: #2b3832; border: 1px solid #43574b; border-radius: 8px; }
+.cuda-lab-card-heading h3, .cuda-lab-flow h3 { color: #e8ece9; font-size: 14px; }
+.cuda-lab-card-heading p { margin-top: 4px; color: #939d97; font-size: 10px; line-height: 1.5; }
+.cuda-lab-source .module-field { margin: 11px 0; color: #c2cac5; font-size: 11px; }
+.cuda-lab-source .module-field input, .cuda-lab-source .module-field textarea, .cuda-lab-source .module-field select { color: #e1e7e3; background: #191b1c; border: 1px solid #3e4542; border-radius: 6px; }
+.cuda-lab-source .module-field input:focus, .cuda-lab-source .module-field textarea:focus, .cuda-lab-source .module-field select:focus { border-color: #75b995; outline: 0; }
+.cuda-lab-inline-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.cuda-lab-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
+.cuda-lab-actions .primary, .cuda-lab-actions .quiet-button { min-height: 36px; font-size: 11px; }
+.cuda-lab-flow { padding: 20px; }
+.cuda-lab-flow > h3 { margin: 9px 0 16px; font-size: 16px; }
+.cuda-lab-steps { display: grid; gap: 3px; margin: 10px 0 18px; }
+.cuda-lab-steps > div { position: relative; display: flex; align-items: flex-start; gap: 11px; padding: 8px 0; }
+.cuda-lab-steps > div:not(:last-child)::after { position: absolute; content: ''; left: 13px; top: 33px; bottom: -3px; width: 1px; background: #3b4640; }
+.cuda-lab-steps i { position: relative; z-index: 1; width: 27px; height: 27px; flex: 0 0 auto; display: grid; place-items: center; color: #a1dabc; background: #2a3530; border: 1px solid #45564c; border-radius: 50%; font: 10px 'DM Mono', monospace; font-style: normal; }
+.cuda-lab-steps b, .cuda-lab-steps small { display: block; }
+.cuda-lab-steps b { margin-top: 1px; color: #dfe5e1; font-size: 11px; }
+.cuda-lab-steps small { margin-top: 4px; color: #909a94; font-size: 10px; line-height: 1.45; }
+.cuda-lab-main-action { width: 100%; min-height: 39px; font-size: 11px; }
+.cuda-lab-main-action > svg:last-child { margin-left: auto; }
+.cuda-lab-lock-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px; color: #b5d4c2; background: #28322d; border: 1px solid #405148; border-radius: 7px; font-size: 10px; line-height: 1.55; }
+.cuda-lab-lock-note svg { flex: 0 0 auto; color: #9bd8b8; }
+.cuda-lab-empty { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; background: #202323; border: 1px dashed #46504b; border-radius: 11px; }
+.cuda-lab-empty-icon { width: 48px; height: 48px; display: grid; place-items: center; color: #9cdbba; background: #2a3731; border: 1px solid #40584a; border-radius: 13px; }
+.cuda-lab-empty h3 { margin: 14px 0 7px; color: #e5eae7; font-size: 15px; }
+.cuda-lab-empty p { max-width: 490px; margin-bottom: 16px; color: #9aa39e; font-size: 11px; line-height: 1.65; }
+.optimizer-fixed-target { display: flex; align-items: center; gap: 8px; padding: 9px 12px; color: #b7ddc8; background: #28342e; border: 1px solid #465d50; border-radius: 8px; font-size: 11px; }
+.optimizer-fixed-target svg { color: #9bdcba; }
+.optimizer-fixed-target b { margin-left: auto; color: #e1f2e8; font-size: 11px; }
+@media (max-width: 900px) { .cuda-lab-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cuda-lab-grid { grid-template-columns: 1fr; } }
+@media (max-width: 620px) { .cuda-lab-hero { align-items: flex-start; flex-direction: column; padding: 20px; } .cuda-lab-hero h2 { font-size: 19px; } .cuda-lab-chip { align-self: stretch; } .cuda-lab-overview { grid-template-columns: 1fr 1fr; gap: 7px; } .cuda-lab-overview article { min-height: 80px; padding: 10px; } .cuda-lab-inline-fields { grid-template-columns: 1fr; gap: 0; } }

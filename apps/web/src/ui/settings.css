@@ -1,0 +1,17 @@
+.nav-item.settings{width:100%;border:0;background:transparent;text-align:left}
+.settings-modal{width:min(460px,calc(100vw - 32px))}
+.settings-provider{display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:7px;padding:11px 12px;border:1px solid #303936;border-radius:6px;background:#1a201e;color:#cbd4ce;font-size:10px}
+.settings-provider small{color:#85918a;font-size:9px}
+.settings-led{height:6px;width:6px;border-radius:50%;background:#d2a657}
+.settings-led.on{background:#8be0b9;box-shadow:0 0 8px #8be0b966}
+.settings-modal select{height:35px;padding:0 9px;font:10px 'DM Sans';color:#dce5dc;background:#0c100e;border:1px solid #313a33;border-radius:5px;outline:0}
+.settings-modal select:focus{border-color:#709681}
+.settings-message{margin-top:12px;padding:9px 10px;border:1px solid #35443a;border-radius:5px;background:#1b241f;color:#bde7ce;font-size:9px;line-height:1.5}
+.settings-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:17px}
+.settings-actions .primary{height:33px;font-size:9px}
+.settings-actions .quiet-button{height:33px;font-size:9px}
+.modal input[type=file]{font:9px 'DM Sans';padding:7px}
+.modal input[type=file]::file-selector-button{margin-right:8px;padding:5px 8px;border:1px solid #44504a;border-radius:4px;background:#2b3230;color:#cad5cf;font:9px 'DM Sans'}
+.import-divider{display:flex;align-items:center;gap:9px;margin:16px 0 11px;color:#78847e;font-size:8px}
+.import-divider:before,.import-divider:after{content:'';height:1px;flex:1;background:#39403d}
+.quiet-button.wide{width:100%;justify-content:center;margin-top:10px}

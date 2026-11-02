@@ -1,0 +1,16 @@
+.perfpilot/
+tmp/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+apps/web/node_modules/
+apps/web/dist/
+apps/web/tsconfig.tsbuildinfo
+**/artifacts/
+examples/vision_armor/model/*.onnx
+examples/vision_armor/media/*
+!examples/vision_armor/media/.gitkeep
+
+.env
+.env.*
+!.env.example

@@ -1,0 +1,20 @@
+.patch-review{margin-top:14px;padding:13px;border:1px solid #3b4841;border-radius:6px;background:linear-gradient(145deg,#242b28,#202423)}
+.patch-review-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.patch-review-head>div{display:grid;gap:4px}
+.patch-review-head b{display:flex;align-items:center;gap:6px;font-size:10px;color:#dce6e0}
+.patch-review-head b svg{color:#93ddb8}
+.patch-review-head small{font-size:8px;color:#87948c}
+.patch-state{flex:0 0 auto;padding:4px 7px;border:1px solid #414a45;border-radius:12px;color:#9aa69f;font:7px 'DM Mono'}
+.patch-state.proposed{border-color:#766540;background:#393326;color:#e3c98a}
+.patch-state.applied{border-color:#4d705d;background:#293a31;color:#a8e3c2}
+.patch-regenerate{height:25px;flex:0 0 auto;padding:0 8px;font-size:8px}
+.patch-empty{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:13px;padding-top:10px;border-top:1px solid #343c38}
+.patch-empty>span{color:#9ba7a0;font-size:8px;line-height:1.5}
+.patch-empty .quiet-button{height:29px;white-space:nowrap;font-size:8px}
+.patch-title{margin-top:13px;color:#dce5df;font-size:10px}
+.patch-summary{margin-top:5px;color:#9eaaa3;font-size:9px;line-height:1.6;white-space:pre-wrap}
+.patch-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.patch-files span{display:flex;align-items:center;gap:5px;padding:4px 6px;border:1px solid #3a4940;border-radius:4px;background:#28312c;color:#b9d8c7;font:7px 'DM Mono'}
+.patch-diff{max-height:280px;overflow:auto;margin:10px 0 0;padding:10px 11px;border:1px solid #343d38;border-radius:5px;background:#191d1b;color:#bac6bf;font:8px/1.6 'DM Mono';white-space:pre}
+.patch-approve{height:31px;margin-top:10px;font-size:8px}
+@media(max-width:900px){.patch-empty{align-items:flex-start;flex-direction:column}.patch-empty .quiet-button{align-self:flex-end}}
