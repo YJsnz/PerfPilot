@@ -11,7 +11,7 @@ type KnowledgeSource = { id: string; query: string; title: string; url: string; 
 type Props = {
   taskId: string
   goal: string
-  experimentBudget?: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number }
+  experimentBudget?: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number; adaptive_extra_samples?: number; adaptive_cv_threshold_percent?: number }
   patchProposal: PatchProposal | null
   patchStatus: string
   patchBusy: boolean
@@ -93,6 +93,7 @@ export default function OptimizationWorkbench(props: Props) {
   const iterationBudget = optimization?.max_iterations ?? props.experimentBudget?.candidate_iterations ?? 5
   const sampleBudget = optimization?.samples_per_candidate ?? props.experimentBudget?.samples_per_candidate ?? 5
   const warmupBudget = optimization?.warmup_runs ?? props.experimentBudget?.warmup_runs ?? 1
+  const adaptiveExtraBudget = props.experimentBudget?.adaptive_extra_samples ?? 0
 
   return <section className="optimizer-workbench">
     <header className="optimizer-header">
@@ -146,8 +147,8 @@ export default function OptimizationWorkbench(props: Props) {
           </div>
           <div className={`optimizer-pipeline ${active ? 'is-active' : ''}`}>
             {[
-              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `${sampleBudget} 次测量`], ['profiling', '定位热点', 'cProfile'],
-              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + ${sampleBudget} 次`]
+              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `至少 ${sampleBudget} 次`], ['profiling', '定位热点', 'cProfile'],
+              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + 至多 ${sampleBudget + adaptiveExtraBudget} 次`]
             ].map(([key, title, subtitle], index) => {
               const currentIndex = active ? (['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(optimization?.stage || '')) : terminal ? 5 : -1
               const done = terminal || index < currentIndex
@@ -160,7 +161,7 @@ export default function OptimizationWorkbench(props: Props) {
             })}
           </div>
           {active && <div className="optimizer-progress-track"><i style={{ width: `${Math.max(8, Math.min(100, ((optimization?.iteration || 0) / (optimization?.max_iterations || 5)) * 100))}%` }}/></div>}
-          <p className="optimizer-loop-note">每个候选都要通过输出一致性校验，并比当前最佳快至少 2%。连续两轮没有验证出更快且正确的候选、违反硬约束、关键证据不足或完成 5 轮后自动停止；最佳版本保留在隔离副本中。</p>
+          <p className="optimizer-loop-note">每个候选都要通过输出一致性校验，并比当前最佳快至少 2%。连续两轮没有验证出更快且正确的候选、违反硬约束、关键证据不足或完成 {iterationBudget} 轮后自动停止；最佳版本保留在隔离副本中。</p>
           {optimization?.stop_reason && <div className="optimizer-stop-reason"><Clock3 size={15}/>{optimization.stop_reason === 'iteration_limit' ? '已完成全部 5 轮候选搜索。' : optimization.stop_reason === 'user_cancelled' ? '自动优化已按请求停止；当前最佳版本已保留，未验证候选已丢弃。' : optimization.stop_reason === 'hard_constraint_violation' ? '候选违反已确认的硬约束，后续搜索已立即停止并保留当前最佳版本。' : optimization.stop_reason === 'environment_drift' ? '候选运行环境与基线不一致，结果不可比较；搜索已停止并保留当前最佳版本。' : optimization.stop_reason === 'insufficient_evidence' ? '指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本；请补充可验证的测量配置后重试。' : optimization.stop_reason === 'two_rounds_without_improvement' && generationFailedTwice ? 'Agent 连续两轮未能生成有效候选，已保留当前最佳版本。' : optimization.stop_reason === 'two_rounds_without_improvement' ? '连续两轮没有验证出更快且正确的方案，已保留当前最佳版本。' : optimization.stop_reason === 'no_safe_candidate' ? 'Agent 未找到更多安全、可验证的优化改动。' : optimization.stop_reason}</div>}
           {optimization?.error && <div className="optimizer-error">{optimization.error}</div>}
         </section>
@@ -203,7 +204,7 @@ export default function OptimizationWorkbench(props: Props) {
 
         <section className="optimizer-control-card">
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
-          <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、{sampleBudget} 次有效测量。你不需要提供测量结果。</p>
+          <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、至少 {sampleBudget} 次测量，CV 高于 {props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 {adaptiveExtraBudget} 次。你不需要提供测量结果。</p>
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机执行</b><small>一次批准本轮自动迭代。代码在隔离副本内运行。</small></span></label>
           {active ? <button className="optimizer-cancel" onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}><Square size={14}/>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</button> : <button className="optimizer-start" onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
             {terminal ? <><RotateCcw size={16}/>重新开始自动优化</> : <><Play size={16}/>批准并开始自动优化</>}<ArrowRight size={16}/>

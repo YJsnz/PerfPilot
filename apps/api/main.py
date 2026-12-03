@@ -2480,12 +2480,17 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
     workload = dict(workload) if isinstance(workload, dict) else {}
     budget = source.get("experiment_budget")
     budget = dict(budget) if isinstance(budget, dict) else {}
-    budget_defaults = {"candidate_iterations": 5, "samples_per_candidate": 5, "warmup_runs": 1}
+    budget_defaults = {"candidate_iterations": 5, "samples_per_candidate": 5, "warmup_runs": 1,
+                       "adaptive_extra_samples": 0}
     for key, default in budget_defaults.items():
         value = budget.get(key, default)
         budget[key] = value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 20 else default
     budget["candidate_iterations"] = max(1, budget["candidate_iterations"])
     budget["samples_per_candidate"] = max(1, budget["samples_per_candidate"])
+    extra_samples = budget.get("adaptive_extra_samples", 0)
+    budget["adaptive_extra_samples"] = extra_samples if isinstance(extra_samples, int) and not isinstance(extra_samples, bool) and 0 <= extra_samples <= 10 else 0
+    threshold = budget.get("adaptive_cv_threshold_percent", 5.0)
+    budget["adaptive_cv_threshold_percent"] = threshold if isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and 0 < threshold <= 50 else 5.0
 
     return {**source,
             "schema_version": OPTIMIZATION_SPEC_VERSION,
@@ -2826,9 +2831,14 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     errors.extend(validate_command(command))
     timeout = config.get("timeout_seconds", 60)
     runs = config.get("measure_runs", 3)
+    adaptive_extra_runs = config.get("adaptive_extra_runs", 0)
     warmups = config.get("warmup_runs", 1)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= MAX_RUN_SECONDS: errors.append(f"timeout_seconds must be between 1 and {MAX_RUN_SECONDS}")
     if not isinstance(runs, int) or isinstance(runs, bool) or not 1 <= runs <= MAX_MEASURE_RUNS: errors.append(f"measure_runs must be between 1 and {MAX_MEASURE_RUNS}")
+    if not isinstance(adaptive_extra_runs, int) or isinstance(adaptive_extra_runs, bool) or not 0 <= adaptive_extra_runs <= 10: errors.append("adaptive_extra_runs must be between 0 and 10")
+    elif isinstance(runs, int) and runs + adaptive_extra_runs > MAX_MEASURE_RUNS: errors.append(f"measure_runs plus adaptive_extra_runs must not exceed {MAX_MEASURE_RUNS}")
+    threshold = config.get("adaptive_cv_threshold_percent", 5.0)
+    if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
     if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, stdout_numeric, peak_memory_mb, or vision_fps")
@@ -3164,6 +3174,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
+    adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
+    max_runs = runs + adaptive_extra_runs
+    cv_threshold = float(config.get("adaptive_cv_threshold_percent", 5.0))
     samples = []
     wall_clock_samples = []
     output_fingerprints: list[str] = []
@@ -3181,7 +3194,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "unverified" if reference_environment_signature is None else
                          "comparable" if environment_signature == reference_environment_signature else
                          "environment_drift")
-    for index in range(config["warmup_runs"] + runs):
+    index = 0
+    while index < config["warmup_runs"] + max_runs:
         if cancel_event and cancel_event.is_set():
             cancelled = True
             break
@@ -3245,7 +3259,15 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 errors.append({"run": index, "error": error, **result})
                 break
             samples.append(value)
-    valid = len(samples) == runs and not errors
+            if len(samples) >= runs:
+                if not adaptive_extra_runs or len(samples) >= max_runs:
+                    break
+                mean = statistics.fmean(samples)
+                cv = statistics.pstdev(samples) / abs(mean) * 100 if mean else None
+                if len(samples) >= max(runs, 3) and cv is not None and cv <= cv_threshold:
+                    break
+        index += 1
+    valid = len(samples) >= runs and not errors
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
@@ -3255,9 +3277,10 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
     metric_status = ("unavailable" if not valid else
                      "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_process_rss"} else
-                     "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and len(output_metric_evidence) == runs else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and len(output_metric_evidence) == len(samples) else
                      "inconclusive")
-    resources_complete = len(process_resource_samples) == runs and all(item.get("status") == "measured" for item in process_resource_samples)
+    sample_count = len(samples)
+    resources_complete = len(process_resource_samples) == sample_count and all(item.get("status") == "measured" for item in process_resource_samples)
     cpu_times = [item["cpu_time_seconds"] for item in process_resource_samples if item.get("cpu_time_seconds") is not None]
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
@@ -3267,14 +3290,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     constraint_checks: dict[str, dict[str, Any]] = {}
     max_runtime = constraints.get("max_runtime_ms")
     if max_runtime is not None:
-        measured = len(wall_clock_samples) == runs and all(value is not None for value in wall_clock_samples)
+        measured = len(wall_clock_samples) == sample_count and all(value is not None for value in wall_clock_samples)
         actual = max(wall_clock_samples) if measured else None
         constraint_checks["max_runtime_ms"] = {"status": "passed" if measured and actual <= max_runtime else
                                                 "violated" if measured else "unavailable",
                                                 "limit": max_runtime, "actual_max": actual, "unit": "ms"}
     max_memory = constraints.get("max_memory_mb")
     if max_memory is not None:
-        measured = len(rss_values) == runs
+        measured = len(rss_values) == sample_count
         actual = max(rss_values) if measured else None
         constraint_checks["max_memory_mb"] = {"status": "passed" if measured and actual <= max_memory else
                                                "violated" if measured else "unavailable",
@@ -3287,27 +3310,35 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "inconclusive" if any(status in {"unavailable", "unsupported"} for status in check_statuses) else
                          "passed" if check_statuses else "not_configured")
     resource_metrics = {
-        "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == runs else "unavailable",
-                             "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == runs else None},
-        "peak_rss_mb": {"status": "measured" if resources_complete and len(rss_values) == runs else "unavailable",
+        "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == sample_count else "unavailable",
+                             "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == sample_count else None},
+        "peak_rss_mb": {"status": "measured" if resources_complete and len(rss_values) == sample_count else "unavailable",
                          "unit": "MiB", "samples": rss_values,
-                         "median": statistics.median(rss_values) if len(rss_values) == runs else None,
-                         "peak": max(rss_values) if len(rss_values) == runs else None},
-        "read_bytes": {"status": "measured" if len(io_read_values) == runs else "unavailable", "unit": "bytes",
-                        "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == runs else None},
-        "write_bytes": {"status": "measured" if len(io_write_values) == runs else "unavailable", "unit": "bytes",
-                         "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == runs else None},
+                         "median": statistics.median(rss_values) if len(rss_values) == sample_count else None,
+                         "peak": max(rss_values) if len(rss_values) == sample_count else None},
+        "read_bytes": {"status": "measured" if len(io_read_values) == sample_count else "unavailable", "unit": "bytes",
+                        "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == sample_count else None},
+        "write_bytes": {"status": "measured" if len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
+                         "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == sample_count else None},
         "io_counter_kind": io_counter_kinds[0] if len(io_counter_kinds) == 1 else ", ".join(io_counter_kinds) if io_counter_kinds else None,
     }
     sample_mean = statistics.fmean(samples) if valid else None
     sample_stddev = statistics.pstdev(samples) if valid else None
+    measured_cv = (sample_stddev / abs(sample_mean) * 100
+                   if sample_stddev is not None and sample_mean else None)
+    adaptive_status = ("disabled" if adaptive_extra_runs == 0 else
+                       "sample_failed" if errors else
+                       "noise_within_threshold" if len(samples) >= max(runs, 3) and measured_cv is not None and measured_cv <= cv_threshold else
+                       "extra_sample_budget_exhausted")
     sample_summary = {"count": len(samples) if valid else 0,
                       "mean": sample_mean,
                       "min": min(samples) if valid else None,
                       "max": max(samples) if valid else None,
                       "population_stddev": sample_stddev,
-                      "coefficient_variation_percent": (sample_stddev / abs(sample_mean) * 100
-                                                        if sample_stddev is not None and sample_mean else None)}
+                      "coefficient_variation_percent": measured_cv,
+                      "adaptive_cv_threshold_percent": cv_threshold,
+                      "adaptive_extra_samples_used": max(0, len(samples) - runs),
+                      "adaptive_status": adaptive_status}
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "benchmark_environment": benchmark_environment,
@@ -3318,9 +3349,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                               "warmup_completed": warmup_completed,
                               "warmup_failed": max(0, warmup_attempted - warmup_completed),
                               "measurements_requested": runs,
+                              "measurements_maximum": max_runs,
                               "measurements_attempted": measurement_attempted,
                               "measurements_completed": len(samples),
                               "measurements_failed": max(0, measurement_attempted - len(samples)),
+                              "adaptive_status": adaptive_status,
                               "failures": [{"run": item.get("run"),
                                             "phase": "warmup" if isinstance(item.get("run"), int) and item["run"] < config["warmup_runs"] else "measurement",
                                             "reason": item.get("error") or item.get("stderr", "")[:500] or "runner failed",
@@ -3512,6 +3545,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
     config = json.loads(config_rows[0]["config_json"])
     config["warmup_runs"] = int(state.get("warmup_runs", config.get("warmup_runs", 1)))
     config["measure_runs"] = int(state.get("samples_per_candidate", config.get("measure_runs", 5)))
+    config["adaptive_extra_runs"] = int(state.get("adaptive_extra_samples", 0))
+    config["adaptive_cv_threshold_percent"] = float(state.get("adaptive_cv_threshold_percent", 5.0))
     max_iterations = int(state.get("max_iterations", 5))
     state.setdefault("iterations", [])
     best_root = source_root
@@ -3784,11 +3819,17 @@ def autonomous_optimization_worker(task_id: str) -> None:
 
 def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
                                  execution_target: str = "cpu", samples_per_candidate: int = 5,
-                                 warmup_runs: int = 1) -> dict[str, Any]:
+                                 warmup_runs: int = 1, adaptive_extra_samples: int = 0,
+                                 adaptive_cv_threshold_percent: float = 5.0) -> dict[str, Any]:
     if not 1 <= max_iterations <= 20: raise ValueError("candidate_iterations must be between 1 and 20")
     if not 1 <= samples_per_candidate <= MAX_MEASURE_RUNS: raise ValueError(f"samples_per_candidate must be between 1 and {MAX_MEASURE_RUNS}")
     if not 0 <= warmup_runs <= 5: raise ValueError("warmup_runs must be between 0 and 5")
-    planned_measurements = (max_iterations + 1) * (samples_per_candidate + warmup_runs)
+    if not 0 <= adaptive_extra_samples <= 10: raise ValueError("adaptive_extra_samples must be between 0 and 10")
+    if samples_per_candidate + adaptive_extra_samples > MAX_MEASURE_RUNS:
+        raise ValueError(f"samples_per_candidate plus adaptive extras must not exceed {MAX_MEASURE_RUNS}")
+    if not isinstance(adaptive_cv_threshold_percent, (int, float)) or isinstance(adaptive_cv_threshold_percent, bool) or not 0 < adaptive_cv_threshold_percent <= 50:
+        raise ValueError("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
+    planned_measurements = (max_iterations + 1) * (samples_per_candidate + adaptive_extra_samples + warmup_runs)
     if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
         raise ValueError(f"confirmed experiment budget exceeds {MAX_OPTIMIZATION_MEASUREMENTS} total baseline/candidate measurements")
     with OPTIMIZER_LOCK:
@@ -3800,6 +3841,8 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
             write_optimization_state(task_id, existing)
         state = {"status": "queued", "stage": "queued", "iteration": 0, "max_iterations": max_iterations,
                  "samples_per_candidate": samples_per_candidate, "warmup_runs": warmup_runs,
+                 "adaptive_extra_samples": adaptive_extra_samples,
+                 "adaptive_cv_threshold_percent": adaptive_cv_threshold_percent,
                  "no_improvement": 0, "best_median": None, "best_improvement_percent": 0,
                  "stop_reason": None, "cancel_requested": False, "error": None,
                  "iterations": [], "execution_target": execution_target}
@@ -4620,12 +4663,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(budget_input, dict): return self.reply(400, {"error": "invalid_experiment_budget"})
                 budget_defaults = current["experiment_budget"]
                 budget = {key: budget_input.get(key, budget_defaults[key]) for key in budget_defaults}
-                budget_ranges = {"candidate_iterations": (1, 20), "samples_per_candidate": (1, MAX_MEASURE_RUNS), "warmup_runs": (0, 5)}
+                budget_ranges = {"candidate_iterations": (1, 20), "samples_per_candidate": (1, MAX_MEASURE_RUNS),
+                                 "warmup_runs": (0, 5), "adaptive_extra_samples": (0, 10)}
                 for key, (minimum, maximum) in budget_ranges.items():
                     value = budget[key]
                     if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
                         return self.reply(400, {"error": f"invalid_experiment_budget_{key}", "minimum": minimum, "maximum": maximum})
-                planned_measurements = (budget["candidate_iterations"] + 1) * (budget["samples_per_candidate"] + budget["warmup_runs"])
+                threshold = budget.get("adaptive_cv_threshold_percent")
+                if (not isinstance(threshold, (int, float)) or isinstance(threshold, bool)
+                        or not 0 < threshold <= 50):
+                    return self.reply(400, {"error": "invalid_experiment_budget_adaptive_cv_threshold_percent",
+                                            "minimum_exclusive": 0, "maximum": 50})
+                if budget["samples_per_candidate"] + budget["adaptive_extra_samples"] > MAX_MEASURE_RUNS:
+                    return self.reply(400, {"error": "experiment_sample_budget_exceeded",
+                                            "maximum_per_candidate": MAX_MEASURE_RUNS})
+                planned_measurements = (budget["candidate_iterations"] + 1) * (budget["samples_per_candidate"] +
+                                       budget["adaptive_extra_samples"] + budget["warmup_runs"])
                 if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
                     return self.reply(400, {"error": "optimization_measurement_budget_exceeded",
                                             "maximum": MAX_OPTIMIZATION_MEASUREMENTS,
@@ -4915,6 +4968,8 @@ class Handler(BaseHTTPRequestHandler):
                     data["hard_constraints"] = spec["hard_constraints"]
                     data["warmup_runs"] = spec["experiment_budget"]["warmup_runs"]
                     data["measure_runs"] = spec["experiment_budget"]["samples_per_candidate"]
+                    data["adaptive_extra_runs"] = spec["experiment_budget"]["adaptive_extra_samples"]
+                    data["adaptive_cv_threshold_percent"] = spec["experiment_budget"]["adaptive_cv_threshold_percent"]
                 errors = []
                 for key in ("baseline_command", "candidate_command"):
                     per_command = {**data, "command": data.get(key)}
@@ -5052,7 +5107,9 @@ class Handler(BaseHTTPRequestHandler):
                                                          max_iterations=budget["candidate_iterations"],
                                                          execution_target=selected_target,
                                                          samples_per_candidate=budget["samples_per_candidate"],
-                                                         warmup_runs=budget["warmup_runs"])
+                                                         warmup_runs=budget["warmup_runs"],
+                                                         adaptive_extra_samples=budget["adaptive_extra_samples"],
+                                                         adaptive_cv_threshold_percent=budget["adaptive_cv_threshold_percent"])
                 except ValueError as exc:
                     return self.reply(409, {"error": str(exc)})
                 return self.reply(202, {"task_id": task_id, "optimization": state})
