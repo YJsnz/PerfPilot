@@ -14,7 +14,7 @@
 
 ## 设计 Tokens
 
-Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载，提供旧变量别名以便分阶段迁移。
+Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载，提供旧变量别名以便分阶段迁移。共享按钮原语位于 `apps/web/src/ui/primitives/Button.tsx`，支持 primary/secondary/quiet/danger、紧凑/标准尺寸、图标、原生 disabled 和自定义 class；设置页 API 测试和记忆保存是首批使用处。
 
 | 角色 | Token | 值 |
 |---|---|---|
