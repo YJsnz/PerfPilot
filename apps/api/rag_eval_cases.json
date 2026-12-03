@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "suites": {
+    "vision-sobel": [
+      {
+        "id": "sobel-hotspot-source",
+        "query": "Sobel edge pixels threshold math isqrt sobel_edges",
+        "expected_path_suffix": "main.py",
+        "top_k": 5
+      },
+      {
+        "id": "sobel-run-documentation",
+        "query": "checkerboard PGM command output_sha256 correctness",
+        "expected_path_suffix": "README.md",
+        "top_k": 5
+      },
+      {
+        "id": "sobel-unanswerable-query",
+        "query": "perfpilot_unanswerable_7fd31eac no_matching_source",
+        "expect_no_match": true,
+        "top_k": 5
+      }
+    ],
+    "vision-armor": [
+      {
+        "id": "vision-stage-source",
+        "query": "ONNX Runtime video decode preprocessing inference postprocess FPS stages",
+        "expected_path_suffix": "src/main.py",
+        "top_k": 5
+      },
+      {
+        "id": "vision-runtime-constraints",
+        "query": "onnxruntime-gpu CUDA provider OpenCV numpy dependency version",
+        "expected_path_suffix": "requirements.txt",
+        "top_k": 5
+      },
+      {
+        "id": "vision-unanswerable-query",
+        "query": "perfpilot_unanswerable_98021f44 no_matching_source",
+        "expect_no_match": true,
+        "top_k": 5
+      }
+    ],
+    "cuda-vector-add": [
+      {
+        "id": "cuda-kernel-source",
+        "query": "CUDA vector_add global thread index bounds kernel",
+        "expected_path_suffix": "main.cu",
+        "top_k": 5
+      },
+      {
+        "id": "cuda-tool-requirements",
+        "query": "nvcc Compute Sanitizer Nsight GPU requirements",
+        "expected_path_suffix": "README.md",
+        "top_k": 5
+      },
+      {
+        "id": "cuda-unanswerable-query",
+        "query": "perfpilot_unanswerable_5ca37af0 no_matching_source",
+        "expect_no_match": true,
+        "top_k": 5
+      }
+    ],
+    "csv-pipeline": [
+      {
+        "id": "csv-aggregation-source",
+        "query": "CSV event service aggregation request error bytes latency output sha256",
+        "expected_path_suffix": "main.py",
+        "top_k": 5
+      },
+      {
+        "id": "csv-fixture-documentation",
+        "query": "events.csv generate_fixture rows output JSON report",
+        "expected_path_suffix": "README.md",
+        "top_k": 5
+      },
+      {
+        "id": "csv-unanswerable-query",
+        "query": "perfpilot_unanswerable_e2461b9c no_matching_source",
+        "expect_no_match": true,
+        "top_k": 5
+      }
+    ]
+  },
+  "version_applicability_cases": [
+    {
+      "id": "exact-pin-match-is-unverified",
+      "metadata": {"technology_versions": ["NumPy 2.2.0"]},
+      "version_constraints": [{"name": "numpy", "constraint": "==2.2.0", "manifest": "requirements.txt"}],
+      "expected_status": "pin_match_unverified"
+    },
+    {
+      "id": "exact-pin-difference-is-not-incompatibility-proof",
+      "metadata": {"technology_versions": ["ONNX Runtime 1.31.0"]},
+      "version_constraints": [{"name": "onnxruntime-gpu", "constraint": "==1.30.0", "manifest": "requirements.txt"}],
+      "expected_status": "pin_differs_unverified"
+    },
+    {
+      "id": "range-remains-unresolved",
+      "metadata": {"technology_versions": ["OpenCV 4.13.1"]},
+      "version_constraints": [{"name": "opencv-python-headless", "constraint": ">=4.13,<5", "manifest": "requirements.txt"}],
+      "expected_status": "range_unresolved"
+    },
+    {
+      "id": "missing-pin-remains-unknown",
+      "metadata": {"technology_versions": ["PyTorch 2.6.0"]},
+      "version_constraints": [],
+      "expected_status": "no_project_pin"
+    }
+  ]
+}
