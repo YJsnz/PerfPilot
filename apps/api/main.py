@@ -59,6 +59,8 @@ MAX_OPTIMIZATION_MEASUREMENTS = 200
 MAX_PROJECT_BYTES = 250 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
+MAX_PATCH_CHANGED_LINES = 400
+MAX_PATCH_SOURCE_BYTES = 2 * 1024 * 1024
 VISION_PREVIEW_SECONDS = 20
 
 
@@ -1974,7 +1976,58 @@ def validate_unified_diff(patch_text: str, snapshot: Path) -> list[str]:
         raise ValueError("模型没有返回可应用的 unified diff。")
     if diff_paths and set(diff_paths) != set(changed):
         raise ValueError("Patch 文件头与差异路径不匹配。")
-    return sorted(set(changed))
+    changed_files = sorted(set(changed))
+    if len(changed_files) != 1:
+        raise ValueError("每个候选 Patch 只能修改一个现有源码文件。")
+    changed_lines = sum(1 for line in lines
+                        if (line.startswith("+") and not line.startswith("+++ ")) or
+                        (line.startswith("-") and not line.startswith("--- ")))
+    if changed_lines > MAX_PATCH_CHANGED_LINES:
+        raise ValueError(f"Patch 变更范围超过 {MAX_PATCH_CHANGED_LINES} 行。")
+    target_size = snapshot.joinpath(*PurePosixPath(changed_files[0]).parts).stat().st_size
+    if target_size > MAX_PATCH_SOURCE_BYTES:
+        raise ValueError(f"Patch 目标源码文件超过 {MAX_PATCH_SOURCE_BYTES // (1024 * 1024)} MiB。")
+    return changed_files
+
+
+def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
+                                   changed_files: list[str]) -> None:
+    """Require a patch candidate to preserve the project file set and import budgets."""
+    if len(changed_files) != 1 or len(set(changed_files)) != 1:
+        raise ValueError("候选 Patch 必须且只能修改一个文件。")
+
+    def inventory(root: Path) -> tuple[set[str], int]:
+        files: set[str] = set()
+        total_bytes = 0
+        for current, directories, names in os.walk(root, followlinks=False):
+            base = Path(current)
+            for directory in list(directories):
+                if (base / directory).is_symlink():
+                    raise ValueError("候选项目包含不允许的符号链接目录。")
+            directories[:] = [directory for directory in directories if not (base / directory).is_symlink()]
+            for name in names:
+                path = base / name
+                if path.is_symlink():
+                    raise ValueError("候选项目包含不允许的符号链接文件。")
+                if not path.is_file():
+                    continue
+                files.add(path.relative_to(root).as_posix())
+                total_bytes += path.stat().st_size
+                if len(files) > MAX_FILES:
+                    raise ValueError(f"候选项目超过 {MAX_FILES} 个文件。")
+                if total_bytes > MAX_PROJECT_BYTES:
+                    raise ValueError(f"候选项目超过 {MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
+        return files, total_bytes
+
+    source_files, _ = inventory(source_root)
+    candidate_files, _ = inventory(candidate_root)
+    if source_files != candidate_files:
+        raise ValueError("候选 Patch 不得新增、删除或重命名项目文件。")
+    if not set(changed_files).issubset(source_files):
+        raise ValueError("Patch 修改路径不在项目文件清单中。")
+    target = candidate_root.joinpath(*PurePosixPath(changed_files[0]).parts)
+    if target.stat().st_size > MAX_PATCH_SOURCE_BYTES:
+        raise ValueError(f"候选源码文件超过 {MAX_PATCH_SOURCE_BYTES // (1024 * 1024)} MiB。")
 
 
 def generate_patch_proposal(task_id: str, source_root: Path | None = None,
@@ -4416,6 +4469,11 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
         detail = (applied.stderr or applied.stdout).decode("utf-8", "replace").strip()[:400]
         shutil.rmtree(trial_root, ignore_errors=True)
         raise ValueError("候选差异应用失败。" + (f" {detail}" if detail else ""))
+    try:
+        validate_patch_candidate_scope(source_root, trial_root, changed_files)
+    except ValueError:
+        shutil.rmtree(trial_root, ignore_errors=True)
+        raise
     return changed_files
 
 
@@ -5562,6 +5620,7 @@ class Handler(BaseHTTPRequestHandler):
                                              input=unified_diff.encode("utf-8"), stdout=subprocess.PIPE,
                                              stderr=subprocess.PIPE, shell=False, timeout=15)
                     if applied.returncode != 0: raise ValueError("Patch 应用失败，候选副本未创建。")
+                    validate_patch_candidate_scope(Path(project["source"]), temporary, changed_files)
                     temporary.replace(destination)
                 except FileNotFoundError as exc:
                     raise ValueError("应用 Patch 需要本机安装 Git。") from exc
