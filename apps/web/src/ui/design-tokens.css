@@ -147,6 +147,12 @@ select:focus-visible,
   flex: 0 0 auto;
 }
 
+.pp-button-content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pp-space-2);
+}
+
 ::selection {
   color: #17221c;
   background: var(--pp-accent);

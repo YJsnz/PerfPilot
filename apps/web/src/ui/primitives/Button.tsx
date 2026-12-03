@@ -24,6 +24,6 @@ export default function Button({
 
   return <button {...props} type={type} className={classes}>
     {leadingIcon && <span className="pp-button-icon" aria-hidden="true">{leadingIcon}</span>}
-    <span>{children}</span>
+    <span className="pp-button-content">{children}</span>
   </button>
 }

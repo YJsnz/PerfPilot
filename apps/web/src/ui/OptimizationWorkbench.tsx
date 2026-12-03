@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
+import Button from './primitives/Button'
 
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
@@ -210,9 +211,9 @@ export default function OptimizationWorkbench(props: Props) {
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
           <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、至少 {sampleBudget} 次测量，CV 高于 {props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 {adaptiveExtraBudget} 次。你不需要提供测量结果。</p>
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机执行</b><small>一次批准本轮自动迭代。代码在隔离副本内运行。</small></span></label>
-          {active ? <button className="optimizer-cancel" onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}><Square size={14}/>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</button> : <button className="optimizer-start" onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
-            {terminal ? <><RotateCcw size={16}/>重新开始自动优化</> : <><Play size={16}/>批准并开始自动优化</>}<ArrowRight size={16}/>
-          </button>}
+          {active ? <Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</Button> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
+            {terminal ? '重新开始自动优化' : '批准并开始自动优化'}<ArrowRight size={16}/>
+          </Button>}
           {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
         </section>
 
