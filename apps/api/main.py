@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import io
 import csv
+import ctypes
 import math
 import ast
 import difflib
@@ -2252,6 +2253,12 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
+        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 状态 |", "|---|---:|---:|---:|---|"])
+        for item in experiments:
+            secondary = item.get("secondary_metrics") or {}
+            cpu_metric = secondary.get("cpu_time_seconds") or {}
+            rss_metric = secondary.get("peak_rss_mb") or {}
+            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} |")
     else: lines.append("尚无对照实验数据。")
     provenance_records = provenance_records_for_task(task_id)
     lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
@@ -2290,10 +2297,15 @@ def optimization_metric_contract(metric: str) -> dict[str, Any]:
     wall_clock = metric == "total_runtime_ms"
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
-            "adapter_id": "runner_wall_clock" if wall_clock else "stdout_numeric",
-            "value_source": "runner_duration_ms" if wall_clock else "target_program_last_stdout_line",
-            "semantic_validation": "runner_measured_elapsed_time" if wall_clock else "numeric_shape_only; metric meaning is not independently verified",
+            "adapter_id": ("runner_wall_clock" if wall_clock else
+                           "runner_process_rss" if metric == "peak_memory_mb" else "stdout_numeric"),
+            "value_source": ("runner_duration_ms" if wall_clock else
+                             "runner_process_peak_working_set" if metric == "peak_memory_mb" else "target_program_last_stdout_line"),
+            "semantic_validation": ("runner_measured_elapsed_time" if wall_clock else
+                                     "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
+                                     "numeric_shape_only; metric meaning is not independently verified"),
             "validity": ("all requested runs must yield a wall-clock sample" if wall_clock else
+                         "all requested runs must yield a process RSS sample" if metric == "peak_memory_mb" else
                          "all requested runs must yield a numeric value; metric meaning remains inconclusive")}
 
 
@@ -2577,7 +2589,8 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "metric": config.get("metric", "total_runtime_ms"),
             "objective": config.get("objective", "minimize"),
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
-            "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "median", "p95", "correctness_status", "created_at")} for item in experiments],
+            "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
+                                                            "sample_summary", "secondary_metrics", "correctness_status", "created_at")} for item in experiments],
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5]} if cpu else None,
             "gpu_assessment": {"route": gpu.get("route"), "recommendation": gpu.get("recommendation"), "evidence": gpu.get("evidence", [])[:5]} if gpu else None,
             "cuda_check": {"status": cuda.get("status"), "tool": cuda.get("tool"), "sources": cuda.get("sources", [cuda.get("source")])} if cuda else None,
@@ -2706,7 +2719,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(runs, int) or isinstance(runs, bool) or not 1 <= runs <= MAX_MEASURE_RUNS: errors.append(f"measure_runs must be between 1 and {MAX_MEASURE_RUNS}")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric"}: errors.append("metric must be total_runtime_ms or stdout_numeric")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric", "peak_memory_mb"}: errors.append("metric must be total_runtime_ms, stdout_numeric, or peak_memory_mb")
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
@@ -2716,7 +2729,8 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
         else:
             expected_contract = optimization_metric_contract(requested_metric)
             if config.get("metric_contract") != expected_contract: errors.append("metric_contract does not match the requested primary metric")
-            expected_runner_metric = "total_runtime_ms" if expected_contract["adapter_id"] == "runner_wall_clock" else "stdout_numeric"
+            expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
+                                      "stdout_numeric": "stdout_numeric"}[expected_contract["adapter_id"]]
             if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
     if not isinstance(metric_label, str) or not metric_label.strip() or len(metric_label) > 48: errors.append("metric_label must be 1 to 48 characters")
@@ -2752,6 +2766,100 @@ def validate_command(command: Any) -> list[str]:
     return []
 
 
+class ProcessResourceSampler:
+    """Sample CPU time and peak resident working set for the command process."""
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.peak_rss_bytes: int | None = None
+        self.cpu_time_seconds: float | None = None
+        self.handle = None
+        self.kernel = None
+        self.psapi = None
+        self.error = "当前系统没有受支持的进程资源采集接口。"
+        if os.name == "nt":
+            try:
+                self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                self.psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+                class FileTime(ctypes.Structure):
+                    _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+
+                class MemoryCounters(ctypes.Structure):
+                    _fields_ = [("cb", ctypes.c_ulong), ("page_fault_count", ctypes.c_ulong),
+                                ("peak_working_set_size", ctypes.c_size_t), ("working_set_size", ctypes.c_size_t),
+                                ("quota_peak_paged_pool_usage", ctypes.c_size_t), ("quota_paged_pool_usage", ctypes.c_size_t),
+                                ("quota_peak_non_paged_pool_usage", ctypes.c_size_t), ("quota_non_paged_pool_usage", ctypes.c_size_t),
+                                ("pagefile_usage", ctypes.c_size_t), ("peak_pagefile_usage", ctypes.c_size_t),
+                                ("private_usage", ctypes.c_size_t)]
+
+                self.FileTime = FileTime
+                self.MemoryCounters = MemoryCounters
+                self.kernel.OpenProcess.restype = ctypes.c_void_p
+                self.kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+                self.kernel.GetProcessTimes.argtypes = [ctypes.c_void_p, ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
+                                                        ctypes.POINTER(FileTime), ctypes.POINTER(FileTime)]
+                self.psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryCounters), ctypes.c_ulong]
+                self.kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+                self.handle = self.kernel.OpenProcess(0x0400 | 0x0010, False, pid)
+                if not self.handle:
+                    self.error = f"无法读取目标进程资源（Windows 错误 {ctypes.get_last_error()}）。"
+            except (AttributeError, OSError):
+                self.error = "Windows 进程资源 API 不可用。"
+        elif sys.platform.startswith("linux"):
+            self.proc_stat = Path(f"/proc/{pid}/stat")
+            self.proc_status = Path(f"/proc/{pid}/status")
+            self.clock_ticks = int(os.sysconf("SC_CLK_TCK"))
+            self.page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            if self.proc_stat.is_file(): self.error = ""
+
+    @staticmethod
+    def _filetime_seconds(value: Any) -> float:
+        return ((int(value.high) << 32) | int(value.low)) / 10_000_000
+
+    def sample(self) -> None:
+        if os.name == "nt" and self.handle and self.kernel and self.psapi:
+            counters = self.MemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            creation, exit_time = self.FileTime(), self.FileTime()
+            kernel_time, user_time = self.FileTime(), self.FileTime()
+            try:
+                if self.psapi.GetProcessMemoryInfo(self.handle, ctypes.byref(counters), counters.cb):
+                    current = int(counters.peak_working_set_size)
+                    self.peak_rss_bytes = max(self.peak_rss_bytes or 0, current)
+                if self.kernel.GetProcessTimes(self.handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                                               ctypes.byref(kernel_time), ctypes.byref(user_time)):
+                    self.cpu_time_seconds = self._filetime_seconds(kernel_time) + self._filetime_seconds(user_time)
+                if self.peak_rss_bytes is not None and self.cpu_time_seconds is not None: self.error = ""
+            except (OSError, AttributeError):
+                self.error = "读取 Windows 进程资源失败。"
+        elif sys.platform.startswith("linux"):
+            try:
+                raw = self.proc_stat.read_text(encoding="ascii")
+                close_paren = raw.rfind(")")
+                fields = raw[close_paren + 2:].split()
+                cpu_ticks = int(fields[11]) + int(fields[12])
+                rss_bytes = int(fields[21]) * self.page_size
+                self.cpu_time_seconds = cpu_ticks / self.clock_ticks
+                self.peak_rss_bytes = max(self.peak_rss_bytes or 0, rss_bytes)
+                self.error = ""
+            except (OSError, IndexError, ValueError):
+                # The process may already have exited; keep the last live sample.
+                return
+
+    def result(self) -> dict[str, Any]:
+        available = self.peak_rss_bytes is not None and self.cpu_time_seconds is not None
+        return {"status": "measured" if available else "unavailable",
+                "peak_rss_mb": self.peak_rss_bytes / (1024 * 1024) if self.peak_rss_bytes is not None else None,
+                "cpu_time_seconds": self.cpu_time_seconds,
+                "scope": "direct command process", "unavailable_reason": None if available else self.error}
+
+    def close(self) -> None:
+        if os.name == "nt" and self.handle and self.kernel:
+            try: self.kernel.CloseHandle(ctypes.c_void_p(self.handle))
+            except (OSError, AttributeError): pass
+            self.handle = None
+
+
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000) -> dict[str, Any]:
     started = time.perf_counter()
@@ -2760,11 +2868,20 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_file,
                                 stderr=err_file, shell=False, creationflags=creation_flags,
                                 env={**os.environ, **(command_env or {}), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"})
+        resource_sampler = ProcessResourceSampler(proc.pid)
         timed_out = False
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        deadline = time.monotonic() + timeout
+        resource_sampler.sample()
+        while proc.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            try:
+                proc.wait(timeout=min(0.05, remaining))
+            except subprocess.TimeoutExpired:
+                resource_sampler.sample()
+        if timed_out:
             if os.name == "nt":
                 try:
                     subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
@@ -2774,6 +2891,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             else:
                 proc.kill()
             proc.wait()
+        resource_sampler.sample()
+        process_resources = resource_sampler.result()
+        resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
         output_size = out_file.tell()
         err_file.seek(0, os.SEEK_END)
@@ -2786,12 +2906,14 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if timed_out or output_size > MAX_OUTPUT_BYTES:
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_size > MAX_OUTPUT_BYTES,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
+                "process_resources": process_resources, "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
     duration_ms = (time.perf_counter() - started) * 1000
     numeric_value = None
     if metric == "stdout_numeric" and proc.returncode == 0:
         try: numeric_value = float(stdout.strip().splitlines()[-1])
         except (ValueError, IndexError): pass
+    elif metric == "peak_memory_mb" and proc.returncode == 0:
+        numeric_value = process_resources.get("peak_rss_mb")
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
     if metric == "stdout_numeric" and numeric_value is not None:
@@ -2799,6 +2921,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         verification_stdout = "\n".join(output_lines[:-1]).strip()
     return {"ok": proc.returncode == 0, "timed_out": False, "exit_code": proc.returncode,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
+            "process_resources": process_resources,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
@@ -2844,6 +2967,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     samples = []
     output_fingerprints: list[str] = []
     program_outputs = []
+    process_resource_samples = []
     errors = []
     for index in range(config["warmup_runs"] + runs):
         with tempfile.TemporaryDirectory(prefix=f"{kind}-", dir=RUNS) as run_dir:
@@ -2862,6 +2986,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 result = {"ok": False, "timed_out": stage_failure.get("timed_out", False),
                           "exit_code": stage_failure.get("exit_code"), "duration_ms": stage_failure.get("duration_ms", 0),
                           "stdout": stage_failure.get("stdout", ""), "stderr": stage_failure.get("stderr", ""),
+                          "process_resources": stage_failure.get("process_resources"),
                           "stage_failure": stage_failure}
             else:
                 execution_command = resolve_command(command, worktree)
@@ -2872,24 +2997,43 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             break
         if index >= config["warmup_runs"]:
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
+            if result.get("process_resources"):
+                process_resource_samples.append(result["process_resources"])
             try:
                 parsed_output = json.loads(result["stdout"].strip())
                 if isinstance(parsed_output, dict) and ("output_sha256" in parsed_output or "edge_pixels" in parsed_output):
                     program_outputs.append({key: parsed_output[key] for key in ("output_sha256", "edge_pixels") if key in parsed_output})
             except (TypeError, json.JSONDecodeError):
                 pass
-            value = result["numeric_value"] if config["metric"] == "stdout_numeric" else result["duration_ms"]
+            value = result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb"} else result["duration_ms"]
             if value is None:
-                errors.append({"run": index, "error": "last stdout line must be numeric for stdout_numeric metric", **result})
+                if config["metric"] == "peak_memory_mb":
+                    error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
+                else:
+                    error = "last stdout line must be numeric for stdout_numeric metric"
+                errors.append({"run": index, "error": error, **result})
                 break
             samples.append(value)
     valid = len(samples) == runs and not errors
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
+    elif requested_metric is None and config.get("metric") == "peak_memory_mb":
+        requested_metric = "peak_memory_mb"
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
-    metric_status = "unavailable" if not valid else "measured" if metric_contract and metric_contract["adapter_id"] == "runner_wall_clock" else "inconclusive"
+    metric_status = "unavailable" if not valid else "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_process_rss"} else "inconclusive"
+    resources_complete = len(process_resource_samples) == runs and all(item.get("status") == "measured" for item in process_resource_samples)
+    cpu_times = [item["cpu_time_seconds"] for item in process_resource_samples if item.get("cpu_time_seconds") is not None]
+    rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
+    resource_metrics = {
+        "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == runs else "unavailable",
+                             "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == runs else None},
+        "peak_rss_mb": {"status": "measured" if resources_complete and len(rss_values) == runs else "unavailable",
+                         "unit": "MiB", "samples": rss_values,
+                         "median": statistics.median(rss_values) if len(rss_values) == runs else None,
+                         "peak": max(rss_values) if len(rss_values) == runs else None},
+    }
     sample_mean = statistics.fmean(samples) if valid else None
     sample_stddev = statistics.pstdev(samples) if valid else None
     sample_summary = {"count": len(samples) if valid else 0,
@@ -2907,7 +3051,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "metric_contract": metric_contract, "metric_status": metric_status,
               "samples": samples, "median": statistics.median(samples) if valid else None,
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
-              "sample_summary": sample_summary,
+              "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
               "correctness_status": "INCONCLUSIVE",
               "performance_status": "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
@@ -2952,6 +3096,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "metric_status": result["metric_status"],
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "sample_summary": result["sample_summary"],
+                   "secondary_metrics": result["secondary_metrics"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
                    "environment": {"platform": platform.platform(), "python": platform.python_version()},
@@ -4196,9 +4341,10 @@ class Handler(BaseHTTPRequestHandler):
                 if command:
                     metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动时间（程序输出）",
                                      "latency_ms": "延迟（程序输出）", "fps": "处理速度 FPS", "throughput": "吞吐量（程序输出）",
-                                     "peak_memory_mb": "峰值内存（程序输出 MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
+                                     "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
-                    metric = "total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else "stdout_numeric"
+                    metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
+                              "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else "stdout_numeric")
                     metric_contract = optimization_metric_contract(spec["primary_metric"])
                     candidate_command = list(command)
                     if vision_project:
@@ -4242,7 +4388,8 @@ class Handler(BaseHTTPRequestHandler):
                 if spec.get("confirmed"):
                     requested_metric = spec["primary_metric"]
                     expected_contract = optimization_metric_contract(requested_metric)
-                    expected_runner_metric = "total_runtime_ms" if expected_contract["adapter_id"] == "runner_wall_clock" else "stdout_numeric"
+                    expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
+                                              "stdout_numeric": "stdout_numeric"}[expected_contract["adapter_id"]]
                     if data.get("metric") != expected_runner_metric:
                         return self.reply(400, {"error": "metric_adapter_does_not_match_confirmed_goal",
                                                 "requested_primary_metric": requested_metric,

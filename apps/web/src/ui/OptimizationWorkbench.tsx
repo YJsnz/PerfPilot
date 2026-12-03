@@ -28,8 +28,8 @@ type Props = {
   knowledgeBusy: boolean
   knowledgeMessage: string
   onSearchKnowledge: () => void
-  runMetric: 'total_runtime_ms' | 'stdout_numeric'
-  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'stdout_numeric'>>
+  runMetric: 'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb'
+  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb'>>
   runMetricLabel: string
   setRunMetricLabel: Dispatch<SetStateAction<string>>
   runObjective: 'minimize' | 'maximize'
@@ -123,7 +123,7 @@ export default function OptimizationWorkbench(props: Props) {
       <main className="optimizer-main">
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">
-            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'stdout_numeric' ? (optimization.metric_label || '程序输出指标') : '端到端中位数'}</span>
+            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' ? (optimization.metric_label || '程序输出指标') : '端到端中位数'}</span>
             <strong>{metric(best ?? baseline, optimization?.metric, optimization?.metric_label)}</strong>
             <small>{optimization?.best_improvement_percent ? `较基线改善 ${optimization.best_improvement_percent.toFixed(2)}%` : '基线已记录，等待更快且正确的候选'}</small>
           </div>
@@ -176,7 +176,7 @@ export default function OptimizationWorkbench(props: Props) {
         <details className="optimizer-evidence-details">
           <summary>查看实验与 CPU 热点原始记录 <span>{props.experimentHistory.length} 次实验</span></summary>
           <div className="optimizer-evidence-grid">
-            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => { const spread = item.sample_summary; const cv = spread?.coefficient_variation_percent; return <div className="optimizer-evidence-row" key={item.experiment_id || index}><span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b><small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small></div>})}</div>
+            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => { const spread = item.sample_summary; const cv = spread?.coefficient_variation_percent; const cpu = item.secondary_metrics?.cpu_time_seconds?.median; const rss = item.secondary_metrics?.peak_rss_mb; return <div className="optimizer-evidence-row" key={item.experiment_id || index}><span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b><small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small></div>})}</div>
             <div><h4>CPU 热点（自身耗时）</h4>{(props.cpuProfile?.tottime_hotspots || props.cpuProfile?.hotspots || []).slice(0, 6).map((row, index) => <div className="optimizer-evidence-row" key={`${row.file}-${row.line}-${index}`}><span>{row.function}</span><b>{row.self_seconds.toFixed(6)} s</b><small>{row.calls.toLocaleString()} 次</small></div>)}</div>
           </div>
         </details>
@@ -222,7 +222,7 @@ export default function OptimizationWorkbench(props: Props) {
 
         <details className="optimizer-config-card">
           <summary><span><GitBranch size={15}/>运行配置</span><small>Agent 自动推断 · 可调整</small></summary>
-          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="stdout_numeric">程序输出的数值指标</option></select></label><label>优化方向<select value={props.runObjective} onChange={event => props.setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
+          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'peak_memory_mb' ? '进程峰值 RSS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标</option></select></label><label>优化方向<select value={props.runObjective} onChange={event => props.setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
           {props.runMetric === 'stdout_numeric' && <label>指标名称与单位<input value={props.runMetricLabel} onChange={event => props.setRunMetricLabel(event.target.value)} placeholder="例如 FPS、内存峰值 MB、吞吐量"/></label>}
           {props.runMetric === 'stdout_numeric' && <small className="optimizer-hint">Runner 会把程序标准输出最后一行解析为数字，并按上方方向比较。请确保两种命令输出同一指标。</small>}
           <label>正确性校验<select value={props.verificationType} onChange={event => props.setVerificationType(event.target.value as typeof props.verificationType)}><option value="match_baseline_output">与基线稳定输出一致（推荐）</option><option value="exit_code">仅要求进程成功退出</option></select></label>
