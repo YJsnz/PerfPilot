@@ -2253,7 +2253,7 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
-        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 读字节中位数 | 写字节中位数 | I/O 计数器 | 状态 |", "|---|---:|---:|---:|---:|---:|---|---|"])
+        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 读字节中位数 | 写字节中位数 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---|---|---|"])
         for item in experiments:
             secondary = item.get("secondary_metrics") or {}
             cpu_metric = secondary.get("cpu_time_seconds") or {}
@@ -2261,7 +2261,9 @@ def build_task_report(task_id: str) -> str:
             io_read = secondary.get("read_bytes") or {}
             io_write = secondary.get("write_bytes") or {}
             io_kind = secondary.get("io_counter_kind") or "unavailable"
-            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
+            checks = item.get("constraint_checks") or {}
+            check_summary = ", ".join(f"{name}: {check.get('status')} ({check.get('actual_max', '—')}/{check.get('limit')}{check.get('unit', '')})" for name, check in checks.items()) or "未配置"
+            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | {check_summary} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
     else: lines.append("尚无对照实验数据。")
     provenance_records = provenance_records_for_task(task_id)
     lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
@@ -2593,7 +2595,8 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "objective": config.get("objective", "minimize"),
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
             "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
-                                                            "sample_summary", "secondary_metrics", "correctness_status", "created_at")} for item in experiments],
+                                                            "sample_summary", "secondary_metrics", "constraint_checks", "constraint_status",
+                                                            "correctness_status", "created_at")} for item in experiments],
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5]} if cpu else None,
             "gpu_assessment": {"route": gpu.get("route"), "recommendation": gpu.get("recommendation"), "evidence": gpu.get("evidence", [])[:5]} if gpu else None,
             "cuda_check": {"status": cuda.get("status"), "tool": cuda.get("tool"), "sources": cuda.get("sources", [cuda.get("source")])} if cuda else None,
@@ -2737,6 +2740,16 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
     if not isinstance(metric_label, str) or not metric_label.strip() or len(metric_label) > 48: errors.append("metric_label must be 1 to 48 characters")
+    constraints = config.get("hard_constraints", {})
+    if not isinstance(constraints, dict):
+        errors.append("hard_constraints must be an object")
+    else:
+        for key in ("max_memory_mb", "max_runtime_ms", "accuracy_tolerance"):
+            value = constraints.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                                      not math.isfinite(value) or value <= 0 or
+                                      (key == "accuracy_tolerance" and value > 1)):
+                errors.append(f"hard_constraints.{key} is invalid")
     objective = config.get("objective", "minimize")
     if not isinstance(objective, str) or objective not in {"minimize", "maximize"}: errors.append("objective must be minimize or maximize")
     verification_type = config.get("verification_type", "match_baseline_output")
@@ -2998,6 +3011,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             reference_fingerprints: list[str] | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     samples = []
+    wall_clock_samples = []
     output_fingerprints: list[str] = []
     program_outputs = []
     process_resource_samples = []
@@ -3029,6 +3043,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             errors.append({"run": index, **result})
             break
         if index >= config["warmup_runs"]:
+            wall_clock_samples.append(result.get("duration_ms"))
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
             if result.get("process_resources"):
                 process_resource_samples.append(result["process_resources"])
@@ -3062,6 +3077,29 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
     io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
+    constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
+    constraint_checks: dict[str, dict[str, Any]] = {}
+    max_runtime = constraints.get("max_runtime_ms")
+    if max_runtime is not None:
+        measured = len(wall_clock_samples) == runs and all(value is not None for value in wall_clock_samples)
+        actual = max(wall_clock_samples) if measured else None
+        constraint_checks["max_runtime_ms"] = {"status": "passed" if measured and actual <= max_runtime else
+                                                "violated" if measured else "unavailable",
+                                                "limit": max_runtime, "actual_max": actual, "unit": "ms"}
+    max_memory = constraints.get("max_memory_mb")
+    if max_memory is not None:
+        measured = len(rss_values) == runs
+        actual = max(rss_values) if measured else None
+        constraint_checks["max_memory_mb"] = {"status": "passed" if measured and actual <= max_memory else
+                                               "violated" if measured else "unavailable",
+                                               "limit": max_memory, "actual_max": actual, "unit": "MiB"}
+    if constraints.get("accuracy_tolerance") is not None:
+        constraint_checks["accuracy_tolerance"] = {"status": "unsupported", "limit": constraints["accuracy_tolerance"],
+                                                    "reason": "当前 Runner 尚无独立准确率适配器。"}
+    check_statuses = [item["status"] for item in constraint_checks.values()]
+    constraint_status = ("violated" if "violated" in check_statuses else
+                         "inconclusive" if any(status in {"unavailable", "unsupported"} for status in check_statuses) else
+                         "passed" if check_statuses else "not_configured")
     resource_metrics = {
         "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == runs else "unavailable",
                              "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == runs else None},
@@ -3093,6 +3131,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "samples": samples, "median": statistics.median(samples) if valid else None,
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
+              "wall_clock_samples_ms": wall_clock_samples, "constraint_checks": constraint_checks,
+              "constraint_status": constraint_status,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
               "correctness_status": "INCONCLUSIVE",
               "performance_status": "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
@@ -3138,6 +3178,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "sample_summary": result["sample_summary"],
                    "secondary_metrics": result["secondary_metrics"],
+                   "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
                    "environment": {"platform": platform.platform(), "python": platform.python_version()},
@@ -3145,6 +3186,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     emit(task_id, "experiment_completed", {"experiment_id": result["experiment_id"], "kind": kind,
                                              "performance_status": result["performance_status"],
                                              "correctness_status": result["correctness_status"],
+                                             "constraint_status": result["constraint_status"],
                                              "median": result["median"], "p95": result["p95"]})
     return result
 
@@ -3276,12 +3318,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config, best_fingerprints)
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            accepted = (measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+                        and measured.get("constraint_status") in {"passed", "not_configured"})
             item = {"iteration": current_iteration, "title": (starting_proposal or {}).get("title", "已批准候选"),
                     "summary": (starting_proposal or {}).get("summary", "测量当前已批准的候选版本。"),
                     "status": "best" if accepted else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
-                    "correctness_status": measured.get("correctness_status"), "experiment_id": measured.get("experiment_id"),
+                    "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "experiment_id": measured.get("experiment_id"),
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             state["iterations"].append(item)
             if accepted:
@@ -3330,11 +3374,13 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config, best_fingerprints)
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            accepted = (measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+                        and measured.get("constraint_status") in {"passed", "not_configured"})
             item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
                     "status": "best" if accepted else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
-                    "correctness_status": measured.get("correctness_status"), "experiment_id": measured.get("experiment_id"),
+                    "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
             state["iterations"].append(item)
             if accepted:
@@ -4400,6 +4446,7 @@ class Handler(BaseHTTPRequestHandler):
                               "execution_target": selected_target,
                               "requested_primary_metric": spec["primary_metric"],
                               "metric_contract": metric_contract,
+                              "hard_constraints": spec["hard_constraints"],
                               "execution_target_note": ("ONNX 视觉候选命令已显式传入 CUDA 设备。" if vision_project and selected_target == "gpu"
                                                          else "请在工作台检查运行命令；一般项目的设备选择不会自动改写项目专属参数。")}
                     with connect() as db:
@@ -4438,6 +4485,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "message": "当前 Runner 适配器与已确认的优化目标不匹配；请调整目标或选择对应采集方式。"})
                     data["requested_primary_metric"] = requested_metric
                     data["metric_contract"] = expected_contract
+                    data["hard_constraints"] = spec["hard_constraints"]
                 errors = []
                 for key in ("baseline_command", "candidate_command"):
                     per_command = {**data, "command": data.get(key)}
@@ -4499,15 +4547,23 @@ class Handler(BaseHTTPRequestHandler):
                         improvement = -change if config.get("objective", "minimize") == "minimize" else change
                     else:
                         change = improvement = None
+                    candidate_constraint_status = candidate.get("constraint_status", "not_configured") if candidate else "not_evaluated"
                     decision = ("BASELINE_ONLY" if not candidate else
+                                "HARD_CONSTRAINT_FAILED" if candidate_constraint_status == "violated" else
+                                "INCONCLUSIVE" if candidate_constraint_status == "inconclusive" else
                                 "MEASURED_CANDIDATE" if baseline["metric_status"] == "measured" and candidate["metric_status"] == "measured"
                                 and baseline["correctness_status"] == "PASS" and candidate["correctness_status"] == "PASS" else "INCONCLUSIVE")
                     comparison = {"baseline_median": base_value, "candidate_median": candidate_value,
                                   "relative_change_percent": round(change, 3) if change is not None else None,
                                   "relative_improvement_percent": round(improvement, 3) if improvement is not None else None,
                                   "decision": decision,
+                                  "constraint_status": candidate_constraint_status,
                                   "metric_status": "measured" if baseline["metric_status"] == "measured" and (not candidate or candidate["metric_status"] == "measured") else "inconclusive",
-                                  "note": ("目标指标来源尚未验证，数值仅保存为原始输出，不用于判断优化效果。"
+                                  "note": ("候选违反已确认的硬约束，不能作为优化结果。"
+                                           if decision == "HARD_CONSTRAINT_FAILED" else
+                                           "硬约束缺少可用采集器，暂不能判断候选是否满足目标。"
+                                           if candidate_constraint_status == "inconclusive" else
+                                           "目标指标来源尚未验证，数值仅保存为原始输出，不用于判断优化效果。"
                                            if decision == "INCONCLUSIVE" and (baseline["metric_status"] != "measured" or
                                                                               candidate and candidate["metric_status"] != "measured") else
                                            "基线与 CPU 热点已记录。生成并批准候选改动后，再运行对照实验；当前没有把未修改的原项目重复测量当成优化结果。"
