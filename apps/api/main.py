@@ -4221,6 +4221,20 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state.update(status="running", stage="generating_candidate", iteration=current_iteration,
                          no_improvement=no_improvement)
             write_optimization_state(task_id, state)
+            patch_tool = TOOL_MAP.get("deepseek_gpu_advice")
+            patch_enabled = app_settings()["agent_actions"].get("generate_candidate_patch", False)
+            if not patch_tool or not patch_tool.available() or not patch_enabled:
+                unavailable = (patch_tool.unavailable_reason() if patch_tool and not patch_tool.available()
+                               else "请在设置中启用候选 Patch 生成能力。")
+                item = {"iteration": current_iteration, "title": "候选生成能力不可用",
+                        "summary": unavailable or "候选 Patch 生成工具当前不可用。",
+                        "status": "tool_unavailable", "median": None, "improvement_percent": None,
+                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": ""}
+                state["iterations"].append(item)
+                state.update(stop_reason="tool_unavailable", error=item["summary"])
+                write_optimization_state(task_id, state)
+                emit(task_id, "optimization_iteration_completed", item)
+                break
             try:
                 proposal = generate_patch_proposal(task_id, best_root, execution_target=selected_target)
                 if cancellation_requested():
@@ -4340,17 +4354,19 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) "
                            "ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
                            (task_id, json.dumps(best_proposal, ensure_ascii=False), "applied", now()))
-        state.update(status="cancelled" if cancelled else "complete",
-                     stage="cancelled" if cancelled else "complete", iteration=current_iteration,
+        tool_unavailable = state.get("stop_reason") == "tool_unavailable"
+        state.update(status="cancelled" if cancelled else "failed" if tool_unavailable else "complete",
+                     stage="cancelled" if cancelled else "failed" if tool_unavailable else "complete", iteration=current_iteration,
                      best_median=best_median, no_improvement=no_improvement,
                      metric=config.get("metric", "total_runtime_ms"), metric_label=config.get("metric_label"),
                      objective=config.get("objective", "minimize"))
         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
         write_optimization_state(task_id, state)
-        emit(task_id, "optimization_cancelled" if cancelled else "optimization_completed",
+        emit(task_id, "optimization_cancelled" if cancelled else "optimization_failed" if tool_unavailable else "optimization_completed",
              {"best_median": best_median, "improvement_percent": state.get("best_improvement_percent", 0),
               "stop_reason": state["stop_reason"],
-              "summary": "用户已取消自动优化，当前最佳版本保留在隔离工作区。" if cancelled else "自动优化循环结束，最佳正确性通过的候选保留在隔离工作区。"})
+              "summary": ("用户已取消自动优化，当前最佳版本保留在隔离工作区。" if cancelled else
+                          state.get("error") if tool_unavailable else "自动优化循环结束，最佳正确性通过的候选保留在隔离工作区。")})
     except Exception as exc:
         if cancellation_requested():
             finish_cancelled()
