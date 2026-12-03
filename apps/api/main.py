@@ -3532,7 +3532,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             if constraint_violation: break
         if current_iteration >= max_iterations and not state.get("stop_reason"):
             state["stop_reason"] = "iteration_limit"
-        elif no_improvement >= 2:
+        elif no_improvement >= 2 and not state.get("stop_reason"):
             state["stop_reason"] = "two_rounds_without_improvement"
         elif not state.get("stop_reason"):
             state["stop_reason"] = "no_safe_candidate"
