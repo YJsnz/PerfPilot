@@ -55,6 +55,7 @@ MAX_UPLOAD = 50 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_RUN_SECONDS = 300
 MAX_MEASURE_RUNS = 20
+MAX_OPTIMIZATION_MEASUREMENTS = 200
 MAX_PROJECT_BYTES = 250 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
@@ -3428,8 +3429,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
             OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
         return
     config = json.loads(config_rows[0]["config_json"])
-    config["warmup_runs"] = 1
-    config["measure_runs"] = 5
+    config["warmup_runs"] = int(state.get("warmup_runs", config.get("warmup_runs", 1)))
+    config["measure_runs"] = int(state.get("samples_per_candidate", config.get("measure_runs", 5)))
     max_iterations = int(state.get("max_iterations", 5))
     state.setdefault("iterations", [])
     best_root = source_root
@@ -3671,7 +3672,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
 
 
 def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
-                                 execution_target: str = "cpu") -> dict[str, Any]:
+                                 execution_target: str = "cpu", samples_per_candidate: int = 5,
+                                 warmup_runs: int = 1) -> dict[str, Any]:
+    if not 1 <= max_iterations <= 20: raise ValueError("candidate_iterations must be between 1 and 20")
+    if not 1 <= samples_per_candidate <= MAX_MEASURE_RUNS: raise ValueError(f"samples_per_candidate must be between 1 and {MAX_MEASURE_RUNS}")
+    if not 0 <= warmup_runs <= 5: raise ValueError("warmup_runs must be between 0 and 5")
+    planned_measurements = (max_iterations + 1) * (samples_per_candidate + warmup_runs)
+    if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
+        raise ValueError(f"confirmed experiment budget exceeds {MAX_OPTIMIZATION_MEASUREMENTS} total baseline/candidate measurements")
     with OPTIMIZER_LOCK:
         if task_id in ACTIVE_OPTIMIZERS:
             raise ValueError("自动优化任务已在运行。")
@@ -3680,6 +3688,7 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
             existing.update(status="failed", stage="failed", error="本地 API 在自动优化完成前已关闭。", stop_reason="api_restarted")
             write_optimization_state(task_id, existing)
         state = {"status": "queued", "stage": "queued", "iteration": 0, "max_iterations": max_iterations,
+                 "samples_per_candidate": samples_per_candidate, "warmup_runs": warmup_runs,
                  "no_improvement": 0, "best_median": None, "best_improvement_percent": 0,
                  "stop_reason": None, "cancel_requested": False, "error": None,
                  "iterations": [], "execution_target": execution_target}
@@ -4496,6 +4505,21 @@ class Handler(BaseHTTPRequestHandler):
                 if (not isinstance(correctness, dict) or not isinstance(correctness.get("mode"), str)
                         or correctness.get("mode") not in {"match_baseline_output", "exit_code"}):
                     return self.reply(400, {"error": "invalid_correctness_policy"})
+                budget_input = data.get("experiment_budget", current["experiment_budget"])
+                if not isinstance(budget_input, dict): return self.reply(400, {"error": "invalid_experiment_budget"})
+                budget_defaults = current["experiment_budget"]
+                budget = {key: budget_input.get(key, budget_defaults[key]) for key in budget_defaults}
+                budget_ranges = {"candidate_iterations": (1, 20), "samples_per_candidate": (1, MAX_MEASURE_RUNS), "warmup_runs": (0, 5)}
+                for key, (minimum, maximum) in budget_ranges.items():
+                    value = budget[key]
+                    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+                        return self.reply(400, {"error": f"invalid_experiment_budget_{key}", "minimum": minimum, "maximum": maximum})
+                planned_measurements = (budget["candidate_iterations"] + 1) * (budget["samples_per_candidate"] + budget["warmup_runs"])
+                if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
+                    return self.reply(400, {"error": "optimization_measurement_budget_exceeded",
+                                            "maximum": MAX_OPTIMIZATION_MEASUREMENTS,
+                                            "planned": planned_measurements,
+                                            "message": f"基线与候选总测量预算不能超过 {MAX_OPTIMIZATION_MEASUREMENTS} 次，请减少迭代、样本或预热次数。"})
                 constraints = data.get("hard_constraints", current["hard_constraints"])
                 if not isinstance(constraints, dict):
                     return self.reply(400, {"error": "invalid_hard_constraints"})
@@ -4514,6 +4538,7 @@ class Handler(BaseHTTPRequestHandler):
                 spec = {**current, "primary_metric": metric, "objective": objective,
                         "requested_execution_target": target, "correctness": correctness,
                         "hard_constraints": normalized_constraints,
+                        "experiment_budget": budget,
                         "workload": {**current.get("workload", {}), "description": workload_description},
                         "confirmed": True, "confirmed_at": now(), "needs_review": False}
                 context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
@@ -4529,7 +4554,8 @@ class Handler(BaseHTTPRequestHandler):
                               {"schema_version": spec["schema_version"], "primary_metric": metric,
                                "objective": objective, "requested_execution_target": target,
                                "correctness": correctness, "hard_constraints": normalized_constraints,
-                               "workload": spec["workload"]})
+                               "workload": spec["workload"], "experiment_budget": budget,
+                               "planned_measurements": planned_measurements})
                 save_message(task_id, "assistant", "已记录并确认优化目标、执行路线和约束。进入工作台后仍需确认实际可测量的指标配置。",
                              {"kind": "optimization_spec_confirmed", "schema_version": OPTIMIZATION_SPEC_VERSION})
                 emit(task_id, "optimization_spec_confirmed", {"summary": "用户已确认优化目标、执行路线、正确性策略和硬约束。",
@@ -4726,7 +4752,8 @@ class Handler(BaseHTTPRequestHandler):
                     config = {"baseline_command": command, "candidate_command": candidate_command,
                               "build_command": [], "test_command": [], "metric": metric,
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
-                              "objective": spec["objective"], "timeout_seconds": 300, "warmup_runs": 1,
+                              "objective": spec["objective"], "timeout_seconds": 300,
+                              "warmup_runs": spec["experiment_budget"]["warmup_runs"],
                               "measure_runs": spec["experiment_budget"]["samples_per_candidate"],
                               "verification_type": spec["correctness"]["mode"],
                               "execution_target": selected_target,
@@ -4775,6 +4802,8 @@ class Handler(BaseHTTPRequestHandler):
                     data["metric_contract"] = expected_contract
                     data["metric_profile_id"] = metric_profile_id
                     data["hard_constraints"] = spec["hard_constraints"]
+                    data["warmup_runs"] = spec["experiment_budget"]["warmup_runs"]
+                    data["measure_runs"] = spec["experiment_budget"]["samples_per_candidate"]
                 errors = []
                 for key in ("baseline_command", "candidate_command"):
                     per_command = {**data, "command": data.get(key)}
@@ -4905,8 +4934,14 @@ class Handler(BaseHTTPRequestHandler):
                 if errors: return self.reply(400, {"error": "invalid_run_config", "details": errors})
                 try:
                     selected_target = str(data.get("execution_target") or execution_target_for_task(task_id)["selected"])
+                    spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+                    budget = spec["experiment_budget"]
                     save_execution_target(task_id, selected_target)
-                    state = start_autonomous_optimization(task_id, max_iterations=5, execution_target=selected_target)
+                    state = start_autonomous_optimization(task_id,
+                                                         max_iterations=budget["candidate_iterations"],
+                                                         execution_target=selected_target,
+                                                         samples_per_candidate=budget["samples_per_candidate"],
+                                                         warmup_runs=budget["warmup_runs"])
                 except ValueError as exc:
                     return self.reply(409, {"error": str(exc)})
                 return self.reply(202, {"task_id": task_id, "optimization": state})

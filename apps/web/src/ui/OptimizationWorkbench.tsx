@@ -4,13 +4,14 @@ import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3,
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type Iteration = { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; changed_files: string[]; unified_diff?: string }
-type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
+type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string }
 
 type Props = {
   taskId: string
   goal: string
+  experimentBudget?: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number }
   patchProposal: PatchProposal | null
   patchStatus: string
   patchBusy: boolean
@@ -89,6 +90,9 @@ export default function OptimizationWorkbench(props: Props) {
   const best = optimization?.best_median
   const baseline = optimization?.baseline_median
   const patchTitle = patchProposal?.title || '等待 Agent 生成首个候选'
+  const iterationBudget = optimization?.max_iterations ?? props.experimentBudget?.candidate_iterations ?? 5
+  const sampleBudget = optimization?.samples_per_candidate ?? props.experimentBudget?.samples_per_candidate ?? 5
+  const warmupBudget = optimization?.warmup_runs ?? props.experimentBudget?.warmup_runs ?? 1
 
   return <section className="optimizer-workbench">
     <header className="optimizer-header">
@@ -141,8 +145,8 @@ export default function OptimizationWorkbench(props: Props) {
           </div>
           <div className={`optimizer-pipeline ${active ? 'is-active' : ''}`}>
             {[
-              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', '5 次测量'], ['profiling', '定位热点', 'cProfile'],
-              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', '正确性 + 5 次']
+              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `${sampleBudget} 次测量`], ['profiling', '定位热点', 'cProfile'],
+              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + ${sampleBudget} 次`]
             ].map(([key, title, subtitle], index) => {
               const currentIndex = active ? (['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(optimization?.stage || '')) : terminal ? 5 : -1
               const done = terminal || index < currentIndex
@@ -198,7 +202,7 @@ export default function OptimizationWorkbench(props: Props) {
 
         <section className="optimizer-control-card">
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
-          <p>Agent 会自动采集基线、生成最多 5 个候选并逐一验证。你不需要提供运行命令或测量结果。</p>
+          <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、{sampleBudget} 次有效测量。你不需要提供测量结果。</p>
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机执行</b><small>一次批准本轮自动迭代。代码在隔离副本内运行。</small></span></label>
           {active ? <button className="optimizer-cancel" onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}><Square size={14}/>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</button> : <button className="optimizer-start" onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
             {terminal ? <><RotateCcw size={16}/>重新开始自动优化</> : <><Play size={16}/>批准并开始自动优化</>}<ArrowRight size={16}/>
