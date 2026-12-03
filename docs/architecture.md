@@ -5,7 +5,7 @@
 - **Web console**: task setup, module navigation, searchable SkillHub, human review of candidate diffs, explicit approval, and evidence display. Local execution requests go through the API approval gate.
 - **API / task state machine**: validates requests, persists task state/events, selects skills through a deterministic planner, and coordinates DeepSeek requirement dialogue, patch proposals, and GPU migration advice.
 - **Skill registry**: declarative metadata, prerequisites, required tool IDs and permissions.
-- **Tool registry**: allow-listed actions with declarative language/input/command/platform/permission/timeout/side-effect metadata and live availability reasons. The model cannot provide shell strings; executable input/output schemas and resource budgets remain planned work.
+- **Tool registry**: allow-listed actions with declarative language/input/command/platform/permission/timeout/side-effect metadata and live availability reasons. Project scan, cProfile, CUDA sanitizer, Nsight Compute/Systems and GPU advice routes validate their registered JSON input/output contracts. Per-tool resource budgets are published but not yet enforced by a common executor. The model cannot provide shell strings.
 - **Runner**: local environment capability probe and controlled Python/native baseline/candidate execution.
 - **Verifier**: policy gates are deterministic and independent of model output.
 

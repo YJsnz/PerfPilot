@@ -299,12 +299,14 @@ class Tool:
     def capability_record(self) -> dict[str, Any]:
         is_available = bool(self.available())
         reason = None if is_available else (self.unavailable_reason() if self.unavailable_reason else "工具或前置条件不可用。")
+        contract = TOOL_CONTRACTS.get(self.id, {})
         return {"id": self.id, "description": self.description, "available": is_available,
                 "supported_languages": list(self.supported_languages), "input_types": list(self.input_types),
                 "command_types": list(self.command_types), "platforms": list(self.platforms),
                 "permissions": list(self.permissions), "timeout_seconds": self.timeout_seconds,
                 "side_effects": list(self.side_effects), "max_input_files": self.max_input_files,
-                "max_input_bytes": self.max_input_bytes, "unavailable_reason": reason}
+                "max_input_bytes": self.max_input_bytes, "unavailable_reason": reason,
+                **contract}
 
 
 @dataclass(frozen=True)
@@ -412,6 +414,92 @@ TOOLS = [
          unavailable_reason=lambda: "未配置 DeepSeek API Key。"),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
+TOOL_CONTRACTS = {
+    "project_scan": {
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"id": {"type": "string"}, "profile": {"type": "object"}}},
+        "preconditions": ["local_project_path_accessible"], "resource_budget": {"timeout_seconds": 30, "max_files": MAX_FILES, "max_bytes": MAX_ANALYSIS_BYTES},
+        "retryable": True, "audit_fields": ["project_id", "source_file_count", "scan_timestamp"],
+    },
+    "profile_cpu": {
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "hotspots": {"type": "array", "items": {"type": "object"}}}},
+        "preconditions": ["project_imported", "run_config_saved", "python_baseline", "explicit_execution_approval"],
+        "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "redacted_command", "execution_approved", "profile_timestamp"],
+    },
+    "cuda_sanitize": {
+        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "tool": {"type": "string", "enum": ["memcheck", "racecheck", "initcheck", "synccheck"]}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "tool": {"type": "string"}, "summary": {"type": "string"}}},
+        "preconditions": ["cuda_source_configured", "nvcc_available", "compute_sanitizer_available", "explicit_execution_approval"],
+        "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": 33, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "source", "extra_sources", "sanitizer", "execution_approved", "result_status"],
+    },
+    "profile_kernel": {
+        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "kernel_filter": {"type": "string"}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "metrics": {"type": "array", "items": {"type": "object"}}, "raw_output": {"type": "string"}}},
+        "preconditions": ["cuda_executable_available", "nsight_compute_available", "gpu_performance_counter_permission", "explicit_execution_approval"],
+        "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": 33, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "source", "kernel_filter", "execution_approved", "profiler_status"],
+    },
+    "profile_system": {
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "artifact": {"type": ["string", "null"]}, "summary": {"type": "string"}}},
+        "preconditions": ["run_config_saved", "nsight_systems_available", "explicit_execution_approval"],
+        "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "redacted_command", "execution_approved", "artifact_id", "profiler_status"],
+    },
+    "deepseek_gpu_advice": {
+        "input_schema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"route": {"type": "string", "enum": ["cpu_first", "gpu_candidate", "need_more_evidence"]}, "recommendation": {"type": "string"}, "alternatives": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "array", "items": {"type": "string"}}}},
+        "preconditions": ["cpu_profile_available", "deepseek_provider_configured"],
+        "resource_budget": {"timeout_seconds": 60, "max_input_bytes": MAX_ANALYSIS_BYTES},
+        "retryable": True, "audit_fields": ["task_id", "provider", "model", "evidence_ids", "created_at"],
+    },
+}
+
+
+def validate_json_schema(schema: Any, payload: Any) -> list[str]:
+    if not isinstance(schema, dict): return ["schema is not registered"]
+    def matches(expected: Any, value: Any) -> bool:
+        if isinstance(expected, list): return any(matches(kind, value) for kind in expected)
+        return ((expected == "string" and isinstance(value, str)) or
+                (expected == "null" and value is None) or
+                (expected == "boolean" and isinstance(value, bool)) or
+                (expected == "integer" and isinstance(value, int) and not isinstance(value, bool)) or
+                (expected == "number" and isinstance(value, (int, float)) and not isinstance(value, bool)) or
+                (expected == "array" and isinstance(value, list)) or
+                (expected == "object" and isinstance(value, dict)))
+    if not matches(schema.get("type", "object"), payload): return [f"input must be {schema.get('type', 'object')}"]
+    errors = [f"missing required field: {key}" for key in schema.get("required", []) if key not in payload]
+    properties = schema.get("properties", {})
+    if schema.get("additionalProperties") is False:
+        errors.extend(f"unexpected field: {key}" for key in payload if key not in properties)
+    for key, value in payload.items():
+        spec = properties.get(key)
+        if not spec: continue
+        kind = spec.get("type")
+        if not matches(kind, value):
+            errors.append(f"{key} must be {kind}")
+            continue
+        if kind == "string" and len(value) < spec.get("minLength", 0): errors.append(f"{key} is too short")
+        if "enum" in spec and value not in spec["enum"]: errors.append(f"{key} is not an allowed value")
+        item_type = spec.get("items", {}).get("type")
+        if kind == "array" and item_type and any(not matches(item_type, item) for item in value):
+            errors.append(f"{key} contains an invalid item")
+    return errors
+
+
+def validate_tool_input(tool_id: str, payload: Any) -> list[str]:
+    contract = TOOL_CONTRACTS.get(tool_id)
+    return validate_json_schema(contract.get("input_schema") if contract else None, payload)
+
+
+def validate_tool_output(tool_id: str, result: Any) -> list[str]:
+    contract = TOOL_CONTRACTS.get(tool_id)
+    return validate_json_schema(contract.get("output_schema") if contract else None, result)
+
+
 SKILLS = [
     Skill("project_structure_analysis", "项目结构分析", "扫描目录、识别语言与配置，并读取可解析的源码和说明文件。", ("auto_optimize",), ("project_scan",), ("project_imported",), ("read_project",), "项目分析", ("项目扫描", "入口识别"), featured=True),
     Skill("cpu_hotspot_analysis", "CPU 热点分析", "使用 Python cProfile 采集函数调用次数、自耗时与累计耗时。", ("auto_optimize", "cpu_studio"), ("profile_cpu",), ("entrypoint_configured", "baseline_available"), ("execute_benchmark",), "CPU 优化", ("cProfile", "性能分析"), featured=True),
@@ -4086,44 +4174,70 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                tool_errors = validate_tool_input("profile_cpu", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_cpu", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try: result = run_cpu_profile(task_id)
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
+                output_errors = validate_tool_output("profile_cpu", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_cpu", "details": output_errors})
                 return self.reply(200, {"profile": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/diagnosis/gpu", path)
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                tool_errors = validate_tool_input("deepseek_gpu_advice", {"task_id": task_id})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "deepseek_gpu_advice", "details": tool_errors})
                 try: result = diagnose_gpu_migration(task_id)
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 except RuntimeError as exc: return self.reply(502, {"error": str(exc)})
+                output_errors = validate_tool_output("deepseek_gpu_advice", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "deepseek_gpu_advice", "details": output_errors})
                 return self.reply(200, {"diagnosis": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/cuda/(?:memcheck|sanitize)", path)
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                tool_errors = validate_tool_input("cuda_sanitize", {"task_id": task_id, "source": data.get("source"),
+                                                                    "tool": data.get("tool", "memcheck"),
+                                                                    "extra_sources": data.get("extra_sources", []),
+                                                                    "execution_approved": data.get("execution_approved")})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "cuda_sanitize", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try: result = run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", []))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
+                output_errors = validate_tool_output("cuda_sanitize", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "cuda_sanitize", "details": output_errors})
                 return self.reply(200, {"result": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/cuda/profile", path)
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                tool_errors = validate_tool_input("profile_kernel", {"task_id": task_id, "source": data.get("source"),
+                                                                     "kernel_filter": data.get("kernel_filter", ""),
+                                                                     "extra_sources": data.get("extra_sources", []),
+                                                                     "execution_approved": data.get("execution_approved")})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_kernel", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try: result = run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", []))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
+                output_errors = validate_tool_output("profile_kernel", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_kernel", "details": output_errors})
                 return self.reply(200, {"profile": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/system/profile", path)
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                tool_errors = validate_tool_input("profile_system", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_system", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try: result = run_system_profile(task_id)
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
+                output_errors = validate_tool_output("profile_system", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_system", "details": output_errors})
                 return self.reply(200, {"profile": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/agent/plan", path)
             if match:
@@ -4298,6 +4412,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"valid": not errors, "errors": errors,
                                         "message": "Commands run only in a fresh local project snapshot after explicit approval."})
             if path == "/api/projects/scan":
+                tool_errors = validate_tool_input("project_scan", {key: data[key] for key in ("path", "files", "name") if key in data})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "project_scan", "details": tool_errors})
                 name = str(data.get("name", "Project"))[:120]
                 files = data.get("files", [])
                 if not isinstance(files, list): return self.reply(400, {"error": "files must be an array of paths"})
@@ -4305,9 +4421,14 @@ class Handler(BaseHTTPRequestHandler):
                 project_id = str(uuid.uuid4())
                 with connect() as db:
                     db.execute("INSERT INTO projects VALUES(?,?,?,?,?)", (project_id, name, "file-list", json.dumps(profile), now()))
-                return self.reply(201, {"id": project_id, "name": name, "profile": profile,
-                                        "note": "This endpoint scans supplied paths only; ZIP extraction is not enabled yet."})
+                response = {"id": project_id, "name": name, "profile": profile,
+                            "note": "This endpoint scans supplied paths only; ZIP extraction is not enabled yet."}
+                output_errors = validate_tool_output("project_scan", response)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "project_scan", "details": output_errors})
+                return self.reply(201, response)
             if path == "/api/projects/scan-directory":
+                tool_errors = validate_tool_input("project_scan", {key: data[key] for key in ("path", "name") if key in data})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "project_scan", "details": tool_errors})
                 try:
                     folder = Path(str(data.get("path", ""))).expanduser().resolve(strict=True)
                 except (FileNotFoundError, OSError):
@@ -4323,8 +4444,11 @@ class Handler(BaseHTTPRequestHandler):
                 profile = scan_files(file_names)
                 with connect() as db:
                     db.execute("INSERT INTO projects VALUES(?,?,?,?,?)", (project_id, name, str(snapshot), json.dumps(profile), now()))
-                return self.reply(201, {"id": project_id, "name": name, "profile": profile,
-                                        "note": "Project files were copied to a local snapshot; sensitive files and symlinks were excluded. No code was executed."})
+                response = {"id": project_id, "name": name, "profile": profile,
+                            "note": "Project files were copied to a local snapshot; sensitive files and symlinks were excluded. No code was executed."}
+                output_errors = validate_tool_output("project_scan", response)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "project_scan", "details": output_errors})
+                return self.reply(201, response)
             if path == "/api/tasks":
                 project_id = str(data.get("project_id", ""))
                 initial_text = str(data.get("text", "")).strip()
