@@ -2275,6 +2275,13 @@ def build_task_report(task_id: str) -> str:
                          f"{item.get('improvement_percent') if item.get('improvement_percent') is not None else '—'}% | "
                          f"{item.get('correctness_status', '—')} | {item.get('status', '—')} |")
         lines.append("")
+        frontier = optimization.get("pareto_frontier") or []
+        if frontier:
+            lines.extend(["### 非支配候选权衡", "", "仅列出主目标及已选择辅助指标均有实测数据、且通过正确性、硬约束和环境比较的候选。", ""])
+            for point in frontier:
+                metrics = "; ".join(f"{name}={item.get('value')} {item.get('unit', '')}" for name, item in point.get("metrics", {}).items())
+                lines.append(f"- {point.get('title', '候选')} · 实验 `{point.get('experiment_id', '—')}` · {metrics} · 修改：{', '.join(point.get('changed_files', [])) or '基线版本'}")
+            lines.append("")
     if patch:
         lines.extend([f"- Patch：{patch.get('title', '候选 Patch')}", f"- 状态：{patches[0]['status']}",
                       f"- 修改文件：{', '.join(patch.get('changed_files', [])) or '无'}", "", patch.get("summary", "")])
@@ -2394,6 +2401,12 @@ OPTIMIZATION_METRIC_UNITS = {
     "throughput": "items/s", "peak_memory_mb": "MiB", "peak_vram_gb": "GiB",
     "accuracy": "ratio", "energy_j": "J",
 }
+PARETO_SECONDARY_METRICS = {
+    "cpu_time_seconds": ("cpu_time_seconds", "minimize", "s"),
+    "peak_memory_mb": ("peak_rss_mb", "minimize", "MiB"),
+    "read_bytes": ("read_bytes", "minimize", "bytes"),
+    "write_bytes": ("write_bytes", "minimize", "bytes"),
+}
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
 
 
@@ -2475,7 +2488,8 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
     secondary_objectives = source.get("secondary_objectives", [])
     if not isinstance(secondary_objectives, list):
         secondary_objectives = []
-    secondary_objectives = [str(item)[:80] for item in secondary_objectives[:8] if str(item).strip()]
+    secondary_objectives = [str(item) for item in secondary_objectives[:8]
+                            if str(item) in PARETO_SECONDARY_METRICS]
     workload = source.get("workload")
     workload = dict(workload) if isinstance(workload, dict) else {}
     budget = source.get("experiment_budget")
@@ -3467,6 +3481,61 @@ def current_best_selection(kind: str, experiment_id: str, value: float, baseline
             "reason": reason}
 
 
+def update_pareto_frontier(state: dict[str, Any], measurement: dict[str, Any], spec: dict[str, Any],
+                           title: str, source: str, iteration: int | None = None,
+                           changed_files: list[str] | None = None,
+                           unified_diff: str | None = None) -> str:
+    secondary = spec.get("secondary_objectives") or []
+    if not secondary:
+        return "disabled"
+    if (measurement.get("metric_status") != "measured"
+            or measurement.get("correctness_status") != "PASS"
+            or measurement.get("comparison_status") not in {"reference", "comparable"}
+            or measurement.get("constraint_status") not in {"passed", "not_configured"}
+            or measurement.get("median") is None):
+        return "ineligible"
+    metrics = {spec["primary_metric"]: {"value": measurement["median"],
+                                         "direction": spec["objective"],
+                                         "unit": measurement.get("metric_unit") or "unit"}}
+    resource_metrics = measurement.get("secondary_metrics", {})
+    for name in secondary:
+        config = PARETO_SECONDARY_METRICS.get(name)
+        measured = resource_metrics.get(config[0], {}) if config else {}
+        if not config or measured.get("status") != "measured" or measured.get("median") is None:
+            return "incomplete_secondary_metrics"
+        metrics[name] = {"value": measured["median"], "direction": config[1], "unit": config[2]}
+    candidate = {"source": source, "iteration": iteration, "title": title,
+                 "experiment_id": measurement["experiment_id"], "metrics": metrics,
+                 "changed_files": changed_files or [], "unified_diff": unified_diff or ""}
+    frontier = state.setdefault("pareto_frontier", [])
+
+    def relation(left: dict[str, Any], right: dict[str, Any]) -> str:
+        left_metrics, right_metrics = left.get("metrics", {}), right.get("metrics", {})
+        if set(left_metrics) != set(right_metrics):
+            return "incomparable"
+        left_scores, right_scores = [], []
+        for key in left_metrics:
+            direction = left_metrics[key]["direction"]
+            left_value, right_value = left_metrics[key]["value"], right_metrics[key]["value"]
+            left_scores.append(left_value if direction == "maximize" else -left_value)
+            right_scores.append(right_value if direction == "maximize" else -right_value)
+        if left_scores == right_scores:
+            return "equal"
+        if all(a >= b for a, b in zip(left_scores, right_scores)) and any(a > b for a, b in zip(left_scores, right_scores)):
+            return "dominates"
+        if all(a <= b for a, b in zip(left_scores, right_scores)) and any(a < b for a, b in zip(left_scores, right_scores)):
+            return "dominated"
+        return "incomparable"
+
+    for existing in frontier:
+        comparison = relation(existing, candidate)
+        if comparison in {"dominates", "equal"}:
+            return "dominated"
+    state["pareto_frontier"] = [existing for existing in frontier
+                                 if relation(candidate, existing) != "dominates"] + [candidate]
+    return "nondominated"
+
+
 def write_optimization_state(task_id: str, state: dict[str, Any]) -> None:
     cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
     if cancel_event and cancel_event.is_set(): state["cancel_requested"] = True
@@ -3525,7 +3594,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
         write_optimization_state(task_id, state)
         emit(task_id, "optimization_cancelled", {"summary": "用户已取消自动优化；正在执行的 Runner 进程已停止，当前最佳版本已保留。"})
 
-    project = project_row(task_row(task_id)["project_id"])
+    task_data = task_row(task_id)
+    project = project_row(task_data["project_id"]) if task_data else None
+    optimization_spec = normalize_optimization_spec(json.loads(task_data["goal_json"] or "{}")) if task_data else normalize_optimization_spec({})
     if not project:
         state.update(status="failed", stage="failed", error="找不到项目快照。", stop_reason="project_missing")
         write_optimization_state(task_id, state)
@@ -3596,6 +3667,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                      current_best_selection=current_best_selection(
                          "baseline", baseline["experiment_id"], best_median, best_median,
                          config.get("objective", "minimize"), 0.0, baseline.get("constraint_status", "not_configured")))
+        state["pareto_status"] = update_pareto_frontier(
+            state, baseline, optimization_spec, "基线", "baseline")
         write_optimization_state(task_id, state)
         profile = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
         if not profile and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}:
@@ -3626,6 +3699,12 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 state["stop_reason"] = "user_cancelled"
                 finish_cancelled()
                 return
+            pareto_status = update_pareto_frontier(
+                state, measured, optimization_spec,
+                (starting_proposal or {}).get("title", "已批准候选"), "candidate",
+                current_iteration, (starting_proposal or {}).get("changed_files", []),
+                (starting_proposal or {}).get("unified_diff", ""))
+            state["pareto_status"] = pareto_status
             environment_drift = measured.get("comparison_status") == "environment_drift"
             improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
                            if measured.get("median") is not None and not environment_drift else None)
@@ -3641,6 +3720,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "pareto_status": pareto_status,
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             if constraint_violation:
@@ -3721,6 +3801,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", state["iterations"][-1])
                 break
+            pareto_status = update_pareto_frontier(
+                state, measured, optimization_spec, proposal["title"], "candidate",
+                current_iteration, changed_files, proposal["unified_diff"])
+            state["pareto_status"] = pareto_status
             environment_drift = measured.get("comparison_status") == "environment_drift"
             improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
                            if measured.get("median") is not None and not environment_drift else None)
@@ -3735,6 +3819,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "pareto_status": pareto_status,
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
             if constraint_violation:
@@ -4659,6 +4744,14 @@ class Handler(BaseHTTPRequestHandler):
                 if (not isinstance(correctness, dict) or not isinstance(correctness.get("mode"), str)
                         or correctness.get("mode") not in {"match_baseline_output", "exit_code"}):
                     return self.reply(400, {"error": "invalid_correctness_policy"})
+                secondary_objectives = data.get("secondary_objectives", current.get("secondary_objectives", []))
+                if (not isinstance(secondary_objectives, list) or len(secondary_objectives) > 4
+                        or any(not isinstance(item, str) or item not in PARETO_SECONDARY_METRICS or item == metric
+                               for item in secondary_objectives)
+                        or len(set(secondary_objectives)) != len(secondary_objectives)):
+                    return self.reply(400, {"error": "invalid_secondary_objectives",
+                                            "allowed": sorted(PARETO_SECONDARY_METRICS),
+                                            "maximum": 4})
                 budget_input = data.get("experiment_budget", current["experiment_budget"])
                 if not isinstance(budget_input, dict): return self.reply(400, {"error": "invalid_experiment_budget"})
                 budget_defaults = current["experiment_budget"]
@@ -4701,6 +4794,7 @@ class Handler(BaseHTTPRequestHandler):
                 workload_description = str(data.get("workload", {}).get("description", ""))[:2000] if isinstance(data.get("workload"), dict) else ""
                 spec = {**current, "primary_metric": metric, "objective": objective,
                         "requested_execution_target": target, "correctness": correctness,
+                        "secondary_objectives": secondary_objectives,
                         "hard_constraints": normalized_constraints,
                         "experiment_budget": budget,
                         "workload": {**current.get("workload", {}), "description": workload_description},
