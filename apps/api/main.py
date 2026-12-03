@@ -1970,18 +1970,108 @@ def build_task_report(task_id: str) -> str:
     return "\n".join(lines)
 
 
+OPTIMIZATION_SPEC_VERSION = 1
+OPTIMIZATION_METRIC_DIRECTIONS = {
+    "total_runtime_ms": "minimize", "startup_time_ms": "minimize", "latency_ms": "minimize",
+    "fps": "maximize", "throughput": "maximize", "peak_memory_mb": "minimize",
+    "peak_vram_gb": "minimize", "accuracy": "maximize", "energy_j": "minimize",
+}
+OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
+
+
+def normalize_optimization_spec(value: Any) -> dict[str, Any]:
+    """Upgrade legacy goal JSON to the current versioned task specification."""
+    source = value if isinstance(value, dict) else {}
+    try:
+        source_version = int(source.get("schema_version", 0))
+    except (TypeError, ValueError):
+        source_version = 0
+    # Do not rewrite a schema produced by a future application version.
+    if source_version > OPTIMIZATION_SPEC_VERSION:
+        return dict(source)
+
+    user_goal = str(source.get("user_goal", ""))[:20_000]
+    lowered = user_goal.lower()
+    inferred_metric = "total_runtime_ms"
+    if any(word in lowered for word in ("fps", "帧率")):
+        inferred_metric = "fps"
+    elif any(word in lowered for word in ("延迟", "latency", "响应时间")):
+        inferred_metric = "latency_ms"
+    elif any(word in lowered for word in ("显存", "vram")):
+        inferred_metric = "peak_vram_gb"
+    elif any(word in lowered for word in ("吞吐", "throughput", "qps", "请求数每秒")):
+        inferred_metric = "throughput"
+    elif any(word in lowered for word in ("准确率", "精度", "accuracy")):
+        inferred_metric = "accuracy"
+    elif any(word in lowered for word in ("能耗", "energy")):
+        inferred_metric = "energy_j"
+    elif any(word in lowered for word in ("内存", "memory", "rss")):
+        inferred_metric = "peak_memory_mb"
+    elif any(word in lowered for word in ("启动时间", "startup")):
+        inferred_metric = "startup_time_ms"
+
+    metric = source.get("primary_metric")
+    if not isinstance(metric, str) or metric not in OPTIMIZATION_METRIC_DIRECTIONS:
+        metric = inferred_metric
+    objective = source.get("objective")
+    if not isinstance(objective, str) or objective not in {"minimize", "maximize"}:
+        objective = OPTIMIZATION_METRIC_DIRECTIONS[metric]
+
+    hard_constraints = source.get("hard_constraints")
+    hard_constraints = dict(hard_constraints) if isinstance(hard_constraints, dict) else {}
+    hard_constraints.setdefault("preserve_functional_output", True)
+    hard_constraints.setdefault("accuracy_tolerance", None)
+    hard_constraints.setdefault("max_memory_mb", None)
+    hard_constraints.setdefault("max_runtime_ms", None)
+
+    correctness = source.get("correctness")
+    correctness = dict(correctness) if isinstance(correctness, dict) else {}
+    correctness.setdefault("mode", "match_baseline_output")
+    correctness.setdefault("tolerance", None)
+
+    requested_target = source.get("requested_execution_target", "auto")
+    if not isinstance(requested_target, str) or requested_target not in OPTIMIZATION_TARGETS:
+        requested_target = "auto"
+    secondary_objectives = source.get("secondary_objectives", [])
+    if not isinstance(secondary_objectives, list):
+        secondary_objectives = []
+    secondary_objectives = [str(item)[:80] for item in secondary_objectives[:8] if str(item).strip()]
+    workload = source.get("workload")
+    workload = dict(workload) if isinstance(workload, dict) else {}
+    budget = source.get("experiment_budget")
+    budget = dict(budget) if isinstance(budget, dict) else {}
+    budget_defaults = {"candidate_iterations": 5, "samples_per_candidate": 5, "warmup_runs": 1}
+    for key, default in budget_defaults.items():
+        value = budget.get(key, default)
+        budget[key] = value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 20 else default
+    budget["candidate_iterations"] = max(1, budget["candidate_iterations"])
+    budget["samples_per_candidate"] = max(1, budget["samples_per_candidate"])
+
+    return {**source,
+            "schema_version": OPTIMIZATION_SPEC_VERSION,
+            "user_goal": user_goal,
+            "primary_metric": metric,
+            "objective": objective,
+            "secondary_objectives": secondary_objectives,
+            "hard_constraints": hard_constraints,
+            "correctness": correctness,
+            "requested_execution_target": requested_target,
+            "workload": workload,
+            "experiment_budget": budget,
+            "allowed_techniques": source.get("allowed_techniques") if isinstance(source.get("allowed_techniques"), list)
+            else ["algorithm_change", "cpu_optimization", "gpu_offloading", "cuda_kernel", "memory_optimization", "io_optimization"],
+            "execution_policy": source.get("execution_policy", "approved_local_runner"),
+            "needs_review": bool(source.get("needs_review", len(user_goal) < 8)),
+            "parse_note": source.get("parse_note", "目标和正确性标准需要结合项目能力及实际测量配置确认。")}
+
+
 def parse_goal(text: str) -> dict[str, Any]:
     value = text.strip()
-    lowered = value.lower()
-    metric = "total_runtime_ms"
-    if any(word in lowered for word in ("fps", "帧率")): metric = "fps"
-    elif any(word in lowered for word in ("延迟", "latency", "响应时间")): metric = "latency_ms"
-    elif any(word in lowered for word in ("显存", "vram")): metric = "peak_vram_gb"
-    return {"primary_metric": metric, "objective": "maximize" if metric == "fps" else "minimize",
-            "user_goal": value, "hard_constraints": {"preserve_functional_output": True},
-            "allowed_techniques": ["cpu_vectorization", "gpu_offloading", "cuda_kernel"],
-            "execution_policy": "sandbox_experiments_only", "needs_review": len(value) < 8,
-            "parse_note": "目标默认使用 total_runtime_ms；正确性默认与基线输出比较，遇到不确定输出时再请求补充标准。"}
+    initial = {"user_goal": value}
+    spec = normalize_optimization_spec(initial)
+    spec["parse_note"] = ("优化指标是任务目标；是否能直接测量取决于项目输出和 Runner 工具配置。"
+                          "正确性默认与基线输出比较，数值任务应设置明确容差。")
+    return spec
 
 
 @lru_cache(maxsize=1)
@@ -2083,10 +2173,13 @@ def save_execution_target(task_id: str, target: str) -> dict[str, Any]:
     if target not in {"cpu", "gpu", "other"}: raise ValueError("推理环境必须是 CPU、GPU 或其他路线。")
     task = task_row(task_id)
     if not task: raise ValueError("task_not_found")
+    goal = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+    goal["requested_execution_target"] = target
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
     context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
     context["execution_target"] = target
     with connect() as db:
+        db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(goal, ensure_ascii=False), task_id))
         db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
                    (task_id, json.dumps(context, ensure_ascii=False)))
     emit(task_id, "execution_target_selected", {"target": target, "summary": f"本轮优化目标环境已选择：{target.upper()}。"})
@@ -2095,7 +2188,15 @@ def save_execution_target(task_id: str, target: str) -> dict[str, Any]:
 
 def task_row(task_id: str) -> dict[str, Any] | None:
     result = rows("SELECT * FROM tasks WHERE id=?", (task_id,))
-    return result[0] if result else None
+    if not result:
+        return None
+    task = result[0]
+    try:
+        goal = json.loads(task.get("goal_json") or "{}")
+    except (TypeError, json.JSONDecodeError):
+        goal = {}
+    task["goal_json"] = json.dumps(normalize_optimization_spec(goal), ensure_ascii=False)
+    return task
 
 
 def project_row(project_id: str) -> dict[str, Any] | None:
@@ -3019,7 +3120,15 @@ class Handler(BaseHTTPRequestHandler):
                         ".cu": "cuda", ".cuh": "cuda", ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp",
                         ".hpp": "cpp", ".txt": "text", ".toml": "toml", ".yaml": "yaml", ".yml": "yaml"}.get(target.suffix.lower(), "text")
             return self.reply(200, {"path": relative.as_posix(), "content": text, "language": language, "bytes": len(content)})
-        if path == "/api/tasks": return self.reply(200, {"tasks": rows("SELECT id,project_id,status,goal_json,created_at FROM tasks ORDER BY created_at DESC")})
+        if path == "/api/tasks":
+            tasks = rows("SELECT id,project_id,status,goal_json,created_at FROM tasks ORDER BY created_at DESC")
+            for task in tasks:
+                try:
+                    goal = json.loads(task.get("goal_json") or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    goal = {}
+                task["goal_json"] = json.dumps(normalize_optimization_spec(goal), ensure_ascii=False)
+            return self.reply(200, {"tasks": tasks})
         preview_match = re.fullmatch(r"/api/tasks/([\w-]+)/preview", path)
         if preview_match:
             task_id = preview_match.group(1)
