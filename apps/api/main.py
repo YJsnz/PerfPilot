@@ -295,6 +295,18 @@ def redact_command(command: list[str]) -> list[str]:
     return safe
 
 
+def redact_sensitive_text(value: str) -> str:
+    """Remove common credential forms from process output before it is persisted or returned."""
+    text = str(value)
+    text = re.sub(r"(?im)-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED PRIVATE KEY]", text)
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", text)
+    text = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "[REDACTED TOKEN]", text)
+    text = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED ACCESS KEY]", text)
+    text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s]+", r"\1[REDACTED]", text)
+    text = re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
+    return text
+
+
 def rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
     with connect() as db:
         return [dict(row) for row in db.execute(query, params).fetchall()]
@@ -3811,11 +3823,13 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if cancelled:
         return {"ok": False, "cancelled": True, "timed_out": False, "output_limit_exceeded": False,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                "process_resources": process_resources, "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
+                "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
+                "stderr": redact_sensitive_text(stderr)}
     if timed_out or output_size > MAX_OUTPUT_BYTES:
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_size > MAX_OUTPUT_BYTES,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                "process_resources": process_resources, "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
+                "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
+                "stderr": redact_sensitive_text(stderr)}
     duration_ms = (time.perf_counter() - started) * 1000
     numeric_value = None
     if metric == "stdout_numeric" and proc.returncode == 0:
@@ -3873,7 +3887,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
-            "stdout": stdout[-output_tail_bytes:], "stderr": stderr[-8000:]}
+            "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
+            "stderr": redact_sensitive_text(stderr[-8000:])}
 
 
 def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
