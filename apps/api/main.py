@@ -670,6 +670,7 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     cuda_kernels: list[dict[str, str]] = []
     readmes: list[dict[str, str]] = []
     configs: list[str] = []
+    config_contents: dict[str, str] = {}
     total_text_bytes = 0
     unreadable_text_files: list[str] = []
     analysis_complete = True
@@ -703,6 +704,7 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
                 continue
             total_text_bytes += len(raw)
             text_files.append(relative)
+            if relative in configs: config_contents[relative] = text[:40_000]
             if file_path.name.lower().startswith("readme"):
                 readmes.append({"path": relative, "excerpt": text[:12000]})
             if file_path.suffix.lower() == ".py":
@@ -731,12 +733,58 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     inventory.sort()
     entrypoints.sort(key=lambda item: (item["confidence"] != "high", item["path"]))
     languages = sorted({Path(x).suffix.lower().lstrip(".") for x in inventory if Path(x).suffix.lower() in {".py", ".cu", ".cuh", ".c", ".cpp", ".cxx", ".cc", ".js", ".ts", ".tsx", ".java", ".rs"}})
+    import_names = sorted({name.split(".", 1)[0] for module in python_modules for name in module.get("imports", [])})
+    framework_labels = {"torch": "PyTorch", "tensorflow": "TensorFlow", "jax": "JAX", "cv2": "OpenCV",
+                        "onnxruntime": "ONNX Runtime", "numpy": "NumPy", "cupy": "CuPy", "triton": "Triton",
+                        "fastapi": "FastAPI", "flask": "Flask", "django": "Django", "pandas": "pandas"}
+    frameworks = [{"name": framework_labels[name], "signal": f"Python import: {name}"}
+                  for name in import_names if name in framework_labels]
+    manifest_builders = {"pyproject.toml": "Python / PEP 517", "requirements.txt": "pip requirements",
+                         "setup.py": "setuptools", "setup.cfg": "setuptools", "package.json": "npm",
+                         "cargo.toml": "Cargo", "cmakelists.txt": "CMake", "makefile": "Make",
+                         "environment.yml": "Conda"}
+    build_systems = [{"name": manifest_builders[Path(path).name.lower()], "manifest": path}
+                      for path in sorted(configs) if Path(path).name.lower() in manifest_builders]
+    declared_dependencies: set[str] = set()
+    for manifest, content in config_contents.items():
+        manifest_name = Path(manifest).name.lower()
+        if manifest_name == "requirements.txt":
+            declared_dependencies.update(match.group(1) for line in content.splitlines()
+                                         if (match := re.match(r"\s*([A-Za-z0-9_.-]+)", line)) and not line.lstrip().startswith(("#", "-")))
+        elif manifest_name == "package.json":
+            try:
+                package = json.loads(content)
+                if isinstance(package, dict):
+                    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+                        declared_dependencies.update(str(name) for name in (package.get(section, {}) if isinstance(package.get(section), dict) else {}))
+            except json.JSONDecodeError: pass
+        else:
+            declared_dependencies.update(match.group(1) for match in re.finditer(r"^\s*([A-Za-z][A-Za-z0-9_.-]+)\s*(?:=|[<>!~])", content, re.MULTILINE))
+    model_files = [path for path in inventory if Path(path).suffix.lower() in {".onnx", ".pt", ".pth", ".engine", ".plan", ".safetensors"}]
+    media_files = [path for path in inventory if Path(path).suffix.lower() in {".mp4", ".avi", ".mov", ".mkv", ".webm", ".pgm", ".png", ".jpg", ".jpeg"}]
+    if any(Path(path).suffix.lower() in {".cu", ".cuh"} for path in inventory):
+        language_labels = ["CUDA C++" if Path(path).suffix.lower() in {".cu", ".cuh"} else Path(path).suffix.lower().lstrip(".") for path in inventory]
+    else:
+        language_labels = [Path(path).suffix.lower().lstrip(".") for path in inventory]
+    normalized_languages = sorted({"Python" if item in {"py", "pyi"} else "C/C++" if item in {"c", "cc", "cpp", "cxx", "h", "hpp"}
+                                   else "JavaScript" if item in {"js", "jsx"} else "TypeScript" if item in {"ts", "tsx"}
+                                   else item for item in language_labels if item})
+    project_profile = {"profile_version": 1, "evidence_level": "static_analysis",
+                       "languages": normalized_languages, "entrypoints": entrypoints[:40],
+                       "frameworks": frameworks, "build_systems": build_systems,
+                       "dependencies": {"python_imports": import_names[:120], "declared": sorted(declared_dependencies)[:120]},
+                       "workload_assets": {"models": model_files[:80], "media_or_samples": media_files[:120]},
+                       "gpu_signals": {"cuda_source_count": sum(Path(path).suffix.lower() in {".cu", ".cuh"} for path in inventory),
+                                       "framework_imports": [item["name"] for item in frameworks if item["name"] in {"PyTorch", "TensorFlow", "JAX", "ONNX Runtime", "CuPy", "Triton"}],
+                                       "onnx_models": [path for path in model_files if path.lower().endswith(".onnx")]},
+                       "workload_hypothesis": "vision_or_model_inference" if model_files and media_files else None}
     return {"analysis_version": 1, "analysis_complete": analysis_complete,
             "file_count": len(inventory), "text_file_count": len(text_files),
             "text_bytes_read": total_text_bytes, "unreadable_text_files": unreadable_text_files,
             "inventory": inventory, "text_files_read": text_files, "config_files": sorted(configs),
             "languages": languages, "entrypoint_candidates": entrypoints,
             "python_modules": python_modules, "cuda_kernels": cuda_kernels, "readmes": readmes[:5],
+            "project_profile": project_profile,
             "summary": f"已读取 {len(text_files)} 个文本/源码文件（共 {len(inventory)} 个文件）；识别到 {len(python_modules)} 个 Python 模块、{len(cuda_kernels)} 个 CUDA Kernel。"}
 
 
@@ -795,7 +843,8 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
             "entrypoint_candidates": choices,
             "analysis_summary": {"summary": analysis.get("summary", ""), "analysis_complete": analysis.get("analysis_complete", False),
                                  "languages": analysis.get("languages", []), "config_files": analysis.get("config_files", []),
-                                 "text_file_count": analysis.get("text_file_count", 0), "readmes": analysis.get("readmes", [])}}
+                                 "text_file_count": analysis.get("text_file_count", 0), "readmes": analysis.get("readmes", []),
+                                 "project_profile": analysis.get("project_profile", {})}}
 
 
 def agent_followup(progress: dict[str, Any]) -> str:
@@ -924,6 +973,7 @@ def project_context_for_model(project_id: str, priority_files: list[str] | None 
     sections = ["本地静态分析：" + analysis.get("summary", ""),
                 "识别语言：" + ", ".join(analysis.get("languages", [])),
                 "配置文件：" + ", ".join(analysis.get("config_files", [])),
+                "结构化项目画像（静态信号，不代表运行验证）：\n" + json.dumps(analysis.get("project_profile", {}), ensure_ascii=False),
                 "项目文件清单：\n" + "\n".join(analysis.get("inventory", []))]
     # Keep the request bounded while including actual source/document contents, not just filenames.
     remaining = 180_000
@@ -3759,6 +3809,14 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", (task_id, project_id, "{}", "ANALYZING_PROJECT", now()))
                 emit(task_id, "project_analysis_started", {"summary": "Reading local project text, source files, manifests, and entrypoint candidates."})
                 analysis = analyze_snapshot(snapshot)
+                environment_info = environment()
+                analysis["project_profile"]["host_capabilities"] = {
+                    "tools": environment_info.get("tools", {}),
+                    "gpu_devices": environment_info.get("gpu_devices", []),
+                    "gpu_backends": environment_info.get("gpu_backends", []),
+                    "cuda_version": environment_info.get("cuda_version"),
+                    "evidence_level": "host_probe_not_project_execution",
+                }
                 with connect() as db:
                     db.execute("INSERT INTO project_analyses(project_id,analysis_json,created_at) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET analysis_json=excluded.analysis_json,created_at=excluded.created_at",
                                (project_id, json.dumps(analysis, ensure_ascii=False), now()))
@@ -3770,7 +3828,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_evidence(task_id, "static_analysis", "project_scanner",
                               "complete" if analysis["analysis_complete"] else "partial", analysis["summary"],
                               {"file_count": analysis["file_count"], "text_file_count": analysis["text_file_count"],
-                               "languages": analysis["languages"], "entrypoint_candidates": analysis["entrypoint_candidates"]})
+                               "languages": analysis["languages"], "entrypoint_candidates": analysis["entrypoint_candidates"],
+                               "project_profile": analysis["project_profile"]})
                 save_evidence(task_id, "optimization_goal", "goal_parser", "inferred",
                               "初始指标由规则解析提出，尚未视为用户确认。",
                               {"primary_metric": goal.get("primary_metric"), "objective": goal.get("objective"),
@@ -3779,7 +3838,7 @@ class Handler(BaseHTTPRequestHandler):
                                                  "analysis_complete": analysis["analysis_complete"], "summary": analysis["summary"]})
                 emit(task_id, "requirement_received", {"summary": "Project analysis completed before requirement parsing."})
                 save_message(task_id, "user", initial_text, {"kind": "initial_requirement"})
-                emit(task_id, "environment_probed", environment())
+                emit(task_id, "environment_probed", environment_info)
                 profile = json.loads(rows("SELECT profile_json FROM projects WHERE id=?", (project_id,))[0]["profile_json"])
                 context = {"project_imported": True, "entrypoint_configured": False, "baseline_available": False,
                            "cuda_target_configured": bool(profile.get("cuda_files"))}

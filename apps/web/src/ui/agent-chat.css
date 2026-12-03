@@ -11,6 +11,7 @@
 .agent-pinned-context>div>span,.agent-trial-panel small{color:#8d9a92;font-size:11px}
 .agent-pinned-context b{display:flex;align-items:center;gap:7px;color:#e3ebe6;font-size:14px;font-weight:600}
 .agent-pinned-context b svg{color:#91d9b3}
+.agent-project-tech{max-width:100%;overflow:hidden;color:#89978f;font-size:10px;line-height:1.35;text-overflow:ellipsis;white-space:nowrap}
 .agent-pinned-goal p{margin:0;color:#c6d1ca;font-size:13px;line-height:1.45;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .agent-pinned-stage b{color:#b8ebcb}
 .agent-mode .conversation-scroll{padding-top:22px}
