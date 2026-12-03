@@ -217,6 +217,13 @@ def initialize() -> None:
                 "FOREIGN KEY(task_id) REFERENCES tasks(id), FOREIGN KEY(project_id) REFERENCES projects(id))",
                 "CREATE INDEX IF NOT EXISTS idx_evidence_task_time ON evidence_records(task_id,observed_at,id)",
             ),
+            2: (
+                "CREATE TABLE IF NOT EXISTS task_analysis_snapshots("
+                "task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, analysis_json TEXT NOT NULL,"
+                "sha256 TEXT NOT NULL, created_at TEXT NOT NULL,"
+                "FOREIGN KEY(task_id) REFERENCES tasks(id), FOREIGN KEY(project_id) REFERENCES projects(id))",
+                "CREATE INDEX IF NOT EXISTS idx_task_analysis_project ON task_analysis_snapshots(project_id,created_at)",
+            ),
         }
         applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
         for version in sorted(migrations):
@@ -280,6 +287,26 @@ def redact_command(command: list[str]) -> list[str]:
 def rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
     with connect() as db:
         return [dict(row) for row in db.execute(query, params).fetchall()]
+
+
+def task_analysis_snapshot(task_id: str) -> dict[str, Any]:
+    """Return the immutable project analysis captured for a task, with legacy fallback."""
+    snapshots = rows("SELECT analysis_json,sha256,created_at FROM task_analysis_snapshots WHERE task_id=?", (task_id,))
+    if snapshots:
+        analysis = json.loads(snapshots[0]["analysis_json"])
+        analysis["snapshot"] = {"sha256": snapshots[0]["sha256"], "created_at": snapshots[0]["created_at"],
+                                "source": "task_snapshot"}
+        return analysis
+    task = task_row(task_id)
+    if not task:
+        return {}
+    legacy = rows("SELECT analysis_json,created_at FROM project_analyses WHERE project_id=?", (task["project_id"],))
+    if not legacy:
+        return {}
+    analysis = json.loads(legacy[0]["analysis_json"])
+    analysis["snapshot"] = {"sha256": hashlib.sha256(legacy[0]["analysis_json"].encode("utf-8")).hexdigest(),
+                            "created_at": legacy[0]["created_at"], "source": "legacy_project_analysis"}
+    return analysis
 
 
 @dataclass(frozen=True)
@@ -1042,8 +1069,7 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
     if not task: raise ValueError("task_not_found")
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
     context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
-    analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
+    analysis = task_analysis_snapshot(task_id)
     goal = json.loads(task["goal_json"] or "{}")
     requirement_text = context.get("requirement_text", goal.get("user_goal", ""))
     requirement_text_ready = len(requirement_text.strip()) >= 8
@@ -1206,10 +1232,12 @@ def project_context_for_model(project_id: str, priority_files: list[str] | None 
                               snapshot_root: Path | None = None, task_id: str | None = None,
                               complete_files: set[str] | None = None) -> str:
     """Build bounded context from the locally analyzed snapshot; excluded files stay local."""
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (project_id,))
+    analysis = task_analysis_snapshot(task_id) if task_id else {}
+    if not analysis:
+        analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (project_id,))
+        analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
     project = project_row(project_id)
-    if not analysis_rows or not project: return "项目分析不可用。"
-    analysis = json.loads(analysis_rows[0]["analysis_json"])
+    if not analysis or not project: return "项目分析不可用。"
     snapshot = Path(snapshot_root or project["source"])
     sections = ["本地静态分析：" + analysis.get("summary", ""),
                 "识别语言：" + ", ".join(analysis.get("languages", [])),
@@ -1546,8 +1574,7 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None)
 def automatic_knowledge_query(task_id: str) -> str:
     task = task_row(task_id)
     if not task: raise ValueError("task_not_found")
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
-    analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
+    analysis = task_analysis_snapshot(task_id)
     imports = list(dict.fromkeys(name.split(".")[0] for module in analysis.get("python_modules", [])
                                  for name in module.get("imports", [])))[:5]
     goal = json.loads(task["goal_json"] or "{}").get("user_goal", "")
@@ -2220,8 +2247,7 @@ def build_task_report(task_id: str) -> str:
     goal = json.loads(task["goal_json"] or "{}")
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
     context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
-    analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
+    analysis = task_analysis_snapshot(task_id)
     experiments = [json.loads(x["result_json"]) for x in rows("SELECT result_json FROM experiments WHERE task_id=? ORDER BY created_at", (task_id,))]
     configs = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
     patches = rows("SELECT proposal_json,status,created_at FROM patch_proposals WHERE task_id=?", (task_id,))
@@ -2245,7 +2271,8 @@ def build_task_report(task_id: str) -> str:
     agent_plan = json.loads(agent_plans[0]["plan_json"]) if agent_plans else {}
     lines = [f"# PerfPilot 性能工程报告：{project['name'] if project else '未知项目'}", "",
              f"- 任务 ID：`{task_id}`", f"- 生成时间：{now()}", f"- 当前状态：{task['status']}",
-             f"- 项目分析：{analysis.get('summary', '无分析记录')}", "", "## 优化目标", "",
+             f"- 项目分析：{analysis.get('summary', '无分析记录')}",
+             f"- 分析快照：`{analysis.get('snapshot', {}).get('sha256', '无')}` · {analysis.get('snapshot', {}).get('created_at', '未知')} ({analysis.get('snapshot', {}).get('source', 'unknown')})", "", "## 优化目标", "",
              context.get("requirement_text", goal.get("user_goal", "未记录")), "",
              f"- 主要指标：{goal.get('primary_metric', '待确认')}",
              f"- 运行入口：{context.get('entrypoint') or '未确认'}", "", "## 环境", "",
@@ -2576,8 +2603,7 @@ def execution_target_for_task(task_id: str) -> dict[str, Any]:
     task = task_row(task_id)
     if not task: raise ValueError("task_not_found")
     project = project_row(task["project_id"])
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
-    analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
+    analysis = task_analysis_snapshot(task_id)
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
     context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
     env = environment()
@@ -2693,7 +2719,7 @@ def task_evidence(task_id: str) -> dict[str, Any]:
     task = task_row(task_id)
     if not task: raise KeyError("task_not_found")
     project = project_row(task["project_id"])
-    analysis_rows = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
+    analysis = task_analysis_snapshot(task_id)
     config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
     cpu_rows = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
     gpu_rows = rows("SELECT result_json FROM gpu_diagnoses WHERE task_id=?", (task_id,))
@@ -2701,7 +2727,6 @@ def task_evidence(task_id: str) -> dict[str, Any]:
     kernel_rows = rows("SELECT result_json FROM cuda_profiles WHERE task_id=?", (task_id,))
     system_rows = rows("SELECT result_json FROM system_profiles WHERE task_id=? ORDER BY created_at DESC LIMIT 1", (task_id,))
     experiment_rows = rows("SELECT result_json FROM experiments WHERE task_id=? ORDER BY created_at DESC LIMIT 8", (task_id,))
-    analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
     config = json.loads(config_rows[0]["config_json"]) if config_rows else {}
     cpu = json.loads(cpu_rows[0]["result_json"]) if cpu_rows else None
     gpu = json.loads(gpu_rows[0]["result_json"]) if gpu_rows else None
@@ -2712,6 +2737,7 @@ def task_evidence(task_id: str) -> dict[str, Any]:
     patch_rows = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
     goal = json.loads(task["goal_json"] or "{}")
     return {"task_status": task["status"], "goal": goal.get("user_goal", ""),
+            "analysis_snapshot": analysis.get("snapshot", {}),
             "languages": analysis.get("languages", []), "project_summary": analysis.get("summary", ""),
             "cuda_sources": analysis.get("cuda_files", [])[:20], "run_configured": bool(config),
             "baseline_command": config.get("baseline_command", []),
@@ -4175,7 +4201,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("PRAGMA foreign_keys=ON")
                     if task_ids:
                         placeholders = ",".join("?" for _ in task_ids)
-                        for table in ("events", "run_configs", "experiments", "evidence_records", "messages", "task_context", "patch_proposals",
+                        for table in ("events", "run_configs", "experiments", "evidence_records", "messages", "task_context", "task_analysis_snapshots", "patch_proposals",
                                       "cpu_profiles", "gpu_diagnoses", "cuda_runs", "cuda_profiles", "system_profiles", "agent_plans", "optimization_states"):
                             db.execute(f"DELETE FROM {table} WHERE task_id IN ({placeholders})", task_ids)
                         db.execute("DELETE FROM knowledge_documents WHERE project_id=?", (project_id,))
@@ -4261,6 +4287,12 @@ class Handler(BaseHTTPRequestHandler):
                     goal = {}
                 task["goal_json"] = json.dumps(normalize_optimization_spec(goal), ensure_ascii=False)
             return self.reply(200, {"tasks": tasks})
+        task_analysis_match = re.fullmatch(r"/api/tasks/([\w-]+)/analysis", path)
+        if task_analysis_match:
+            task_id = task_analysis_match.group(1)
+            if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+            analysis = task_analysis_snapshot(task_id)
+            return self.reply(200, {"analysis": analysis, "snapshot": analysis.get("snapshot", {})})
         preview_match = re.fullmatch(r"/api/tasks/([\w-]+)/preview", path)
         if preview_match:
             task_id = preview_match.group(1)
@@ -4886,9 +4918,13 @@ class Handler(BaseHTTPRequestHandler):
                     "evidence_level": "host_probe_not_project_execution",
                 }
                 analysis["diagnostics"] = diagnose_project(analysis)
+                analysis_json = json.dumps(analysis, ensure_ascii=False)
+                analysis_digest = hashlib.sha256(analysis_json.encode("utf-8")).hexdigest()
                 with connect() as db:
                     db.execute("INSERT INTO project_analyses(project_id,analysis_json,created_at) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET analysis_json=excluded.analysis_json,created_at=excluded.created_at",
-                               (project_id, json.dumps(analysis, ensure_ascii=False), now()))
+                               (project_id, analysis_json, now()))
+                    db.execute("INSERT INTO task_analysis_snapshots(task_id,project_id,analysis_json,sha256,created_at) VALUES(?,?,?,?,?)",
+                               (task_id, project_id, analysis_json, analysis_digest, now()))
                 goal = parse_goal(initial_text)
                 context = {"requirement_text": initial_text, "entrypoint": None}
                 with connect() as db:
@@ -4950,8 +4986,7 @@ class Handler(BaseHTTPRequestHandler):
                 context = json.loads(context_items[0]["context_json"]) if context_items else {"requirement_text": "", "entrypoint": None}
                 save_message(task_id, "user", message)
                 context["requirement_text"] = (context.get("requirement_text", "") + "\n" + message).strip()
-                analysis_items = rows("SELECT analysis_json FROM project_analyses WHERE project_id=?", (task["project_id"],))
-                analysis = json.loads(analysis_items[0]["analysis_json"]) if analysis_items else {}
+                analysis = task_analysis_snapshot(task_id)
                 choices = analysis.get("entrypoint_candidates", []) or [{"path": item["path"]} for item in analysis.get("python_modules", []) if "path" in item]
                 requested_entrypoint = str(data.get("entrypoint", "")).strip()
                 if requested_entrypoint and requested_entrypoint in {x["path"] for x in choices}:
