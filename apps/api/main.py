@@ -2253,12 +2253,15 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
-        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 状态 |", "|---|---:|---:|---:|---|"])
+        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 读字节中位数 | 写字节中位数 | I/O 计数器 | 状态 |", "|---|---:|---:|---:|---:|---:|---|---|"])
         for item in experiments:
             secondary = item.get("secondary_metrics") or {}
             cpu_metric = secondary.get("cpu_time_seconds") or {}
             rss_metric = secondary.get("peak_rss_mb") or {}
-            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} |")
+            io_read = secondary.get("read_bytes") or {}
+            io_write = secondary.get("write_bytes") or {}
+            io_kind = secondary.get("io_counter_kind") or "unavailable"
+            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
     else: lines.append("尚无对照实验数据。")
     provenance_records = provenance_records_for_task(task_id)
     lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
@@ -2772,6 +2775,9 @@ class ProcessResourceSampler:
         self.pid = pid
         self.peak_rss_bytes: int | None = None
         self.cpu_time_seconds: float | None = None
+        self.io_start: tuple[int, int] | None = None
+        self.io_last: tuple[int, int] | None = None
+        self.io_counter_kind: str | None = None
         self.handle = None
         self.kernel = None
         self.psapi = None
@@ -2792,13 +2798,20 @@ class ProcessResourceSampler:
                                 ("pagefile_usage", ctypes.c_size_t), ("peak_pagefile_usage", ctypes.c_size_t),
                                 ("private_usage", ctypes.c_size_t)]
 
+                class IoCounters(ctypes.Structure):
+                    _fields_ = [("read_operation_count", ctypes.c_ulonglong), ("write_operation_count", ctypes.c_ulonglong),
+                                ("other_operation_count", ctypes.c_ulonglong), ("read_transfer_count", ctypes.c_ulonglong),
+                                ("write_transfer_count", ctypes.c_ulonglong), ("other_transfer_count", ctypes.c_ulonglong)]
+
                 self.FileTime = FileTime
                 self.MemoryCounters = MemoryCounters
+                self.IoCounters = IoCounters
                 self.kernel.OpenProcess.restype = ctypes.c_void_p
                 self.kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
                 self.kernel.GetProcessTimes.argtypes = [ctypes.c_void_p, ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
                                                         ctypes.POINTER(FileTime), ctypes.POINTER(FileTime)]
                 self.psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryCounters), ctypes.c_ulong]
+                self.kernel.GetProcessIoCounters.argtypes = [ctypes.c_void_p, ctypes.POINTER(IoCounters)]
                 self.kernel.CloseHandle.argtypes = [ctypes.c_void_p]
                 self.handle = self.kernel.OpenProcess(0x0400 | 0x0010, False, pid)
                 if not self.handle:
@@ -2829,6 +2842,12 @@ class ProcessResourceSampler:
                 if self.kernel.GetProcessTimes(self.handle, ctypes.byref(creation), ctypes.byref(exit_time),
                                                ctypes.byref(kernel_time), ctypes.byref(user_time)):
                     self.cpu_time_seconds = self._filetime_seconds(kernel_time) + self._filetime_seconds(user_time)
+                io_counters = self.IoCounters()
+                if self.kernel.GetProcessIoCounters(self.handle, ctypes.byref(io_counters)):
+                    current_io = (int(io_counters.read_transfer_count), int(io_counters.write_transfer_count))
+                    self.io_start = self.io_start or current_io
+                    self.io_last = current_io
+                    self.io_counter_kind = "windows_process_io_transfer_bytes"
                 if self.peak_rss_bytes is not None and self.cpu_time_seconds is not None: self.error = ""
             except (OSError, AttributeError):
                 self.error = "读取 Windows 进程资源失败。"
@@ -2841,6 +2860,15 @@ class ProcessResourceSampler:
                 rss_bytes = int(fields[21]) * self.page_size
                 self.cpu_time_seconds = cpu_ticks / self.clock_ticks
                 self.peak_rss_bytes = max(self.peak_rss_bytes or 0, rss_bytes)
+                io_values = {}
+                for line in self.proc_status.with_name("io").read_text(encoding="ascii").splitlines():
+                    key, _, value = line.partition(":")
+                    if key in {"read_bytes", "write_bytes"}: io_values[key] = int(value.strip())
+                if len(io_values) == 2:
+                    current_io = (io_values["read_bytes"], io_values["write_bytes"])
+                    self.io_start = self.io_start or current_io
+                    self.io_last = current_io
+                    self.io_counter_kind = "linux_process_storage_io_bytes"
                 self.error = ""
             except (OSError, IndexError, ValueError):
                 # The process may already have exited; keep the last live sample.
@@ -2848,9 +2876,14 @@ class ProcessResourceSampler:
 
     def result(self) -> dict[str, Any]:
         available = self.peak_rss_bytes is not None and self.cpu_time_seconds is not None
+        io_available = self.io_start is not None and self.io_last is not None
         return {"status": "measured" if available else "unavailable",
                 "peak_rss_mb": self.peak_rss_bytes / (1024 * 1024) if self.peak_rss_bytes is not None else None,
                 "cpu_time_seconds": self.cpu_time_seconds,
+                "io_status": "measured" if io_available else "unavailable",
+                "read_bytes": max(0, self.io_last[0] - self.io_start[0]) if io_available else None,
+                "write_bytes": max(0, self.io_last[1] - self.io_start[1]) if io_available else None,
+                "io_counter_kind": self.io_counter_kind,
                 "scope": "direct command process", "unavailable_reason": None if available else self.error}
 
     def close(self) -> None:
@@ -3026,6 +3059,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     resources_complete = len(process_resource_samples) == runs and all(item.get("status") == "measured" for item in process_resource_samples)
     cpu_times = [item["cpu_time_seconds"] for item in process_resource_samples if item.get("cpu_time_seconds") is not None]
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
+    io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
+    io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
+    io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     resource_metrics = {
         "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == runs else "unavailable",
                              "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == runs else None},
@@ -3033,6 +3069,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "unit": "MiB", "samples": rss_values,
                          "median": statistics.median(rss_values) if len(rss_values) == runs else None,
                          "peak": max(rss_values) if len(rss_values) == runs else None},
+        "read_bytes": {"status": "measured" if len(io_read_values) == runs else "unavailable", "unit": "bytes",
+                        "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == runs else None},
+        "write_bytes": {"status": "measured" if len(io_write_values) == runs else "unavailable", "unit": "bytes",
+                         "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == runs else None},
+        "io_counter_kind": io_counter_kinds[0] if len(io_counter_kinds) == 1 else ", ".join(io_counter_kinds) if io_counter_kinds else None,
     }
     sample_mean = statistics.fmean(samples) if valid else None
     sample_stddev = statistics.pstdev(samples) if valid else None
