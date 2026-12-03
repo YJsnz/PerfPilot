@@ -232,6 +232,9 @@ def initialize() -> None:
                 "UNIQUE(project_id,analysis_sha256,relative_path,chunk_index), FOREIGN KEY(project_id) REFERENCES projects(id))",
                 "CREATE INDEX IF NOT EXISTS idx_project_source_chunks_path ON project_source_chunks(project_id,analysis_sha256,relative_path)",
             ),
+            4: (
+                "ALTER TABLE knowledge_documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+            ),
         }
         applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
         for version in sorted(migrations):
@@ -1401,8 +1404,29 @@ class ReadablePageParser(HTMLParser):
         self.skip_depth = 0
         self.title_depth = 0
         self.title_parts: list[str] = []
+        self.metadata: dict[str, str] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {key.lower(): value for key, value in attrs if value}
+        if tag == "meta":
+            key = (values.get("property") or values.get("name") or values.get("itemprop") or "").strip().lower()
+            value = re.sub(r"\s+", " ", values.get("content", "")).strip()[:300]
+            aliases = {
+                "article:published_time": "published_at", "datepublished": "published_at",
+                "date": "published_at", "dc.date": "published_at", "dcterms.date": "published_at",
+                "article:modified_time": "modified_at", "datemodified": "modified_at",
+                "last-modified": "modified_at", "version": "version_hint",
+                "software-version": "version_hint", "docsearch:version": "version_hint",
+                "api-version": "version_hint", "license": "license_hint",
+                "dcterms.rights": "license_hint", "dc.rights": "license_hint",
+            }
+            field = aliases.get(key)
+            if field and value:
+                self.metadata.setdefault(field, value)
+        elif tag == "link" and "license" in (values.get("rel", "").lower().split()):
+            href = values.get("href", "").strip()[:300]
+            if href:
+                self.metadata.setdefault("license_hint", href)
         if tag in self.SKIP:
             self.skip_depth += 1
             return
@@ -1483,7 +1507,23 @@ def search_public_web(query: str, limit: int = 6) -> list[dict[str, str]]:
     return results
 
 
-def fetch_public_document(url: str) -> str:
+def external_document_metadata(content: str, declared: dict[str, str], last_modified: str | None = None) -> dict[str, Any]:
+    metadata: dict[str, Any] = {key: value for key, value in declared.items() if value}
+    provenance = {key: "page_metadata" for key in metadata}
+    if last_modified and not metadata.get("modified_at"):
+        metadata["modified_at"] = last_modified[:120]
+        provenance["modified_at"] = "http_last_modified_header"
+    version_pattern = re.compile(r"\b(Python|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy|CMake|GCC|Clang)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", re.IGNORECASE)
+    versions = sorted({f"{name} {version}" for name, version in version_pattern.findall(content)})[:12]
+    if versions:
+        metadata["technology_versions"] = versions
+        provenance["technology_versions"] = "inferred_from_page_text"
+    metadata["provenance"] = provenance
+    metadata["verification"] = "unverified_page_metadata"
+    return metadata
+
+
+def fetch_public_document(url: str) -> tuple[str, dict[str, Any]]:
     safe_url = validate_public_web_url(url)
     opener = urllib.request.build_opener(PublicRedirectHandler())
     request = urllib.request.Request(safe_url, headers={
@@ -1495,14 +1535,18 @@ def fetch_public_document(url: str) -> str:
             raise ValueError("链接不是可读取的 HTML 或纯文本文档。")
         raw = response.read(1024 * 1024 + 1)
         charset = response.headers.get_content_charset() or "utf-8"
+        last_modified = response.headers.get("Last-Modified")
     if len(raw) > 1024 * 1024: raw = raw[:1024 * 1024]
     text = raw.decode(charset, "replace")
-    if content_type == "text/plain": return re.sub(r"\s+", " ", text).strip()[:32_000]
+    if content_type == "text/plain":
+        body = re.sub(r"\s+", " ", text).strip()[:32_000]
+        return body, external_document_metadata(body, {}, last_modified)
     parser = ReadablePageParser()
     parser.feed(text)
     body = re.sub(r"[ \t]+", " ", " ".join(parser.parts))
     body = re.sub(r"\n\s*\n+", "\n", body).strip()
-    return body[:32_000]
+    body = body[:32_000]
+    return body, external_document_metadata(body, parser.metadata, last_modified)
 
 
 def knowledge_terms(value: str) -> set[str]:
@@ -1638,7 +1682,7 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
     if not query_terms: return []
     analysis_hash = refresh_project_source_index(project_id, task_id) if source_kind != "external" else None
     docs = ([] if source_kind == "project_file" else
-            rows("SELECT id,title,url,domain,snippet,content,fetched_at FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 40", (project_id,)))
+            rows("SELECT id,title,url,domain,snippet,content,fetched_at,metadata_json FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 40", (project_id,)))
     scored: list[dict[str, Any]] = []
     for document in docs:
         title_terms = knowledge_terms(document["title"])
@@ -1651,9 +1695,11 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
             if score > best_score:
                 best_score, best_chunk = score, chunk
         if best_score > 0:
+            try: metadata = json.loads(document.get("metadata_json") or "{}")
+            except (TypeError, json.JSONDecodeError): metadata = {}
             scored.append({"title": document["title"], "url": document["url"], "domain": document["domain"],
                            "snippet": document["snippet"], "excerpt": best_chunk[:2200], "score": round(best_score, 3),
-                           "fetched_at": document["fetched_at"], "source_kind": "external"})
+                           "fetched_at": document["fetched_at"], "source_kind": "external", "metadata": metadata})
     source_chunks = ([] if source_kind == "external" or not analysis_hash else
                      rows("SELECT relative_path,line_start,line_end,content,updated_at FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? ORDER BY relative_path,chunk_index LIMIT 10000", (project_id, analysis_hash)))
     for chunk in source_chunks:
@@ -1672,7 +1718,14 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
 def knowledge_source_label(item: dict[str, Any]) -> str:
     if item.get("source_kind") == "project_file":
         return f"项目文件 {item.get('path', item.get('title', ''))}:{item.get('line_start', '?')}-{item.get('line_end', '?')}"
-    return str(item.get("url", "外部资料"))
+    metadata = item.get("metadata") or {}
+    hints = []
+    if metadata.get("published_at"): hints.append(f"页面日期 {metadata['published_at']}")
+    if metadata.get("version_hint"): hints.append(f"页面版本 {metadata['version_hint']}")
+    if metadata.get("technology_versions"): hints.append("版本线索 " + ", ".join(metadata["technology_versions"][:6]))
+    if metadata.get("license_hint"): hints.append(f"许可线索（未核验） {metadata['license_hint']}")
+    suffix = " · 页面元数据未核验：" + "; ".join(hints) if hints else ""
+    return str(item.get("url", "外部资料")) + suffix
 
 
 def project_source_matches(project_id: str, query: str, limit: int | None = None,
@@ -1695,7 +1748,11 @@ def format_knowledge_for_prompt(project_id: str, query: str, limit: int | None =
 def knowledge_sources_for_task(task_id: str) -> list[dict[str, Any]]:
     task = task_row(task_id)
     if not task: raise ValueError("task_not_found")
-    return rows("SELECT id,query,title,url,domain,snippet,fetched_at,'external' AS source_kind FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 20", (task["project_id"],))
+    sources = rows("SELECT id,query,title,url,domain,snippet,fetched_at,metadata_json,'external' AS source_kind FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 20", (task["project_id"],))
+    for source in sources:
+        try: source["metadata"] = json.loads(source.pop("metadata_json") or "{}")
+        except (TypeError, json.JSONDecodeError): source["metadata"] = {}
+    return sources
 
 
 def search_project_knowledge(task_id: str, query: str, limit: int | None = None) -> dict[str, Any]:
@@ -1713,20 +1770,21 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None)
         results = []
         errors.append(f"公网检索不可用：{str(exc)[:160]}")
     fetched = 0
-    def fetch_one(result: dict[str, str]) -> tuple[dict[str, str], str]:
-        return result, fetch_public_document(result["url"])
+    def fetch_one(result: dict[str, str]) -> tuple[dict[str, str], str, dict[str, Any]]:
+        content, metadata = fetch_public_document(result["url"])
+        return result, content, metadata
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(results)))) as executor:
         futures = {executor.submit(fetch_one, result): result for result in results}
         for future in as_completed(futures):
             result = futures[future]
             try:
-                result, content = future.result()
+                result, content, metadata = future.result()
                 if len(content) < 160: continue
                 with connect() as db:
-                    db.execute("INSERT INTO knowledge_documents(id,project_id,task_id,query,title,url,domain,snippet,content,fetched_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
-                               "ON CONFLICT(project_id,url) DO UPDATE SET task_id=excluded.task_id,query=excluded.query,title=excluded.title,domain=excluded.domain,snippet=excluded.snippet,content=excluded.content,fetched_at=excluded.fetched_at",
+                    db.execute("INSERT INTO knowledge_documents(id,project_id,task_id,query,title,url,domain,snippet,content,fetched_at,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                               "ON CONFLICT(project_id,url) DO UPDATE SET task_id=excluded.task_id,query=excluded.query,title=excluded.title,domain=excluded.domain,snippet=excluded.snippet,content=excluded.content,fetched_at=excluded.fetched_at,metadata_json=excluded.metadata_json",
                                (str(uuid.uuid4()), task["project_id"], task_id, query, result["title"], result["url"], result["domain"],
-                                result["snippet"], content, now()))
+                                result["snippet"], content, now(), json.dumps(metadata, ensure_ascii=False)))
                 fetched += 1
             except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
                 errors.append(f"{result['domain']}: {str(exc)[:160]}")
@@ -2692,7 +2750,16 @@ def build_task_report(task_id: str) -> str:
     else: lines.append("尚未采集 Python tracemalloc 快照。")
     lines.extend(["", "## 外部知识库来源", ""])
     if knowledge_sources:
-        lines.extend(f"- [{item['title']}]({item['url']}) · 检索词：{item['query']} · {item['fetched_at']}" for item in knowledge_sources)
+        for item in knowledge_sources:
+            metadata = item.get("metadata") or {}
+            hints = []
+            if metadata.get("published_at"): hints.append(f"页面日期（自报）：{metadata['published_at']}")
+            if metadata.get("modified_at"): hints.append(f"页面修改时间：{metadata['modified_at']}")
+            if metadata.get("version_hint"): hints.append(f"页面版本（自报）：{metadata['version_hint']}")
+            if metadata.get("technology_versions"): hints.append("正文版本线索（推断）：" + ", ".join(metadata["technology_versions"][:8]))
+            if metadata.get("license_hint"): hints.append(f"许可线索（未核验）：{metadata['license_hint']}")
+            hint_text = " · " + " · ".join(hints) if hints else " · 未提取到发布日期、版本或许可信息"
+            lines.append(f"- [{item['title']}]({item['url']}) · 域名：{item['domain']} · 检索词：{item['query']} · 抓取：{item['fetched_at']}{hint_text}")
     else: lines.append("尚未检索或保存外部文档。")
     lines.extend(["", "## GPU 迁移评估", ""])
     if diagnosis:
