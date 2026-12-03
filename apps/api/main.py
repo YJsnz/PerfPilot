@@ -3136,6 +3136,7 @@ def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
 
 def benchmark_environment_snapshot() -> dict[str, Any]:
     """Capture the host identity relevant to comparing repeated benchmark runs."""
+    environment.cache_clear()
     host = environment()
     return {"os": host.get("os"), "architecture": platform.machine(),
             "processor": platform.processor() or None, "python": host.get("python"),
@@ -3145,9 +3146,15 @@ def benchmark_environment_snapshot() -> dict[str, Any]:
             "gpu_backends": host.get("gpu_backends") or []}
 
 
+def benchmark_environment_signature(snapshot: dict[str, Any]) -> str:
+    encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
             reference_fingerprints: list[str] | None = None,
-            cancel_event: threading.Event | None = None) -> dict[str, Any]:
+            cancel_event: threading.Event | None = None,
+            reference_environment_signature: str | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     samples = []
     wall_clock_samples = []
@@ -3161,6 +3168,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     warmup_completed = 0
     measurement_attempted = 0
     benchmark_environment = benchmark_environment_snapshot()
+    environment_signature = benchmark_environment_signature(benchmark_environment)
+    comparison_status = ("reference" if reference_environment_signature is None and kind == "baseline" else
+                         "unverified" if reference_environment_signature is None else
+                         "comparable" if environment_signature == reference_environment_signature else
+                         "environment_drift")
     for index in range(config["warmup_runs"] + runs):
         if cancel_event and cancel_event.is_set():
             cancelled = True
@@ -3291,9 +3303,12 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "benchmark_environment": benchmark_environment,
+              "benchmark_environment_signature": environment_signature,
+              "comparison_status": comparison_status,
               "sample_plan": {"warmup_requested": config["warmup_runs"],
                               "warmup_attempted": warmup_attempted,
                               "warmup_completed": warmup_completed,
+                              "warmup_failed": max(0, warmup_attempted - warmup_completed),
                               "measurements_requested": runs,
                               "measurements_attempted": measurement_attempted,
                               "measurements_completed": len(samples),
@@ -3362,6 +3377,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "sample_summary": result["sample_summary"],
                    "sample_plan": result["sample_plan"],
                    "benchmark_environment": result["benchmark_environment"],
+                   "benchmark_environment_signature": result["benchmark_environment_signature"],
+                   "comparison_status": result["comparison_status"],
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
@@ -3509,6 +3526,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             raise RuntimeError("基线测量失败或输出不稳定，停止自动优化。")
         best_median = float(baseline["median"])
         best_fingerprints = baseline["output_fingerprints"]
+        baseline_environment_signature = baseline["benchmark_environment_signature"]
         state.update(stage="profiling", baseline_median=best_median, best_median=best_median,
                      best_improvement_percent=0.0, metric=config.get("metric", "total_runtime_ms"),
                      metric_label=config.get("metric_label"),
@@ -3531,7 +3549,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state.update(stage="measuring_candidate", iteration=current_iteration)
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
-                               best_fingerprints, cancel_event=cancel_event)
+                               best_fingerprints, cancel_event=cancel_event,
+                               reference_environment_signature=baseline_environment_signature)
             if measured.get("cancelled"):
                 state["iterations"].append({"iteration": current_iteration, "title": "候选测量已取消",
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
@@ -3542,22 +3561,27 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 state["stop_reason"] = "user_cancelled"
                 finish_cancelled()
                 return
-            improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            environment_drift = measured.get("comparison_status") == "environment_drift"
+            improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
+                           if measured.get("median") is not None and not environment_drift else None)
+            accepted = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
             constraint_violation = measured.get("constraint_status") == "violated"
-            evidence_insufficient = (measured.get("metric_status") != "measured"
+            evidence_insufficient = (environment_drift or measured.get("comparison_status") != "comparable"
+                                     or measured.get("metric_status") != "measured"
                                      or measured.get("correctness_status") not in {"PASS", "FAIL"}
                                      or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
             item = {"iteration": current_iteration, "title": (starting_proposal or {}).get("title", "已批准候选"),
                     "summary": (starting_proposal or {}).get("summary", "测量当前已批准的候选版本。"),
-                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
+                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留基线版本。"
+            elif environment_drift:
+                item["summary"] += " 基线与候选运行环境不同，性能结果不可比较；已停止搜索并保留基线版本。"
             elif evidence_insufficient:
                 item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留基线版本。"
             state["iterations"].append(item)
@@ -3574,10 +3598,11 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 no_improvement += 1
             state["no_improvement"] = no_improvement
             if constraint_violation: state["stop_reason"] = "hard_constraint_violation"
+            elif environment_drift: state["stop_reason"] = "environment_drift"
             elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
-        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence"} and not cancellation_requested():
+        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence", "environment_drift"} and not cancellation_requested():
             current_iteration += 1
             state.update(status="running", stage="generating_candidate", iteration=current_iteration,
                          no_improvement=no_improvement)
@@ -3612,7 +3637,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state.update(stage="measuring_candidate", changed_files=changed_files)
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config,
-                               best_fingerprints, cancel_event=cancel_event)
+                               best_fingerprints, cancel_event=cancel_event,
+                               reference_environment_signature=baseline_environment_signature)
             if measured.get("cancelled"):
                 shutil.rmtree(trial_root, ignore_errors=True)
                 state["iterations"].append({"iteration": current_iteration, "title": proposal["title"],
@@ -3624,21 +3650,26 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", state["iterations"][-1])
                 break
-            improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            environment_drift = measured.get("comparison_status") == "environment_drift"
+            improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
+                           if measured.get("median") is not None and not environment_drift else None)
+            accepted = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
             constraint_violation = measured.get("constraint_status") == "violated"
-            evidence_insufficient = (measured.get("metric_status") != "measured"
+            evidence_insufficient = (environment_drift or measured.get("comparison_status") != "comparable"
+                                     or measured.get("metric_status") != "measured"
                                      or measured.get("correctness_status") not in {"PASS", "FAIL"}
                                      or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
             item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
-                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
+                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留当前最佳版本。"
+            elif environment_drift:
+                item["summary"] += " 基线与候选运行环境不同，性能结果不可比较；已停止搜索并保留当前最佳版本。"
             elif evidence_insufficient:
                 item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本。"
             state["iterations"].append(item)
@@ -3661,10 +3692,11 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 no_improvement += 1
             state.update(no_improvement=no_improvement, stage="measuring_candidate")
             if constraint_violation: state["stop_reason"] = "hard_constraint_violation"
+            elif environment_drift: state["stop_reason"] = "environment_drift"
             elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
-            if constraint_violation or evidence_insufficient: break
+            if constraint_violation or environment_drift or evidence_insufficient: break
         cancelled = cancellation_requested() or state.get("stop_reason") == "user_cancelled"
         if cancelled:
             state["stop_reason"] = "user_cancelled"

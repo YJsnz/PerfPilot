@@ -163,3 +163,4 @@
   .optimizer-evidence-grid{grid-template-columns:minmax(0,1fr)}
   .optimizer-config-row{grid-template-columns:minmax(0,1fr)}
 }
+.optimizer-iteration-badge.environment_drift{border-color:#805e37;background:#382b1c;color:#f0c287}
