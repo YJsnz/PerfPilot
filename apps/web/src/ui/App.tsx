@@ -95,7 +95,8 @@ type PatchProposal = { title: string; summary: string; unified_diff: string; cha
 type CpuProfile = { status: string; profiled_entrypoint?: string; hotspots: { file: string; line: number; function: string; calls: number; self_seconds: number; cumulative_seconds: number }[]; tottime_hotspots?: CpuProfile['hotspots']; target_functions?: CpuProfile['hotspots'] }
 type GpuDiagnosis = { route: string; recommendation: string; alternatives: string[]; risks: string[]; evidence: string[] }
 type CudaRun = { status: string; source: string; tool?: 'memcheck' | 'racecheck' | 'initcheck' | 'synccheck'; note?: string; compile?: any; check?: any; memcheck?: any }
-type RequirementProgress = { items: { key: string; label: string; complete: boolean; detail: string }[]; completed: number; total: number; percent: number; build_ready: boolean; selected_entrypoint?: string; entrypoint_candidates: { path: string; reason: string; confidence: string }[]; analysis_summary: { summary: string; analysis_complete: boolean; languages: string[]; config_files: string[]; text_file_count: number; readmes: { path: string; excerpt: string }[] } }
+type OptimizationSpec = { schema_version: number; user_goal: string; primary_metric: string; objective: 'minimize' | 'maximize'; secondary_objectives: string[]; hard_constraints: { preserve_functional_output: boolean; accuracy_tolerance: number | null; max_memory_mb: number | null; max_runtime_ms: number | null }; correctness: { mode: 'match_baseline_output' | 'exit_code'; tolerance: number | null }; requested_execution_target: 'auto' | 'cpu' | 'gpu' | 'other'; workload: { description?: string }; experiment_budget: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number }; confirmed: boolean; confirmed_at?: string | null; needs_review: boolean; parse_note: string }
+type RequirementProgress = { items: { key: string; label: string; complete: boolean; detail: string }[]; completed: number; total: number; percent: number; build_ready: boolean; optimization_spec: OptimizationSpec; selected_entrypoint?: string; entrypoint_candidates: { path: string; reason: string; confidence: string }[]; analysis_summary: { summary: string; analysis_complete: boolean; languages: string[]; config_files: string[]; text_file_count: number; readmes: { path: string; excerpt: string }[] } }
 
 async function api(path: string, init?: RequestInit) {
   const response = await fetch(`${API}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
@@ -180,6 +181,7 @@ export default function App() {
   const [workspaceStarted, setWorkspaceStarted] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [progress, setProgress] = useState<RequirementProgress | null>(null)
+  const [optimizationSpecDirty, setOptimizationSpecDirty] = useState(false)
   const [chatDraft, setChatDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [events, setEvents] = useState<EventItem[]>([])
@@ -351,7 +353,7 @@ export default function App() {
 
   function selectProject(id: string) {
     if (id === projectId) return
-    setProjectId(id); setTask(null); setGoal(''); setMessages([]); setProgress(null); setEvents([])
+    setProjectId(id); setTask(null); setGoal(''); setMessages([]); setProgress(null); setOptimizationSpecDirty(false); setEvents([])
     setWorkspaceStarted(false); setActiveRail('总览'); setExecutionApproved(false); setConfigSaved(false); setRunResult(null); setOptimization(null)
     setExecutionTargetInfo(null); setSelectedExecutionTarget('cpu'); setKnowledgeSources([]); setKnowledgeQuery(''); setKnowledgeMessage(''); knowledgeReloadedRef.current = false
       setPatchProposal(null); setPatchStatus('none'); setCpuProfile(null); setGpuDiagnosis(null); setCudaRun(null); setCudaProfile(null); setSystemProfile(null); setAgentPlan(null); setExperimentHistory([])
@@ -378,7 +380,7 @@ export default function App() {
   }
 
   function startNewTask() {
-    setTask(null); setGoal(''); setMessages([]); setProgress(null); setEvents([])
+    setTask(null); setGoal(''); setMessages([]); setProgress(null); setOptimizationSpecDirty(false); setEvents([])
     setWorkspaceStarted(false); setActiveRail('总览'); setExecutionApproved(false); setConfigSaved(false); setRunResult(null); setOptimization(null)
     setExecutionTargetInfo(null); setSelectedExecutionTarget('cpu'); setKnowledgeSources([]); setKnowledgeQuery(''); setKnowledgeMessage(''); knowledgeReloadedRef.current = false
     setPatchProposal(null); setPatchStatus('none'); setCpuProfile(null); setGpuDiagnosis(null); setCudaRun(null); setCudaProfile(null); setSystemProfile(null); setAgentPlan(null); setExperimentHistory([])
@@ -410,6 +412,7 @@ export default function App() {
       window.localStorage.setItem('perfpilot.activeTaskId', createdTask.id)
       setMessages(createdTask.messages || [])
       setProgress(createdTask.progress || null)
+      setOptimizationSpecDirty(false)
       setPatchProposal(null); setPatchStatus('none'); setWorkspaceStarted(false); setActiveRail(taskDestination); setExperimentHistory([]); setExecutionApproved(false); setOptimization(null)
       if (slashSkill?.id === 'cpu_hotspot_analysis') setOptimizationTab('CPU 分析')
       if (slashSkill?.id === 'gpu_migration_assessment' || slashSkill?.id === 'pipeline_profiling') setOptimizationTab('GPU 分析')
@@ -432,6 +435,7 @@ export default function App() {
           const followup = await api(`/tasks/${createdTask.id}/messages`, { method: 'POST', body: JSON.stringify({ message: `使用「技术资料检索助手」总结刚刚联网收录的资料。检索主题：${query}。请列出来源链接、与项目的关联、源码证据和仍需实验验证的建议。` }) })
           setMessages(current => [...current, { id: Date.now(), role: 'user', content: '检索并总结当前项目相关技术资料', created_at: new Date().toISOString() }, followup.assistant_message])
           setProgress(followup.progress)
+          setOptimizationSpecDirty(false)
         } catch (knowledgeError) { setKnowledgeMessage(`检索失败：${String(knowledgeError)}`) }
         finally { setKnowledgeBusy(false) }
       }
@@ -454,7 +458,7 @@ export default function App() {
       const config = configResult.config || {}
       setTask({ id: record.id, status: record.status, skill_suggestions: [] })
       setProjectId(record.project_id); setGoal(goalSpec.user_goal || '')
-      setMessages(conversation.messages || []); setProgress(conversation.progress || null); setEvents(eventLog.events || [])
+      setMessages(conversation.messages || []); setProgress(conversation.progress || null); setOptimizationSpecDirty(false); setEvents(eventLog.events || [])
       setWorkspaceStarted(record.status !== 'UNDERSTANDING'); setActiveRail('总览')
       setExecutionApproved(false)
       setBaselineCommand(JSON.stringify(config.baseline_command || ['python', 'main.py']))
@@ -511,6 +515,7 @@ export default function App() {
       const result = await api(`/tasks/${task.id}/messages`, { method: 'POST', body: JSON.stringify({ message: messageText, entrypoint }) })
       setMessages(current => [...current, { id: Date.now(), role: 'user', content: messageText, created_at: new Date().toISOString() }, result.assistant_message])
       setProgress(result.progress)
+      setOptimizationSpecDirty(false)
     } catch (e) { setError(String(e)); setChatDraft(rawText) } finally { setSending(false) }
   }
 
@@ -555,8 +560,37 @@ export default function App() {
     return <div className="slash-skill-menu" role="listbox" aria-label="选择已安装 Skill"><div className="slash-skill-menu-head"><span><Library size={14}/>可用 Skills</span><kbd>↑ ↓ 选择 · Enter 确认 · Esc 关闭</kbd></div>{slashSkills.slice(0, 8).map((skill, index) => <button key={skill.id} role="option" aria-selected={index === skillPickerIndex} className={index === skillPickerIndex ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => selectSlashSkill(skill)}><span className="slash-skill-icon"><Sparkles size={14}/></span><span className="slash-skill-copy"><b>{skill.name}</b><small>{skill.category} · {skill.description}</small></span><code>/{skill.id}</code></button>)}{slashSkills.length === 0 && <div className="slash-skill-empty">没有匹配的已启用技能。可以先去 SkillHub 安装。</div>}</div>
   }
 
+  function updateOptimizationSpec(patch: Partial<OptimizationSpec>) {
+    setProgress(current => current?.optimization_spec
+      ? { ...current, optimization_spec: { ...current.optimization_spec, ...patch } }
+      : current)
+    setOptimizationSpecDirty(true)
+  }
+
+  function changePrimaryMetric(metric: string) {
+    const maximize = metric === 'fps' || metric === 'throughput' || metric === 'accuracy'
+    updateOptimizationSpec({ primary_metric: metric, objective: maximize ? 'maximize' : 'minimize' })
+  }
+
+  async function confirmOptimizationSpec() {
+    if (!task || !progress?.optimization_spec || sending) return
+    setSending(true); setError('')
+    try {
+      const result = await api(`/tasks/${task.id}/optimization-spec`, {
+        method: 'POST', body: JSON.stringify(progress.optimization_spec)
+      })
+      setProgress(result.progress)
+      setOptimizationSpecDirty(false)
+      const targetResult = result.execution_target || await api(`/tasks/${task.id}/execution-target`)
+      setExecutionTargetInfo(targetResult.execution_target || targetResult)
+      setSelectedExecutionTarget(targetResult.execution_target?.selected || targetResult.selected || 'cpu')
+      const taskIndex = await api('/tasks'); setTaskRecords(taskIndex.tasks || [])
+    } catch (e) { setError(`保存优化目标失败：${String(e)}`) }
+    finally { setSending(false) }
+  }
+
   async function startBuild() {
-    if (!task || !progress?.build_ready) return
+    if (!task || !progress?.build_ready || optimizationSpecDirty) return
     setSending(true); setError('')
     try {
       const result = await api(`/tasks/${task.id}/start-build`, { method: 'POST', body: JSON.stringify({}) })
@@ -988,7 +1022,23 @@ export default function App() {
           <div className="agent-pinned-context"><div><span>当前项目</span><b><Folder size={14}/>{projects.find(p => p.id === projectId)?.name || '未选择项目'}</b></div><div className="agent-pinned-goal"><span>优化目标</span><p>{goal || '等待确认优化目标'}</p></div><div className="agent-pinned-stage"><span>流程</span><b>{workspaceStarted ? '优化工作台' : progress?.build_ready ? '需求已齐备' : '需求确认中'}</b></div></div>
           <div className="conversation-scroll"><div className="conversation-label">对话 · {projects.find(p => p.id === projectId)?.name || '当前项目'}</div>{messages.map(message => <article className={`chat-message ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={14}/> : '你'}</div><div className="message-content"><div className="message-author">{message.role === 'assistant' ? 'PERFPILOT AGENT' : '你'}<time>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="message-bubble">{message.role === 'assistant' ? <div className="agent-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.content}</div></div></article>)}{sending && <div className="agent-thinking"><span/><span/><span/>Agent 正在整理信息</div>}<div className="conversation-end" ref={conversationEndRef}/></div>
           <div className="agent-compose-area">
-            {progress && <div className="info-progress"><div className="progress-top"><div className="progress-summary"><b>信息收集</b><span>{progress.completed}/{progress.total} 项已确认</span></div><div className="progress-track"><i style={{ width: `${progress.percent}%` }}/></div><button className="build-button" disabled={!progress.build_ready || sending} onClick={() => void startBuild()}><Workflow size={15}/>{progress.build_ready ? '开始构建' : '信息齐全后开始构建'}<ArrowRight size={14}/></button></div><div className="progress-checks">{progress.items.map(item => <div className={`progress-check ${item.complete ? 'done' : ''}`} key={item.key}><span>{item.complete ? <Check size={11}/> : <i/>}</span><b>{item.label}</b><small>{item.detail}</small></div>)}</div>{progress.items.find(x => x.key === 'entrypoint' && !x.complete) && progress.entrypoint_candidates.length > 0 && <div className="entrypoint-picks"><span>选择运行入口</span>{progress.entrypoint_candidates.slice(0, 8).map(candidate => <button key={candidate.path} onClick={() => void sendAgentMessage(`运行入口选择：${candidate.path}`, candidate.path)} disabled={sending}><FileCode2 size={12}/>{candidate.path}</button>)}</div>}</div>}
+            {progress?.optimization_spec && <div className={`optimization-spec-card ${progress.optimization_spec.confirmed ? 'confirmed' : ''}`}>
+              <div className="optimization-spec-heading"><div><b>确认本次优化任务</b><span>Agent 的识别结果是建议，开始前由你确认优化目标和边界。</span></div><small>{progress.optimization_spec.confirmed && !optimizationSpecDirty ? '已确认' : '待确认'}</small></div>
+              <div className="optimization-spec-fields">
+                <label>主要目标<select value={progress.optimization_spec.primary_metric} onChange={event => changePrimaryMetric(event.target.value)}>
+                  <option value="total_runtime_ms">降低端到端耗时</option><option value="startup_time_ms">降低启动时间</option><option value="latency_ms">降低延迟</option><option value="fps">提高 FPS</option><option value="throughput">提高吞吐量</option><option value="peak_memory_mb">降低内存占用</option><option value="peak_vram_gb">降低显存占用</option><option value="accuracy">提高准确率</option><option value="energy_j">降低能耗</option>
+                </select></label>
+                <label>目标方向<select value={progress.optimization_spec.objective} onChange={event => updateOptimizationSpec({ objective: event.target.value as OptimizationSpec['objective'] })}><option value="minimize">越低越好</option><option value="maximize">越高越好</option></select></label>
+                <label>运行路线<select value={progress.optimization_spec.requested_execution_target} onChange={event => updateOptimizationSpec({ requested_execution_target: event.target.value as OptimizationSpec['requested_execution_target'] })}><option value="auto">由 Agent 根据项目推荐</option><option value="cpu">CPU</option><option value="gpu">GPU / CUDA</option><option value="other">内存 / I/O / 其他</option></select></label>
+                <label>正确性校验<select value={progress.optimization_spec.correctness.mode} onChange={event => updateOptimizationSpec({ correctness: { ...progress.optimization_spec.correctness, mode: event.target.value as OptimizationSpec['correctness']['mode'] } })}><option value="match_baseline_output">与基线输出一致</option><option value="exit_code">仅要求程序正常退出</option></select></label>
+                <label>内存上限（MiB，可选）<input type="number" min="1" value={progress.optimization_spec.hard_constraints.max_memory_mb ?? ''} onChange={event => updateOptimizationSpec({ hard_constraints: { ...progress.optimization_spec.hard_constraints, max_memory_mb: event.target.value ? Number(event.target.value) : null } })}/></label>
+                <label>运行时间上限（ms，可选）<input type="number" min="1" value={progress.optimization_spec.hard_constraints.max_runtime_ms ?? ''} onChange={event => updateOptimizationSpec({ hard_constraints: { ...progress.optimization_spec.hard_constraints, max_runtime_ms: event.target.value ? Number(event.target.value) : null } })}/></label>
+                <label>精度容差（0–1，可选）<input type="number" min="0.000001" max="1" step="any" value={progress.optimization_spec.hard_constraints.accuracy_tolerance ?? ''} onChange={event => updateOptimizationSpec({ hard_constraints: { ...progress.optimization_spec.hard_constraints, accuracy_tolerance: event.target.value ? Number(event.target.value) : null } })}/></label>
+                <label className="optimization-workload">工作负载说明（可选）<input value={progress.optimization_spec.workload.description || ''} maxLength={2000} onChange={event => updateOptimizationSpec({ workload: { ...progress.optimization_spec.workload, description: event.target.value } })} placeholder="例如：处理 1080p 视频，优先保证实时延迟"/></label>
+              </div>
+              <div className="optimization-spec-footer"><span>{progress.optimization_spec.parse_note} 非端到端耗时目标要求程序最后一行输出数值；内存、时限和精度约束目前会保存到任务规范，尚未由 Runner 强制执行。</span><button onClick={() => void confirmOptimizationSpec()} disabled={sending || (!optimizationSpecDirty && progress.optimization_spec.confirmed)}><Check size={14}/>{sending ? '保存中…' : progress.optimization_spec.confirmed && !optimizationSpecDirty ? '目标已确认' : '确认并保存目标'}</button></div>
+            </div>}
+            {progress && <div className="info-progress"><div className="progress-top"><div className="progress-summary"><b>信息收集</b><span>{progress.completed}/{progress.total} 项已确认</span></div><div className="progress-track"><i style={{ width: `${progress.percent}%` }}/></div><button className="build-button" disabled={!progress.build_ready || optimizationSpecDirty || sending} onClick={() => void startBuild()}><Workflow size={15}/>{progress.build_ready && !optimizationSpecDirty ? '开始构建' : '信息齐全后开始构建'}<ArrowRight size={14}/></button></div><div className="progress-checks">{progress.items.map(item => <div className={`progress-check ${item.complete ? 'done' : ''}`} key={item.key}><span>{item.complete ? <Check size={11}/> : <i/>}</span><b>{item.label}</b><small>{item.detail}</small></div>)}</div>{progress.items.find(x => x.key === 'entrypoint' && !x.complete) && progress.entrypoint_candidates.length > 0 && <div className="entrypoint-picks"><span>选择运行入口</span>{progress.entrypoint_candidates.slice(0, 8).map(candidate => <button key={candidate.path} onClick={() => void sendAgentMessage(`运行入口选择：${candidate.path}`, candidate.path)} disabled={sending}><FileCode2 size={12}/>{candidate.path}</button>)}</div>}</div>}
             <div className="agent-composer">
               {renderSlashSkillMenu('agent')}
               <textarea ref={agentComposerRef} value={chatDraft} onChange={event => updateSlashDraft(event.target.value, 'agent')} onKeyDown={onAgentComposerKeyDown} rows={2} placeholder="补充目标、约束或验证方式… 输入 / 选择 Skill" aria-label="回复 PerfPilot Agent"/>
@@ -996,7 +1046,7 @@ export default function App() {
             </div>
           </div>
         </section>}
-        {task && <aside className="agent-trial-panel"><div className="agent-trial-heading"><span className="agent-trial-icon"><Workflow size={17}/></span><div><b>试验台</b><small>项目分析与优化进度</small></div><span className={`agent-trial-live ${optimization?.status === 'running' ? 'running' : ''}`}><i/>{optimization?.status === 'running' ? '运行中' : '待命'}</span></div><div className="agent-trial-device"><small>当前运行目标</small><b>{executionTargetInfo?.options.find(option => option.id === selectedExecutionTarget)?.label || (selectedExecutionTarget === 'gpu' ? 'GPU / CUDA' : selectedExecutionTarget === 'other' ? '其他路线' : 'CPU')}</b><span>{executionTargetInfo?.rationale || '正在分析项目语言、依赖和本机设备能力。'}</span></div>{progress && <div className="agent-trial-progress"><div><span>需求信息</span><b>{progress.completed}/{progress.total}</b></div><i><span style={{width:`${progress.percent}%`}}/></i>{progress.items.map(item => <div className={`agent-trial-check ${item.complete ? 'complete' : ''}`} key={item.key}><span>{item.complete ? <Check size={12}/> : <Circle size={11}/>}</span><b>{item.label}</b><small>{item.complete ? '已确认' : '待确认'}</small></div>)}</div>}<div className="agent-trial-metrics"><div><small>基线</small><b>{optimization?.baseline_median == null ? '待采集' : `${optimization.baseline_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>当前最佳</small><b>{optimization?.best_median == null ? '—' : `${optimization.best_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>候选轮次</small><b>{optimization ? `${optimization.iteration}/${optimization.max_iterations}` : '0/5'}</b></div></div>{optimization?.iterations?.length ? <div className="agent-trial-history"><small>最近候选</small>{optimization.iterations.slice(-3).reverse().map((item,index)=><div key={`${item.iteration}-${index}`}><span className={item.status === 'best' ? 'good' : item.status === 'rejected' ? 'bad' : ''}/><span>第 {item.iteration} 轮 · {item.title}</span><b>{item.status === 'best' ? '最佳' : item.status === 'rejected' ? '已淘汰' : item.status === 'generation_failed' ? '生成失败' : item.status}</b></div>)}</div> : <div className="agent-trial-empty">确认目标和验证标准后，试验记录会显示在这里。</div>}{!workspaceStarted && progress?.build_ready && <button className="agent-trial-build" disabled={sending} onClick={() => void startBuild()}><Workflow size={15}/>进入优化工作台<ArrowRight size={14}/></button>}{workspaceStarted && <button className="agent-trial-build" onClick={() => setActiveRail('全面优化')}><Activity size={15}/>查看完整试验工作台<ArrowRight size={14}/></button>}</aside>}
+        {task && <aside className="agent-trial-panel"><div className="agent-trial-heading"><span className="agent-trial-icon"><Workflow size={17}/></span><div><b>试验台</b><small>项目分析与优化进度</small></div><span className={`agent-trial-live ${optimization?.status === 'running' ? 'running' : ''}`}><i/>{optimization?.status === 'running' ? '运行中' : '待命'}</span></div><div className="agent-trial-device"><small>当前运行目标</small><b>{executionTargetInfo?.options.find(option => option.id === selectedExecutionTarget)?.label || (selectedExecutionTarget === 'gpu' ? 'GPU / CUDA' : selectedExecutionTarget === 'other' ? '其他路线' : 'CPU')}</b><span>{executionTargetInfo?.rationale || '正在分析项目语言、依赖和本机设备能力。'}</span></div>{progress && <div className="agent-trial-progress"><div><span>需求信息</span><b>{progress.completed}/{progress.total}</b></div><i><span style={{width:`${progress.percent}%`}}/></i>{progress.items.map(item => <div className={`agent-trial-check ${item.complete ? 'complete' : ''}`} key={item.key}><span>{item.complete ? <Check size={12}/> : <Circle size={11}/>}</span><b>{item.label}</b><small>{item.complete ? '已确认' : '待确认'}</small></div>)}</div>}<div className="agent-trial-metrics"><div><small>基线</small><b>{optimization?.baseline_median == null ? '待采集' : `${optimization.baseline_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>当前最佳</small><b>{optimization?.best_median == null ? '—' : `${optimization.best_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>候选轮次</small><b>{optimization ? `${optimization.iteration}/${optimization.max_iterations}` : '0/5'}</b></div></div>{optimization?.iterations?.length ? <div className="agent-trial-history"><small>最近候选</small>{optimization.iterations.slice(-3).reverse().map((item,index)=><div key={`${item.iteration}-${index}`}><span className={item.status === 'best' ? 'good' : item.status === 'rejected' ? 'bad' : ''}/><span>第 {item.iteration} 轮 · {item.title}</span><b>{item.status === 'best' ? '最佳' : item.status === 'rejected' ? '已淘汰' : item.status === 'generation_failed' ? '生成失败' : item.status}</b></div>)}</div> : <div className="agent-trial-empty">确认目标和验证标准后，试验记录会显示在这里。</div>}{!workspaceStarted && progress?.build_ready && <button className="agent-trial-build" disabled={sending || optimizationSpecDirty} onClick={() => void startBuild()}><Workflow size={15}/>{optimizationSpecDirty ? '请先保存目标变更' : '进入优化工作台'}<ArrowRight size={14}/></button>}{workspaceStarted && <button className="agent-trial-build" onClick={() => setActiveRail('全面优化')}><Activity size={15}/>查看完整试验工作台<ArrowRight size={14}/></button>}</aside>}
         {activeRail !== '总览' && <section className="module-screen">
           <div className="eyebrow"><span className="eyebrow-line"/>PERFPILOT WORKSPACE</div>
           <div className="module-title-row"><div><h1>{activeRail === '项目中心' ? '项目' : activeRail === 'CUDA 优化台' ? 'CUDA 专项优化台' : activeRail === 'SkillHub' ? 'SkillHub' : '优化工具'}</h1><p>{activeRail === 'SkillHub' ? '可配置的 Agent 工作流与本机工具能力' : `${projects.find(p => p.id === projectId)?.name || '当前项目'} · ${activeRail === 'CUDA 优化台' ? 'GPU Kernel · CUDA 正确性 · 多轮性能验证' : workspaceStarted ? '当前优化任务' : '开始对话并确认需求后可运行工作流'}`}</p></div><button className="quiet-button" onClick={() => setActiveRail('总览')}><LayoutDashboard size={14}/>返回总览</button></div>

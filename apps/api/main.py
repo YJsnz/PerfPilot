@@ -697,10 +697,11 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
     analysis = json.loads(analysis_rows[0]["analysis_json"]) if analysis_rows else {}
     goal = json.loads(task["goal_json"] or "{}")
     requirement_text = context.get("requirement_text", goal.get("user_goal", ""))
-    goal_ready = len(requirement_text.strip()) >= 8
+    requirement_text_ready = len(requirement_text.strip()) >= 8
+    goal_ready = requirement_text_ready and goal.get("confirmed", False)
     # Default to a baseline-output comparison. Ask for a custom oracle only if
     # the first run shows that the project's output is not deterministic.
-    verification_ready = bool(analysis.get("analysis_complete"))
+    verification_ready = bool(analysis.get("analysis_complete")) and goal.get("confirmed", False)
     entrypoints = analysis.get("entrypoint_candidates", [])
     choices = entrypoints or [{"path": item["path"], "reason": "Python 源文件，可作为入口", "confidence": "low"}
                               for item in analysis.get("python_modules", []) if "path" in item]
@@ -718,13 +719,18 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
     entrypoint_ready = selected in {item["path"] for item in choices} if choices else False
     items = [
         {"key": "project", "label": "项目内容已读取", "complete": bool(analysis.get("analysis_complete")), "detail": analysis.get("summary", "等待项目分析")},
-        {"key": "goal", "label": "性能目标明确", "complete": goal_ready, "detail": goal.get("primary_metric") or ("total_runtime_ms（默认端到端耗时）" if goal_ready else "描述想优化的目标")},
-        {"key": "verification", "label": "正确性标准已推断", "complete": verification_ready, "detail": "默认记录并比较基线输出；如项目需要特殊容差，再根据实测结果确认" if verification_ready else "项目分析完成后自动设置基线校验"},
+        {"key": "goal", "label": "优化目标与设备已确认", "complete": goal_ready,
+         "detail": f"{goal.get('primary_metric', 'total_runtime_ms')} · {goal.get('requested_execution_target', 'auto')}" if goal_ready else
+         ("请检查并确认目标卡中的指标、路线和约束" if requirement_text_ready else "描述想优化的目标")},
+        {"key": "verification", "label": "正确性约束已确认", "complete": verification_ready,
+         "detail": f"校验策略：{goal.get('correctness', {}).get('mode', 'match_baseline_output')}" if verification_ready else
+         ("目标确认后按所选策略建立验证" if analysis.get("analysis_complete") else "等待项目扫描完成")},
         {"key": "entrypoint", "label": "运行入口已确认", "complete": entrypoint_ready, "detail": selected or (f"发现 {len(choices)} 个候选入口" if choices else "尚未发现 Python 入口")},
     ]
     completed = sum(item["complete"] for item in items)
     return {"items": items, "completed": completed, "total": len(items), "percent": round(completed / len(items) * 100),
             "build_ready": completed == len(items), "selected_entrypoint": selected,
+            "optimization_spec": goal,
             "entrypoint_candidates": choices,
             "analysis_summary": {"summary": analysis.get("summary", ""), "analysis_complete": analysis.get("analysis_complete", False),
                                  "languages": analysis.get("languages", []), "config_files": analysis.get("config_files", []),
@@ -734,6 +740,8 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
 def agent_followup(progress: dict[str, Any]) -> str:
     missing = {item["key"] for item in progress["items"] if not item["complete"]}
     if "goal" in missing:
+        if len(str(progress.get("optimization_spec", {}).get("user_goal", "")).strip()) >= 8:
+            return "我已经把目标整理成一份待确认规范。请先检查目标指标、运行路线和约束，确认后再开始构建；你也可以在下方补充需求。"
         return "我已读完工程结构。接下来请说明你最想改善的指标，例如总耗时、延迟、FPS 或显存占用，以及希望优化到什么程度。"
     if "verification" in missing:
         return "我正在完成项目扫描，随后会按基线输出自动建立正确性校验。"
@@ -2058,6 +2066,8 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
             "requested_execution_target": requested_target,
             "workload": workload,
             "experiment_budget": budget,
+            "confirmed": bool(source.get("confirmed", False)),
+            "confirmed_at": source.get("confirmed_at") if source.get("confirmed") else None,
             "allowed_techniques": source.get("allowed_techniques") if isinstance(source.get("allowed_techniques"), list)
             else ["algorithm_change", "cpu_optimization", "gpu_offloading", "cuda_kernel", "memory_optimization", "io_optimization"],
             "execution_policy": source.get("execution_policy", "approved_local_runner"),
@@ -3561,6 +3571,62 @@ class Handler(BaseHTTPRequestHandler):
                 ok, message = validate_deepseek_key()
                 return self.reply(200, {"ok": ok, "message": message, "model": DEEPSEEK_MODEL})
             if path == "/api/requirements/parse": return self.reply(200, {"goal": parse_goal(str(data.get("text", "")))})
+            spec_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization-spec", path)
+            if spec_match:
+                task_id = spec_match.group(1)
+                task = task_row(task_id)
+                if not task: return self.reply(404, {"error": "task_not_found"})
+                current = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+                if len(current.get("user_goal", "").strip()) < 8:
+                    return self.reply(409, {"error": "optimization_goal_required", "message": "请先描述至少 8 个字符的优化目标，再确认任务规范。"})
+                metric = data.get("primary_metric", current["primary_metric"])
+                objective = data.get("objective", current["objective"])
+                target = data.get("requested_execution_target", current["requested_execution_target"])
+                if not isinstance(metric, str) or metric not in OPTIMIZATION_METRIC_DIRECTIONS:
+                    return self.reply(400, {"error": "invalid_primary_metric"})
+                if not isinstance(objective, str) or objective not in {"minimize", "maximize"}:
+                    return self.reply(400, {"error": "invalid_objective"})
+                if not isinstance(target, str) or target not in OPTIMIZATION_TARGETS:
+                    return self.reply(400, {"error": "invalid_execution_target"})
+                correctness = data.get("correctness", current["correctness"])
+                if (not isinstance(correctness, dict) or not isinstance(correctness.get("mode"), str)
+                        or correctness.get("mode") not in {"match_baseline_output", "exit_code"}):
+                    return self.reply(400, {"error": "invalid_correctness_policy"})
+                constraints = data.get("hard_constraints", current["hard_constraints"])
+                if not isinstance(constraints, dict):
+                    return self.reply(400, {"error": "invalid_hard_constraints"})
+                normalized_constraints = {"preserve_functional_output": True}
+                for key in ("max_memory_mb", "max_runtime_ms", "accuracy_tolerance"):
+                    value = constraints.get(key)
+                    if value in (None, ""):
+                        normalized_constraints[key] = None
+                        continue
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                        return self.reply(400, {"error": f"invalid_constraint_{key}"})
+                    if key == "accuracy_tolerance" and value > 1:
+                        return self.reply(400, {"error": "accuracy_tolerance_must_be_between_0_and_1"})
+                    normalized_constraints[key] = float(value)
+                workload_description = str(data.get("workload", {}).get("description", ""))[:2000] if isinstance(data.get("workload"), dict) else ""
+                spec = {**current, "primary_metric": metric, "objective": objective,
+                        "requested_execution_target": target, "correctness": correctness,
+                        "hard_constraints": normalized_constraints,
+                        "workload": {**current.get("workload", {}), "description": workload_description},
+                        "confirmed": True, "confirmed_at": now(), "needs_review": False}
+                context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
+                context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
+                if target == "auto": context.pop("execution_target", None)
+                else: context["execution_target"] = target
+                with connect() as db:
+                    db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(spec, ensure_ascii=False), task_id))
+                    db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
+                               (task_id, json.dumps(context, ensure_ascii=False)))
+                save_message(task_id, "assistant", "已记录并确认优化目标、执行路线和约束。进入工作台后仍需确认实际可测量的指标配置。",
+                             {"kind": "optimization_spec_confirmed", "schema_version": OPTIMIZATION_SPEC_VERSION})
+                emit(task_id, "optimization_spec_confirmed", {"summary": "用户已确认优化目标、执行路线、正确性策略和硬约束。",
+                                                                  "primary_metric": metric, "execution_target": target})
+                progress = requirement_progress(task_id)
+                return self.reply(200, {"optimization_spec": spec, "progress": progress,
+                                        "execution_target": execution_target_for_task(task_id)})
             if path == "/api/run-config/validate":
                 errors = validate_run_config(data)
                 return self.reply(200, {"valid": not errors, "errors": errors,
@@ -3687,6 +3753,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not task: return self.reply(404, {"error": "task_not_found"})
                 progress = requirement_progress(task_id)
                 if not progress["build_ready"]: return self.reply(409, {"error": "requirements_incomplete", "progress": progress})
+                spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+                target_info = execution_target_for_task(task_id)
+                selected_target = target_info["selected"]
                 command, command_source = infer_project_command(task["project_id"], progress.get("selected_entrypoint"))
                 config = None
                 vision_project = is_onnx_video_project(task["project_id"])
@@ -3694,18 +3763,31 @@ class Handler(BaseHTTPRequestHandler):
                     command = ["python", "src/main.py", "--device", "cpu", "--max-frames", "300"]
                     command_source = "ONNX 视频视觉项目配置"
                 if command:
-                    config = {"baseline_command": command,
-                              "candidate_command": (["python", "src/main.py", "--device", "cuda", "--max-frames", "300"] if vision_project else command),
-                              "build_command": [], "test_command": [], "metric": ("stdout_numeric" if vision_project else "total_runtime_ms"),
-                              "metric_label": ("处理速度 FPS" if vision_project else "端到端运行时间"),
-                              "objective": ("maximize" if vision_project else "minimize"), "timeout_seconds": 300, "warmup_runs": 1,
-                              "measure_runs": 5, "verification_type": "match_baseline_output"}
+                    metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动时间（程序输出）",
+                                     "latency_ms": "延迟（程序输出）", "fps": "处理速度 FPS", "throughput": "吞吐量（程序输出）",
+                                     "peak_memory_mb": "峰值内存（程序输出 MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
+                                     "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
+                    metric = "total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else "stdout_numeric"
+                    candidate_command = list(command)
+                    if vision_project:
+                        candidate_device = "cuda" if selected_target == "gpu" else "cpu"
+                        candidate_command = ["python", "src/main.py", "--device", candidate_device, "--max-frames", "300"]
+                    config = {"baseline_command": command, "candidate_command": candidate_command,
+                              "build_command": [], "test_command": [], "metric": metric,
+                              "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
+                              "objective": spec["objective"], "timeout_seconds": 300, "warmup_runs": 1,
+                              "measure_runs": spec["experiment_budget"]["samples_per_candidate"],
+                              "verification_type": spec["correctness"]["mode"],
+                              "execution_target": selected_target,
+                              "requested_primary_metric": spec["primary_metric"],
+                              "execution_target_note": ("ONNX 视觉候选命令已显式传入 CUDA 设备。" if vision_project and selected_target == "gpu"
+                                                         else "请在工作台检查运行命令；一般项目的设备选择不会自动改写项目专属参数。")}
                     with connect() as db:
                         db.execute("INSERT INTO run_configs(task_id,config_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET config_json=excluded.config_json,created_at=excluded.created_at",
                                    (task_id, json.dumps(config), now()))
-                    if vision_project: save_execution_target(task_id, "gpu")
                 with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("PLAN_REVIEW", task_id))
-                summary = (f"已从 {command_source} 推断运行命令，默认使用 {config.get('metric_label', 'total_runtime_ms')} 与基线输出校验。批准本机执行后，Runner 会自动采集 5 次基线和候选结果。"
+                summary = (f"已从 {command_source} 推断运行命令。本轮目标为 {spec['primary_metric']}（{spec['objective']}），执行路线为 {selected_target.upper()}；指标采集使用 {config['metric_label']}。"
+                           + ("候选命令已显式选择 CUDA。" if vision_project and selected_target == "gpu" else "请在工作台核对候选命令与实际运行设备。")
                            if config else "项目分析已完成，但没有找到可安全推断的运行命令；我会根据工程内容继续定位入口，不会要求你回传测量结果。")
                 save_message(task_id, "assistant", summary, {"kind": "workspace_transition", "command_source": command_source})
                 emit(task_id, "workspace_started", {"summary": summary, "run_configured": bool(config), "command_source": command_source})
