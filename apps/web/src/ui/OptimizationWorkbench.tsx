@@ -1,10 +1,10 @@
 import type { Dispatch, SetStateAction } from 'react'
-import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Trophy, Video } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type Iteration = { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; changed_files: string[]; unified_diff?: string }
-type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed'; stage: string; iteration: number; max_iterations: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; error?: string | null; iterations: Iteration[] }
+type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string }
 
@@ -49,6 +49,7 @@ type Props = {
   setExecutionApproved: Dispatch<SetStateAction<boolean>>
   runnerBusy: boolean
   onStartOptimization: () => void
+  onCancelOptimization: () => void
   onSaveConfig: () => void
   onGeneratePatch: () => void
   onRollback: () => void
@@ -83,7 +84,7 @@ function iterationDiff(item: Iteration, proposal: PatchProposal | null) {
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
   const active = optimization?.status === 'queued' || optimization?.status === 'running'
-  const terminal = optimization?.status === 'complete' || optimization?.status === 'failed'
+  const terminal = optimization?.status === 'complete' || optimization?.status === 'failed' || optimization?.status === 'cancelled'
   const generationFailedTwice = optimization?.iterations?.slice(-2).length === 2 && optimization.iterations.slice(-2).every(item => item.status === 'generation_failed')
   const best = optimization?.best_median
   const baseline = optimization?.baseline_median
@@ -135,7 +136,7 @@ export default function OptimizationWorkbench(props: Props) {
 
         <section className="optimizer-loop-card">
           <div className="optimizer-section-heading">
-            <div><span className="optimizer-kicker">AUTONOMOUS LOOP</span><h3>{active ? (stages[optimization?.stage || ''] || '正在运行') : terminal ? (optimization?.stop_reason === 'iteration_limit' ? '已达到迭代上限' : '已找到当前最佳方案') : '一次批准，自动跑完整个优化闭环'}</h3></div>
+            <div><span className="optimizer-kicker">AUTONOMOUS LOOP</span><h3>{active ? (stages[optimization?.stage || ''] || '正在运行') : terminal ? optimization?.status === 'cancelled' ? '优化已取消' : optimization?.status === 'failed' ? '优化未完成' : optimization?.stop_reason === 'iteration_limit' ? '已达到迭代上限' : '已找到当前最佳方案' : '一次批准，自动跑完整个优化闭环'}</h3></div>
             {active && <span className="optimizer-live"><i/>{stages[optimization?.stage || ''] || '运行中'}</span>}
           </div>
           <div className={`optimizer-pipeline ${active ? 'is-active' : ''}`}>
@@ -155,7 +156,7 @@ export default function OptimizationWorkbench(props: Props) {
           </div>
           {active && <div className="optimizer-progress-track"><i style={{ width: `${Math.max(8, Math.min(100, ((optimization?.iteration || 0) / (optimization?.max_iterations || 5)) * 100))}%` }}/></div>}
           <p className="optimizer-loop-note">每个候选都要通过输出一致性校验，并比当前最佳快至少 2%。连续两轮没有验证出更快且正确的候选、违反硬约束、关键证据不足或完成 5 轮后自动停止；最佳版本保留在隔离副本中。</p>
-          {optimization?.stop_reason && <div className="optimizer-stop-reason"><Clock3 size={15}/>{optimization.stop_reason === 'iteration_limit' ? '已完成全部 5 轮候选搜索。' : optimization.stop_reason === 'hard_constraint_violation' ? '候选违反已确认的硬约束，后续搜索已立即停止并保留当前最佳版本。' : optimization.stop_reason === 'insufficient_evidence' ? '指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本；请补充可验证的测量配置后重试。' : optimization.stop_reason === 'two_rounds_without_improvement' && generationFailedTwice ? 'Agent 连续两轮未能生成有效候选，已保留当前最佳版本。' : optimization.stop_reason === 'two_rounds_without_improvement' ? '连续两轮没有验证出更快且正确的方案，已保留当前最佳版本。' : optimization.stop_reason === 'no_safe_candidate' ? 'Agent 未找到更多安全、可验证的优化改动。' : optimization.stop_reason}</div>}
+          {optimization?.stop_reason && <div className="optimizer-stop-reason"><Clock3 size={15}/>{optimization.stop_reason === 'iteration_limit' ? '已完成全部 5 轮候选搜索。' : optimization.stop_reason === 'user_cancelled' ? '自动优化已按请求停止；当前最佳版本已保留，未验证候选已丢弃。' : optimization.stop_reason === 'hard_constraint_violation' ? '候选违反已确认的硬约束，后续搜索已立即停止并保留当前最佳版本。' : optimization.stop_reason === 'insufficient_evidence' ? '指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本；请补充可验证的测量配置后重试。' : optimization.stop_reason === 'two_rounds_without_improvement' && generationFailedTwice ? 'Agent 连续两轮未能生成有效候选，已保留当前最佳版本。' : optimization.stop_reason === 'two_rounds_without_improvement' ? '连续两轮没有验证出更快且正确的方案，已保留当前最佳版本。' : optimization.stop_reason === 'no_safe_candidate' ? 'Agent 未找到更多安全、可验证的优化改动。' : optimization.stop_reason}</div>}
           {optimization?.error && <div className="optimizer-error">{optimization.error}</div>}
         </section>
 
@@ -199,10 +200,9 @@ export default function OptimizationWorkbench(props: Props) {
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
           <p>Agent 会自动采集基线、生成最多 5 个候选并逐一验证。你不需要提供运行命令或测量结果。</p>
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机执行</b><small>一次批准本轮自动迭代。代码在隔离副本内运行。</small></span></label>
-          <button className="optimizer-start" onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy || active}>
-            {active ? <><span className="optimizer-button-spinner"/>自动迭代中</> : terminal ? <><RotateCcw size={16}/>重新开始自动优化</> : <><Play size={16}/>批准并开始自动优化</>}
-            {!active && <ArrowRight size={16}/>}
-          </button>
+          {active ? <button className="optimizer-cancel" onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}><Square size={14}/>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</button> : <button className="optimizer-start" onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
+            {terminal ? <><RotateCcw size={16}/>重新开始自动优化</> : <><Play size={16}/>批准并开始自动优化</>}<ArrowRight size={16}/>
+          </button>}
           {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
         </section>
 

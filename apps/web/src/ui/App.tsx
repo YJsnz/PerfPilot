@@ -87,7 +87,7 @@ type SkillSuggestion = { skill_id: string; eligible: boolean; missing_tools: str
 type Task = { id: string; status: string; skill_suggestions: SkillSuggestion[] }
 type TaskRecord = { id: string; project_id: string; status: string; goal_json: string; created_at: string }
 type EventItem = { type: string; payload: any; created_at: string }
-type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed'; stage: string; iteration: number; max_iterations: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; error?: string | null; execution_target?: string; iterations: { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; changed_files: string[]; unified_diff?: string }[] }
+type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; execution_target?: string; iterations: { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; changed_files: string[]; unified_diff?: string }[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string }
 type ChatMessage = { id: number; role: 'user' | 'assistant'; content: string; meta?: Record<string, any>; created_at: string }
@@ -336,7 +336,7 @@ export default function App() {
           const knowledge = await api(`/tasks/${task.id}/knowledge`)
           if (active) setKnowledgeSources(knowledge.documents || [])
         }
-        if (['complete', 'failed'].includes(result.optimization.status)) {
+        if (['complete', 'failed', 'cancelled'].includes(result.optimization.status)) {
           const [patchResult, profileResult, experimentResult, eventResult, knowledgeResult] = await Promise.all([
             api(`/tasks/${task.id}/patch`), api(`/tasks/${task.id}/profile/cpu`),
             api(`/tasks/${task.id}/experiments`), api(`/tasks/${task.id}/events`), api(`/tasks/${task.id}/knowledge`)
@@ -776,6 +776,15 @@ export default function App() {
     } catch (e) { setError(String(e)) } finally { setRunnerBusy(false) }
   }
 
+  async function cancelAutonomousOptimization() {
+    if (!task || !['queued', 'running'].includes(optimization?.status || '')) return
+    setError(''); setRunnerBusy(true)
+    try {
+      const result = await api(`/tasks/${task.id}/optimization/cancel`, { method: 'POST', body: JSON.stringify({}) })
+      setOptimization(result.optimization)
+    } catch (e) { setError(String(e)) } finally { setRunnerBusy(false) }
+  }
+
   async function selectExecutionTarget(target: string) {
     if (!task || !['cpu', 'gpu', 'other'].includes(target) || optimization?.status === 'running') return
     setSelectedExecutionTarget(target)
@@ -1092,7 +1101,7 @@ export default function App() {
           buildCommand={buildCommand} setBuildCommand={setBuildCommand}
           testCommand={testCommand} setTestCommand={setTestCommand}
           configSaved={configSaved} executionApproved={executionApproved} setExecutionApproved={setExecutionApproved}
-          runnerBusy={runnerBusy} onStartOptimization={() => void startAutonomousOptimization(activeRail === 'CUDA 优化台' ? 'gpu' : undefined)}
+          runnerBusy={runnerBusy} onStartOptimization={() => void startAutonomousOptimization(activeRail === 'CUDA 优化台' ? 'gpu' : undefined)} onCancelOptimization={() => void cancelAutonomousOptimization()}
           onSaveConfig={() => void saveRunConfig()} onGeneratePatch={() => void generateCandidatePatch()}
           onRollback={() => void rollbackCandidatePatch()} onExport={() => void downloadTaskReport()}
           onExportProject={() => void downloadOptimizedProject()} exportProjectBusy={projectExportBusy} exportProjectMessage={projectExportMessage}

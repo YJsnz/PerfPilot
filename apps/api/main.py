@@ -84,6 +84,7 @@ TASK_PREVIEWS.mkdir(parents=True, exist_ok=True)
 LOCK = threading.Lock()
 OPTIMIZER_LOCK = threading.Lock()
 ACTIVE_OPTIMIZERS: set[str] = set()
+OPTIMIZER_CANCEL_EVENTS: dict[str, threading.Event] = {}
 
 
 def now() -> str:
@@ -1916,7 +1917,7 @@ def run_vision_preview(task_id: str, device: str) -> dict[str, Any]:
             "stderr": result.get("stderr", ""), "duration_ms": result.get("duration_ms"), "codec": codec}
 
 
-def run_cpu_profile(task_id: str) -> dict[str, Any]:
+def run_cpu_profile(task_id: str, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     task = task_row(task_id)
     if not task: raise KeyError("task_not_found")
     configs = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
@@ -1935,14 +1936,16 @@ def run_cpu_profile(task_id: str) -> dict[str, Any]:
         resolved = resolve_command(command, worktree)
         output_file = worktree / ".perfpilot-cpu-profile.pstats"
         profile_command = [sys.executable, "-m", "cProfile", "-o", str(output_file), *resolved[1:]]
-        execution = run_one(profile_command, worktree, config.get("timeout_seconds", 60), "total_runtime_ms")
+        execution = run_one(profile_command, worktree, config.get("timeout_seconds", 60), "total_runtime_ms",
+                            cancel_event=cancel_event)
         if not execution["ok"]:
-            result = {"status": "FAILED", "created_at": created, "exit_code": execution.get("exit_code"),
+            result = {"status": "CANCELLED" if execution.get("cancelled") else "FAILED", "created_at": created, "exit_code": execution.get("exit_code"),
                       "timed_out": execution.get("timed_out"), "stderr": execution.get("stderr", "")[-4000:], "hotspots": []}
             with connect() as db:
                 db.execute("INSERT INTO cpu_profiles(task_id,result_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
                            (task_id, json.dumps(result, ensure_ascii=False), created))
-            emit(task_id, "cpu_profile_failed", {"entrypoint": command[1], "summary": "cProfile entrypoint failed in the isolated project copy."})
+            emit(task_id, "cpu_profile_cancelled" if execution.get("cancelled") else "cpu_profile_failed",
+                 {"entrypoint": command[1], "summary": "cProfile collection cancelled by user." if execution.get("cancelled") else "cProfile entrypoint failed in the isolated project copy."})
             return result
         if not output_file.is_file(): raise ValueError("cProfile 未生成可读取的结果文件。")
         stats = pstats.Stats(str(output_file))
@@ -3005,18 +3008,27 @@ class ProcessResourceSampler:
 
 
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
-            command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000) -> dict[str, Any]:
+            command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
+            cancel_event: threading.Event | None = None) -> dict[str, Any]:
     started = time.perf_counter()
+    if cancel_event and cancel_event.is_set():
+        return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
+                "duration_ms": 0.0, "stdout": "", "stderr": "", "process_resources": None}
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_file,
                                 stderr=err_file, shell=False, creationflags=creation_flags,
+                                start_new_session=os.name != "nt",
                                 env={**os.environ, **(command_env or {}), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"})
         resource_sampler = ProcessResourceSampler(proc.pid)
         timed_out = False
+        cancelled = False
         deadline = time.monotonic() + timeout
         resource_sampler.sample()
         while proc.poll() is None:
+            if cancel_event and cancel_event.is_set():
+                cancelled = True
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
@@ -3025,15 +3037,17 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 proc.wait(timeout=min(0.05, remaining))
             except subprocess.TimeoutExpired:
                 resource_sampler.sample()
-        if timed_out:
+        if timed_out or cancelled:
             if os.name == "nt":
                 try:
-                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False, timeout=5)
+                    terminated = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False, timeout=5)
+                    if terminated.returncode != 0: proc.kill()
                 except (OSError, subprocess.TimeoutExpired):
                     proc.kill()
             else:
-                proc.kill()
+                try: os.killpg(proc.pid, signal.SIGKILL)
+                except (OSError, ProcessLookupError): proc.kill()
             proc.wait()
         resource_sampler.sample()
         process_resources = resource_sampler.result()
@@ -3047,6 +3061,10 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         err_file.seek(max(0, error_size - 8000))
         stderr = err_file.read(8000).decode("utf-8", errors="replace")
     stdout = stdout_bytes.decode("utf-8", errors="replace")
+    if cancelled:
+        return {"ok": False, "cancelled": True, "timed_out": False, "output_limit_exceeded": False,
+                "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                "process_resources": process_resources, "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
     if timed_out or output_size > MAX_OUTPUT_BYTES:
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_size > MAX_OUTPUT_BYTES,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
@@ -3116,7 +3134,8 @@ def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
 
 
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
-            reference_fingerprints: list[str] | None = None) -> dict[str, Any]:
+            reference_fingerprints: list[str] | None = None,
+            cancel_event: threading.Event | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     samples = []
     wall_clock_samples = []
@@ -3125,7 +3144,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     output_metric_evidence = []
     process_resource_samples = []
     errors = []
+    cancelled = False
     for index in range(config["warmup_runs"] + runs):
+        if cancel_event and cancel_event.is_set():
+            cancelled = True
+            break
         with tempfile.TemporaryDirectory(prefix=f"{kind}-", dir=RUNS) as run_dir:
             worktree = Path(run_dir) / "project"
             snapshot_directory(cwd, worktree)
@@ -3134,7 +3157,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 stage = config.get(stage_key) or []
                 if not stage: continue
                 stage_result = run_one(resolve_command(stage, worktree), worktree, config["timeout_seconds"], "total_runtime_ms",
-                                       command_env=cuda_host_toolchain()[1])
+                                       command_env=cuda_host_toolchain()[1], cancel_event=cancel_event)
                 if not stage_result["ok"]:
                     stage_failure = {"stage": stage_key, "command": stage, **stage_result}
                     break
@@ -3143,11 +3166,16 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                           "exit_code": stage_failure.get("exit_code"), "duration_ms": stage_failure.get("duration_ms", 0),
                           "stdout": stage_failure.get("stdout", ""), "stderr": stage_failure.get("stderr", ""),
                           "process_resources": stage_failure.get("process_resources"),
+                          "cancelled": stage_failure.get("cancelled", False),
                           "stage_failure": stage_failure}
             else:
                 execution_command = resolve_command(command, worktree)
                 result = run_one(execution_command, worktree, config["timeout_seconds"], config["metric"],
-                                 command_env=cuda_host_toolchain()[1])
+                                 command_env=cuda_host_toolchain()[1], cancel_event=cancel_event)
+        if result.get("cancelled"):
+            cancelled = True
+            errors.append({"run": index, "cancelled": True, "error": "用户请求取消优化。"})
+            break
         if not result["ok"]:
             errors.append({"run": index, **result})
             break
@@ -3252,7 +3280,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "constraint_status": constraint_status,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
               "correctness_status": "INCONCLUSIVE",
-              "performance_status": "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
+              "cancelled": cancelled,
+              "performance_status": "CANCELLED" if cancelled else "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
               "errors": errors, "created_at": now()}
     if valid and config["verification_type"] == "golden_output":
         expected_hash = hashlib.sha256(config["golden_output"].replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
@@ -3288,6 +3317,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     save_evidence(task_id, "tool_measurement", "local_runner", result["performance_status"],
                   f"{kind} measurement: {result['performance_status']}; correctness {result['correctness_status']}.",
                   {"experiment_id": result["experiment_id"], "command": redact_command(command),
+                   "performance_status": result["performance_status"], "cancelled": result["cancelled"],
                    "metric": result["metric"], "metric_label": result["metric_label"],
                    "objective_metric": result["objective_metric"], "metric_unit": result["metric_unit"],
                    "metric_source": result["metric_source"], "metric_contract": result["metric_contract"],
@@ -3301,7 +3331,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "output_fingerprints": result["output_fingerprints"],
                    "environment": {"platform": platform.platform(), "python": platform.python_version()},
                    "tool_versions": {"python": platform.python_version()}})
-    emit(task_id, "experiment_completed", {"experiment_id": result["experiment_id"], "kind": kind,
+    emit(task_id, "experiment_cancelled" if cancelled else "experiment_completed", {"experiment_id": result["experiment_id"], "kind": kind,
+                                             "cancelled": cancelled,
                                              "performance_status": result["performance_status"],
                                              "correctness_status": result["correctness_status"],
                                              "constraint_status": result["constraint_status"],
@@ -3322,6 +3353,8 @@ def objective_improvement_percent(current: float, candidate: float, objective: s
 
 
 def write_optimization_state(task_id: str, state: dict[str, Any]) -> None:
+    cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
+    if cancel_event and cancel_event.is_set(): state["cancel_requested"] = True
     state["updated_at"] = now()
     with connect() as db:
         db.execute("INSERT INTO optimization_states(task_id,state_json,updated_at) VALUES(?,?,?) "
@@ -3366,18 +3399,33 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
 
 def autonomous_optimization_worker(task_id: str) -> None:
     state = read_optimization_state(task_id) or {}
+    cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
+
+    def cancellation_requested() -> bool:
+        return bool(cancel_event and cancel_event.is_set())
+
+    def finish_cancelled() -> None:
+        state.update(status="cancelled", stage="cancelled", stop_reason="user_cancelled", error=None)
+        with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
+        write_optimization_state(task_id, state)
+        emit(task_id, "optimization_cancelled", {"summary": "用户已取消自动优化；正在执行的 Runner 进程已停止，当前最佳版本已保留。"})
+
     project = project_row(task_row(task_id)["project_id"])
     if not project:
         state.update(status="failed", stage="failed", error="找不到项目快照。", stop_reason="project_missing")
         write_optimization_state(task_id, state)
-        with OPTIMIZER_LOCK: ACTIVE_OPTIMIZERS.discard(task_id)
+        with OPTIMIZER_LOCK:
+            ACTIVE_OPTIMIZERS.discard(task_id)
+            OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
         return
     source_root = Path(project["source"])
     config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
     if not config_rows:
         state.update(status="failed", stage="failed", error="请先生成运行配置。", stop_reason="run_config_missing")
         write_optimization_state(task_id, state)
-        with OPTIMIZER_LOCK: ACTIVE_OPTIMIZERS.discard(task_id)
+        with OPTIMIZER_LOCK:
+            ACTIVE_OPTIMIZERS.discard(task_id)
+            OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
         return
     config = json.loads(config_rows[0]["config_json"])
     config["warmup_runs"] = 1
@@ -3390,6 +3438,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
     current_iteration = 0
     emit(task_id, "optimization_started", {"summary": "本机 Runner 开始有界自动优化：基线、候选、正确性校验和 5 次测量。"})
     try:
+        if cancellation_requested():
+            finish_cancelled()
+            return
         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("OPTIMIZING", task_id))
         state.update(status="running", stage="baseline", iteration=0, max_iterations=max_iterations,
                      no_improvement=0, stop_reason=None, error=None)
@@ -3409,7 +3460,11 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state["knowledge_document_count"] = len(knowledge_sources_for_task(task_id)) if app_settings()["rag"]["enabled"] else 0
         state.update(stage="baseline")
         write_optimization_state(task_id, state)
-        baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config)
+        baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config,
+                           cancel_event=cancel_event)
+        if baseline.get("cancelled"):
+            finish_cancelled()
+            return
         if baseline.get("metric_status") != "measured":
             raise RuntimeError("基线指标采集来源未验证，当前结果不能作为优化排序依据。")
         if baseline.get("performance_status") != "MEASURED" or baseline.get("correctness_status") != "PASS":
@@ -3424,9 +3479,12 @@ def autonomous_optimization_worker(task_id: str) -> None:
         profile = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
         if not profile and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}:
             try:
-                run_cpu_profile(task_id)
+                run_cpu_profile(task_id, cancel_event=cancel_event)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 emit(task_id, "cpu_profile_skipped", {"summary": f"CPU 热点采集未完成，继续执行正确性与耗时验证。{str(exc)[:240]}"})
+            if cancellation_requested():
+                finish_cancelled()
+                return
         best_root_path = candidate_root(task_id)
         proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
         starting_proposal = json.loads(proposal_rows[0]["proposal_json"]) if proposal_rows else None
@@ -3434,7 +3492,18 @@ def autonomous_optimization_worker(task_id: str) -> None:
             current_iteration = 1
             state.update(stage="measuring_candidate", iteration=current_iteration)
             write_optimization_state(task_id, state)
-            measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config, best_fingerprints)
+            measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
+                               best_fingerprints, cancel_event=cancel_event)
+            if measured.get("cancelled"):
+                state["iterations"].append({"iteration": current_iteration, "title": "候选测量已取消",
+                                            "summary": "用户取消了候选测量；未验证候选已丢弃。",
+                                            "status": "cancelled", "median": None, "improvement_percent": None,
+                                            "correctness_status": "NOT_RUN", "changed_files": (starting_proposal or {}).get("changed_files", [])})
+                shutil.rmtree(best_root_path, ignore_errors=True)
+                with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
+                state["stop_reason"] = "user_cancelled"
+                finish_cancelled()
+                return
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
             accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
@@ -3470,13 +3539,17 @@ def autonomous_optimization_worker(task_id: str) -> None:
             elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
-        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence"}:
+        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence"} and not cancellation_requested():
             current_iteration += 1
             state.update(status="running", stage="generating_candidate", iteration=current_iteration,
                          no_improvement=no_improvement)
             write_optimization_state(task_id, state)
             try:
                 proposal = generate_patch_proposal(task_id, best_root, execution_target=selected_target)
+                if cancellation_requested():
+                    state["stop_reason"] = "user_cancelled"
+                    write_optimization_state(task_id, state)
+                    break
                 if not proposal["unified_diff"].strip():
                     item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
                             "status": "no_safe_change", "median": None, "improvement_percent": None,
@@ -3500,7 +3573,19 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state["generation_failures"] = 0
             state.update(stage="measuring_candidate", changed_files=changed_files)
             write_optimization_state(task_id, state)
-            measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config, best_fingerprints)
+            measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config,
+                               best_fingerprints, cancel_event=cancel_event)
+            if measured.get("cancelled"):
+                shutil.rmtree(trial_root, ignore_errors=True)
+                state["iterations"].append({"iteration": current_iteration, "title": proposal["title"],
+                                            "summary": "用户取消了候选测量；未验证候选已丢弃。",
+                                            "status": "cancelled", "median": None, "improvement_percent": None,
+                                            "correctness_status": "NOT_RUN", "changed_files": changed_files,
+                                            "unified_diff": proposal["unified_diff"]})
+                state["stop_reason"] = "user_cancelled"
+                write_optimization_state(task_id, state)
+                emit(task_id, "optimization_iteration_completed", state["iterations"][-1])
+                break
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
             accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
@@ -3542,7 +3627,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
             if constraint_violation or evidence_insufficient: break
-        if current_iteration >= max_iterations and not state.get("stop_reason"):
+        cancelled = cancellation_requested() or state.get("stop_reason") == "user_cancelled"
+        if cancelled:
+            state["stop_reason"] = "user_cancelled"
+        elif current_iteration >= max_iterations and not state.get("stop_reason"):
             state["stop_reason"] = "iteration_limit"
         elif no_improvement >= 2 and not state.get("stop_reason"):
             state["stop_reason"] = "two_rounds_without_improvement"
@@ -3557,23 +3645,29 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) "
                            "ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
                            (task_id, json.dumps(best_proposal, ensure_ascii=False), "applied", now()))
-        state.update(status="complete", stage="complete", iteration=current_iteration,
+        state.update(status="cancelled" if cancelled else "complete",
+                     stage="cancelled" if cancelled else "complete", iteration=current_iteration,
                      best_median=best_median, no_improvement=no_improvement,
                      metric=config.get("metric", "total_runtime_ms"), metric_label=config.get("metric_label"),
                      objective=config.get("objective", "minimize"))
         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
         write_optimization_state(task_id, state)
-        emit(task_id, "optimization_completed", {"best_median": best_median,
-                                                   "improvement_percent": state.get("best_improvement_percent", 0),
-                                                   "stop_reason": state["stop_reason"],
-                                                   "summary": "自动优化循环结束，最佳正确性通过的候选保留在隔离工作区。"})
+        emit(task_id, "optimization_cancelled" if cancelled else "optimization_completed",
+             {"best_median": best_median, "improvement_percent": state.get("best_improvement_percent", 0),
+              "stop_reason": state["stop_reason"],
+              "summary": "用户已取消自动优化，当前最佳版本保留在隔离工作区。" if cancelled else "自动优化循环结束，最佳正确性通过的候选保留在隔离工作区。"})
     except Exception as exc:
-        state.update(status="failed", stage="failed", error=str(exc)[:800], stop_reason="runner_error")
-        write_optimization_state(task_id, state)
-        with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
-        emit(task_id, "optimization_failed", {"summary": str(exc)[:400]})
+        if cancellation_requested():
+            finish_cancelled()
+        else:
+            state.update(status="failed", stage="failed", error=str(exc)[:800], stop_reason="runner_error")
+            write_optimization_state(task_id, state)
+            with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
+            emit(task_id, "optimization_failed", {"summary": str(exc)[:400]})
     finally:
-        with OPTIMIZER_LOCK: ACTIVE_OPTIMIZERS.discard(task_id)
+        with OPTIMIZER_LOCK:
+            ACTIVE_OPTIMIZERS.discard(task_id)
+            OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
 
 
 def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
@@ -3587,14 +3681,29 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
             write_optimization_state(task_id, existing)
         state = {"status": "queued", "stage": "queued", "iteration": 0, "max_iterations": max_iterations,
                  "no_improvement": 0, "best_median": None, "best_improvement_percent": 0,
-                 "stop_reason": None, "error": None, "iterations": [], "execution_target": execution_target}
+                 "stop_reason": None, "cancel_requested": False, "error": None,
+                 "iterations": [], "execution_target": execution_target}
         write_optimization_state(task_id, state)
         ACTIVE_OPTIMIZERS.add(task_id)
+        OPTIMIZER_CANCEL_EVENTS[task_id] = threading.Event()
         thread = threading.Thread(target=autonomous_optimization_worker, args=(task_id,), daemon=True,
                                   name=f"optimizer-{task_id[:8]}")
         thread.start()
         emit(task_id, "optimization_queued", {"summary": "Runner 已接受自动优化任务，等待基线采集。"})
         return state
+
+
+def request_optimization_cancel(task_id: str) -> dict[str, Any]:
+    with OPTIMIZER_LOCK:
+        state = read_optimization_state(task_id)
+        cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
+        if not state or state.get("status") not in {"queued", "running"} or not cancel_event:
+            raise ValueError("自动优化任务当前没有可取消的运行。")
+        cancel_event.set()
+        state["cancel_requested"] = True
+        write_optimization_state(task_id, state)
+    emit(task_id, "optimization_cancel_requested", {"summary": "已收到取消请求；Runner 将终止当前实验进程并保留当前最佳版本。"})
+    return state
 
 
 def resolve_command(raw_command: list[str], cwd: Path) -> list[str]:
@@ -4771,6 +4880,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": "runner_failed", "detail": str(exc)})
                 finally:
                     with LOCK: ACTIVE_RUNS.discard(task_id)
+            cancel_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/cancel", path)
+            if cancel_match:
+                task_id = cancel_match.group(1)
+                if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                try:
+                    state = request_optimization_cancel(task_id)
+                except ValueError as exc:
+                    return self.reply(409, {"error": "optimization_not_running", "message": str(exc)})
+                return self.reply(202, {"task_id": task_id, "optimization": state})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/start", path)
             if match:
                 task_id = match.group(1)
