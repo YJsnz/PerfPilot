@@ -28,8 +28,8 @@ type Props = {
   knowledgeBusy: boolean
   knowledgeMessage: string
   onSearchKnowledge: () => void
-  runMetric: 'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb'
-  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb'>>
+  runMetric: 'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'
+  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>>
   runMetricLabel: string
   setRunMetricLabel: Dispatch<SetStateAction<string>>
   runObjective: 'minimize' | 'maximize'
@@ -57,6 +57,7 @@ type Props = {
   exportProjectBusy: boolean
   exportProjectMessage: string
   visionPreviewAvailable?: boolean
+  visionMetricsAvailable?: boolean
   visionPreviewUrl?: string
   visionPreviewBusy?: boolean
   visionPreviewMessage?: string
@@ -222,9 +223,10 @@ export default function OptimizationWorkbench(props: Props) {
 
         <details className="optimizer-config-card">
           <summary><span><GitBranch size={15}/>运行配置</span><small>Agent 自动推断 · 可调整</small></summary>
-          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'peak_memory_mb' ? '进程峰值 RSS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标</option></select></label><label>优化方向<select value={props.runObjective} onChange={event => props.setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
+          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'peak_memory_mb' ? '进程峰值 RSS' : next === 'vision_fps' ? '视觉项目 FPS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标</option>{props.visionMetricsAvailable && <option value="vision_fps">内置视觉项目 FPS（需验证帧数标记）</option>}</select></label><label>优化方向<select value={props.runObjective} onChange={event => setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
           {props.runMetric === 'stdout_numeric' && <label>指标名称与单位<input value={props.runMetricLabel} onChange={event => props.setRunMetricLabel(event.target.value)} placeholder="例如 FPS、内存峰值 MB、吞吐量"/></label>}
           {props.runMetric === 'stdout_numeric' && <small className="optimizer-hint">Runner 会把程序标准输出最后一行解析为数字，并按上方方向比较。请确保两种命令输出同一指标。</small>}
+          {props.runMetric === 'vision_fps' && <small className="optimizer-hint">仅内置 ONNX 视频视觉项目支持；Runner 会校验 PASS 帧数标记和正 FPS 输出，并按 FPS 比较。</small>}
           <label>正确性校验<select value={props.verificationType} onChange={event => props.setVerificationType(event.target.value as typeof props.verificationType)}><option value="match_baseline_output">与基线稳定输出一致（推荐）</option><option value="exit_code">仅要求进程成功退出</option></select></label>
           {props.runMetric === 'stdout_numeric' && props.verificationType === 'match_baseline_output' && <small className="optimizer-hint">数值指标行会从正确性摘要中排除；程序需另外输出稳定的校验信息，否则基线会标记为“无法判定”。</small>}
           <label>基线命令<input value={props.baselineCommand} onChange={e => props.setBaselineCommand(e.target.value)}/></label>

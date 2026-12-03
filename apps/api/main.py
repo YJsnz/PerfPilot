@@ -2297,20 +2297,25 @@ OPTIMIZATION_METRIC_UNITS = {
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
 
 
-def optimization_metric_contract(metric: str) -> dict[str, Any]:
+def optimization_metric_contract(metric: str, profile_id: str | None = None) -> dict[str, Any]:
     if metric not in OPTIMIZATION_METRIC_DIRECTIONS: raise ValueError("unsupported_optimization_metric")
     wall_clock = metric == "total_runtime_ms"
+    vision_fps = metric == "fps" and profile_id == "vision_armor"
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
             "adapter_id": ("runner_wall_clock" if wall_clock else
-                           "runner_process_rss" if metric == "peak_memory_mb" else "stdout_numeric"),
+                           "runner_process_rss" if metric == "peak_memory_mb" else
+                           "vision_armor_fps" if vision_fps else "stdout_numeric"),
             "value_source": ("runner_duration_ms" if wall_clock else
-                             "runner_process_peak_working_set" if metric == "peak_memory_mb" else "target_program_last_stdout_line"),
+                             "runner_process_peak_working_set" if metric == "peak_memory_mb" else
+                             "vision_armor_verified_fps_stdout" if vision_fps else "target_program_last_stdout_line"),
             "semantic_validation": ("runner_measured_elapsed_time" if wall_clock else
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
+                                     "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
             "validity": ("all requested runs must yield a wall-clock sample" if wall_clock else
                          "all requested runs must yield a process RSS sample" if metric == "peak_memory_mb" else
+                         "all requested runs must emit verification=PASS with a positive frame count and FPS" if vision_fps else
                          "all requested runs must yield a numeric value; metric meaning remains inconclusive")}
 
 
@@ -2595,7 +2600,8 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "objective": config.get("objective", "minimize"),
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
             "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
-                                                            "sample_summary", "secondary_metrics", "constraint_checks", "constraint_status",
+                                                            "sample_summary", "secondary_metrics", "output_metric_evidence",
+                                                            "constraint_checks", "constraint_status",
                                                             "correctness_status", "created_at")} for item in experiments],
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5]} if cpu else None,
             "gpu_assessment": {"route": gpu.get("route"), "recommendation": gpu.get("recommendation"), "evidence": gpu.get("evidence", [])[:5]} if gpu else None,
@@ -2725,18 +2731,22 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(runs, int) or isinstance(runs, bool) or not 1 <= runs <= MAX_MEASURE_RUNS: errors.append(f"measure_runs must be between 1 and {MAX_MEASURE_RUNS}")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric", "peak_memory_mb"}: errors.append("metric must be total_runtime_ms, stdout_numeric, or peak_memory_mb")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, stdout_numeric, peak_memory_mb, or vision_fps")
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
+    if metric == "vision_fps" and requested_metric != "fps":
+        errors.append("vision_fps requires requested_primary_metric=fps")
     if requested_metric is not None:
         if not isinstance(requested_metric, str) or requested_metric not in OPTIMIZATION_METRIC_DIRECTIONS:
             errors.append("requested_primary_metric is unsupported")
         else:
-            expected_contract = optimization_metric_contract(requested_metric)
+            metric_profile_id = config.get("metric_profile_id")
+            if metric_profile_id not in {None, "vision_armor"}: errors.append("metric_profile_id is unsupported")
+            expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
             if config.get("metric_contract") != expected_contract: errors.append("metric_contract does not match the requested primary metric")
             expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
-                                      "stdout_numeric": "stdout_numeric"}[expected_contract["adapter_id"]]
+                                      "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
             if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
     if not isinstance(metric_label, str) or not metric_label.strip() or len(metric_label) > 48: errors.append("metric_label must be 1 to 48 characters")
@@ -2960,14 +2970,24 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         except (ValueError, IndexError): pass
     elif metric == "peak_memory_mb" and proc.returncode == 0:
         numeric_value = process_resources.get("peak_rss_mb")
+    vision_fps_evidence = None
+    if metric == "vision_fps" and proc.returncode == 0:
+        frame_match = re.search(r"(?m)^verification=PASS;frames=(\d+);cpu_parity_frames=(\d+)\s*$", stdout)
+        try: reported_fps = float(stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError): reported_fps = None
+        if frame_match and int(frame_match.group(1)) > 0 and reported_fps is not None and math.isfinite(reported_fps) and reported_fps > 0:
+            numeric_value = reported_fps
+            vision_fps_evidence = {"status": "measured", "frames": int(frame_match.group(1)),
+                                   "cpu_parity_frames": int(frame_match.group(2)), "reported_fps": reported_fps}
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
-    if metric == "stdout_numeric" and numeric_value is not None:
+    if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
         output_lines = normalized_stdout.splitlines()
         verification_stdout = "\n".join(output_lines[:-1]).strip()
     return {"ok": proc.returncode == 0, "timed_out": False, "exit_code": proc.returncode,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
             "process_resources": process_resources,
+            "vision_fps_evidence": vision_fps_evidence,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
@@ -3014,6 +3034,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     wall_clock_samples = []
     output_fingerprints: list[str] = []
     program_outputs = []
+    output_metric_evidence = []
     process_resource_samples = []
     errors = []
     for index in range(config["warmup_runs"] + runs):
@@ -3045,6 +3066,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         if index >= config["warmup_runs"]:
             wall_clock_samples.append(result.get("duration_ms"))
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
+            if result.get("vision_fps_evidence"):
+                output_metric_evidence.append(result["vision_fps_evidence"])
             if result.get("process_resources"):
                 process_resource_samples.append(result["process_resources"])
             try:
@@ -3053,10 +3076,12 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                     program_outputs.append({key: parsed_output[key] for key in ("output_sha256", "edge_pixels") if key in parsed_output})
             except (TypeError, json.JSONDecodeError):
                 pass
-            value = result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb"} else result["duration_ms"]
+            value = result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
+                elif config["metric"] == "vision_fps":
+                    error = "vision_armor output must include a PASS frame-count sentinel and a positive FPS value"
                 else:
                     error = "last stdout line must be numeric for stdout_numeric metric"
                 errors.append({"run": index, "error": error, **result})
@@ -3070,7 +3095,10 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         requested_metric = "peak_memory_mb"
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
-    metric_status = "unavailable" if not valid else "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_process_rss"} else "inconclusive"
+    metric_status = ("unavailable" if not valid else
+                     "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_process_rss"} else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and len(output_metric_evidence) == runs else
+                     "inconclusive")
     resources_complete = len(process_resource_samples) == runs and all(item.get("status") == "measured" for item in process_resource_samples)
     cpu_times = [item["cpu_time_seconds"] for item in process_resource_samples if item.get("cpu_time_seconds") is not None]
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
@@ -3131,6 +3159,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "samples": samples, "median": statistics.median(samples) if valid else None,
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
+              "output_metric_evidence": output_metric_evidence,
               "wall_clock_samples_ms": wall_clock_samples, "constraint_checks": constraint_checks,
               "constraint_status": constraint_status,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
@@ -3178,6 +3207,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "sample_summary": result["sample_summary"],
                    "secondary_metrics": result["secondary_metrics"],
+                   "output_metric_evidence": result["output_metric_evidence"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
@@ -4430,9 +4460,11 @@ class Handler(BaseHTTPRequestHandler):
                                      "latency_ms": "延迟（程序输出）", "fps": "处理速度 FPS", "throughput": "吞吐量（程序输出）",
                                      "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
+                    metric_profile_id = "vision_armor" if vision_project else None
                     metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
-                              "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else "stdout_numeric")
-                    metric_contract = optimization_metric_contract(spec["primary_metric"])
+                              "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
+                              "vision_fps" if vision_project and spec["primary_metric"] == "fps" else "stdout_numeric")
+                    metric_contract = optimization_metric_contract(spec["primary_metric"], metric_profile_id)
                     candidate_command = list(command)
                     if vision_project:
                         candidate_device = "cuda" if selected_target == "gpu" else "cpu"
@@ -4446,6 +4478,7 @@ class Handler(BaseHTTPRequestHandler):
                               "execution_target": selected_target,
                               "requested_primary_metric": spec["primary_metric"],
                               "metric_contract": metric_contract,
+                              "metric_profile_id": metric_profile_id,
                               "hard_constraints": spec["hard_constraints"],
                               "execution_target_note": ("ONNX 视觉候选命令已显式传入 CUDA 设备。" if vision_project and selected_target == "gpu"
                                                          else "请在工作台检查运行命令；一般项目的设备选择不会自动改写项目专属参数。")}
@@ -4475,9 +4508,10 @@ class Handler(BaseHTTPRequestHandler):
                 spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
                 if spec.get("confirmed"):
                     requested_metric = spec["primary_metric"]
-                    expected_contract = optimization_metric_contract(requested_metric)
+                    metric_profile_id = "vision_armor" if is_onnx_video_project(task["project_id"]) else None
+                    expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
                     expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
-                                              "stdout_numeric": "stdout_numeric"}[expected_contract["adapter_id"]]
+                                              "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
                     if data.get("metric") != expected_runner_metric:
                         return self.reply(400, {"error": "metric_adapter_does_not_match_confirmed_goal",
                                                 "requested_primary_metric": requested_metric,
@@ -4485,6 +4519,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "message": "当前 Runner 适配器与已确认的优化目标不匹配；请调整目标或选择对应采集方式。"})
                     data["requested_primary_metric"] = requested_metric
                     data["metric_contract"] = expected_contract
+                    data["metric_profile_id"] = metric_profile_id
                     data["hard_constraints"] = spec["hard_constraints"]
                 errors = []
                 for key in ("baseline_command", "candidate_command"):

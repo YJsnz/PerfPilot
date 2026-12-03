@@ -205,7 +205,7 @@ export default function App() {
   const [buildCommand, setBuildCommand] = useState('')
   const [testCommand, setTestCommand] = useState('')
   const [measureRuns, setMeasureRuns] = useState(5)
-  const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb'>('total_runtime_ms')
+  const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>('total_runtime_ms')
   const [runMetricLabel, setRunMetricLabel] = useState('端到端运行时间')
   const [runObjective, setRunObjective] = useState<'minimize' | 'maximize'>('minimize')
   const [verificationType, setVerificationType] = useState<'match_baseline_output' | 'exit_code'>('match_baseline_output')
@@ -468,8 +468,8 @@ export default function App() {
       setBuildCommand(config.build_command?.length ? JSON.stringify(config.build_command) : '')
       setTestCommand(config.test_command?.length ? JSON.stringify(config.test_command) : '')
       setMeasureRuns(config.measure_runs || 10); setConfigSaved(Boolean(config.baseline_command && config.candidate_command))
-      setRunMetric(config.metric === 'stdout_numeric' ? 'stdout_numeric' : config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : 'total_runtime_ms')
-      setRunMetricLabel(config.metric_label || (config.metric === 'stdout_numeric' ? '程序输出指标' : config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : '端到端运行时间'))
+      setRunMetric(config.metric === 'stdout_numeric' ? 'stdout_numeric' : config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : config.metric === 'vision_fps' ? 'vision_fps' : 'total_runtime_ms')
+      setRunMetricLabel(config.metric_label || (config.metric === 'stdout_numeric' ? '程序输出指标' : config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : config.metric === 'vision_fps' ? '视觉项目 FPS' : '端到端运行时间'))
       setRunObjective(config.objective === 'maximize' ? 'maximize' : 'minimize')
       setVerificationType(config.verification_type === 'exit_code' ? 'exit_code' : 'match_baseline_output')
       setPatchProposal(patchResult.proposal || null); setPatchStatus(patchResult.status || 'none')
@@ -600,6 +600,9 @@ export default function App() {
         setBaselineCommand(JSON.stringify(result.config.baseline_command))
         setCandidateCommand(JSON.stringify(result.config.candidate_command))
         setMeasureRuns(result.config.measure_runs || 5)
+        setRunMetric(result.config.metric === 'vision_fps' ? 'vision_fps' : result.config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : result.config.metric === 'stdout_numeric' ? 'stdout_numeric' : 'total_runtime_ms')
+        setRunMetricLabel(result.config.metric_label || (result.config.metric === 'vision_fps' ? '视觉项目 FPS' : result.config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : '端到端运行时间'))
+        setRunObjective(result.config.objective === 'maximize' ? 'maximize' : 'minimize')
         setConfigSaved(true)
       } else {
         setConfigSaved(false)
@@ -1093,7 +1096,7 @@ export default function App() {
           onSaveConfig={() => void saveRunConfig()} onGeneratePatch={() => void generateCandidatePatch()}
           onRollback={() => void rollbackCandidatePatch()} onExport={() => void downloadTaskReport()}
           onExportProject={() => void downloadOptimizedProject()} exportProjectBusy={projectExportBusy} exportProjectMessage={projectExportMessage}
-          visionPreviewAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionPreviewUrl={visionPreviewUrl}
+          visionPreviewAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionMetricsAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionPreviewUrl={visionPreviewUrl}
           visionPreviewBusy={visionPreviewBusy} visionPreviewMessage={visionPreviewMessage} onRunVisionPreview={() => void runVisionPreview()}
         />}
 
