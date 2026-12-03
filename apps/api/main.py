@@ -958,17 +958,30 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     build_systems = [{"name": manifest_builders[Path(path).name.lower()], "manifest": path}
                       for path in sorted(configs) if Path(path).name.lower() in manifest_builders]
     declared_dependencies: set[str] = set()
+    version_constraints: list[dict[str, str]] = []
     for manifest, content in config_contents.items():
         manifest_name = Path(manifest).name.lower()
         if manifest_name == "requirements.txt":
-            declared_dependencies.update(match.group(1) for line in content.splitlines()
-                                         if (match := re.match(r"\s*([A-Za-z0-9_.-]+)", line)) and not line.lstrip().startswith(("#", "-")))
+            for line in content.splitlines():
+                if line.lstrip().startswith(("#", "-")): continue
+                match = re.match(r"\s*([A-Za-z0-9_.-]+)(?:\[[^]]+\])?\s*(===|==|~=|!=|<=|>=|<|>)?\s*([^;\s,]+)?", line)
+                if not match: continue
+                name, operator, version = match.groups()
+                declared_dependencies.add(name)
+                if operator and version:
+                    version_constraints.append({"name": name.lower().replace("_", "-").replace(".", "-"),
+                                                "constraint": operator + version, "manifest": manifest})
         elif manifest_name == "package.json":
             try:
                 package = json.loads(content)
                 if isinstance(package, dict):
                     for section in ("dependencies", "devDependencies", "optionalDependencies"):
-                        declared_dependencies.update(str(name) for name in (package.get(section, {}) if isinstance(package.get(section), dict) else {}))
+                        dependencies = package.get(section, {}) if isinstance(package.get(section), dict) else {}
+                        for name, constraint in dependencies.items():
+                            declared_dependencies.add(str(name))
+                            if isinstance(constraint, str):
+                                version_constraints.append({"name": str(name).lower().replace("_", "-").replace(".", "-"),
+                                                            "constraint": constraint, "manifest": manifest})
             except json.JSONDecodeError: pass
         else:
             declared_dependencies.update(match.group(1) for match in re.finditer(r"^\s*([A-Za-z][A-Za-z0-9_.-]+)\s*(?:=|[<>!~])", content, re.MULTILINE))
@@ -984,7 +997,8 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     project_profile = {"profile_version": 1, "evidence_level": "static_analysis",
                        "languages": normalized_languages, "entrypoints": entrypoints[:40],
                        "frameworks": frameworks, "build_systems": build_systems,
-                       "dependencies": {"python_imports": import_names[:120], "declared": sorted(declared_dependencies)[:120]},
+                       "dependencies": {"python_imports": import_names[:120], "declared": sorted(declared_dependencies)[:120],
+                                        "version_constraints": version_constraints[:200]},
                        "workload_assets": {"models": model_files[:80], "media_or_samples": media_files[:120]},
                        "io_signals": [{"path": module["path"], "calls": sorted(set(module.get("io_calls", [])))}
                                       for module in python_modules if module.get("io_calls")],
@@ -1673,6 +1687,44 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
     return analysis_hash
 
 
+def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str, Any]) -> list[dict[str, str]]:
+    """Compare page version signals with exact project pins; never claim compatibility from a range or inference."""
+    aliases = {
+        "pytorch": {"torch", "torchvision", "torchaudio"},
+        "tensorflow": {"tensorflow", "tensorflow-cpu", "tensorflow-gpu"},
+        "onnx runtime": {"onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"},
+        "onnx": {"onnx"}, "numba": {"numba"}, "opencv": {"opencv-python", "opencv-python-headless"},
+        "numpy": {"numpy"},
+    }
+    versions = list(metadata.get("technology_versions") or [])
+    version_hint = metadata.get("version_hint")
+    if version_hint:
+        versions.append(str(version_hint))
+    pins = ((analysis.get("project_profile") or {}).get("dependencies") or {}).get("version_constraints") or []
+    normalized_pins = {str(pin.get("name", "")).lower(): str(pin.get("constraint", "")) for pin in pins if isinstance(pin, dict)}
+    results: list[dict[str, str]] = []
+    for signal in versions[:16]:
+        match = re.search(r"\b(Python|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", str(signal), re.IGNORECASE)
+        if not match:
+            continue
+        technology, version = match.group(1).lower(), match.group(2)
+        packages = aliases.get(technology, set())
+        constraints = [normalized_pins[name] for name in packages if name in normalized_pins]
+        exact = [(constraint[3:] if constraint.startswith("===") else constraint[2:])
+                 for constraint in constraints if constraint.startswith(("==", "===")) and not constraint.endswith(".*")]
+        if exact:
+            status = "pin_match_unverified" if version in exact else "pin_differs_unverified"
+            detail = f"项目精确锁定 {', '.join(sorted(set(exact)))}；网页版本线索 {version}，均未核验"
+        elif constraints:
+            status = "range_unresolved"
+            detail = f"项目约束 {', '.join(sorted(set(constraints)))}；无法仅凭网页版本线索判定适用性"
+        else:
+            status = "no_project_pin"
+            detail = "项目未发现可匹配的精确依赖锁定；适用性未知"
+        results.append({"technology": match.group(1), "page_version": version, "status": status, "detail": detail})
+    return results
+
+
 def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
                       source_kind: str | None = None, task_id: str | None = None) -> list[dict[str, Any]]:
     rag = app_settings()["rag"]
@@ -1680,6 +1732,7 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
     limit = rag["top_k"] if limit is None else max(1, min(limit, rag["top_k"]))
     query_terms = knowledge_terms(query)
     if not query_terms: return []
+    analysis = task_analysis_snapshot(task_id) if task_id else {}
     analysis_hash = refresh_project_source_index(project_id, task_id) if source_kind != "external" else None
     docs = ([] if source_kind == "project_file" else
             rows("SELECT id,title,url,domain,snippet,content,fetched_at,metadata_json FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 40", (project_id,)))
@@ -1697,6 +1750,8 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
         if best_score > 0:
             try: metadata = json.loads(document.get("metadata_json") or "{}")
             except (TypeError, json.JSONDecodeError): metadata = {}
+            if analysis:
+                metadata["applicability"] = knowledge_version_applicability(metadata, analysis)
             scored.append({"title": document["title"], "url": document["url"], "domain": document["domain"],
                            "snippet": document["snippet"], "excerpt": best_chunk[:2200], "score": round(best_score, 3),
                            "fetched_at": document["fetched_at"], "source_kind": "external", "metadata": metadata})
@@ -1723,6 +1778,8 @@ def knowledge_source_label(item: dict[str, Any]) -> str:
     if metadata.get("published_at"): hints.append(f"页面日期 {metadata['published_at']}")
     if metadata.get("version_hint"): hints.append(f"页面版本 {metadata['version_hint']}")
     if metadata.get("technology_versions"): hints.append("版本线索 " + ", ".join(metadata["technology_versions"][:6]))
+    if metadata.get("applicability"):
+        hints.extend(f"版本适用性待核查：{item['technology']} {item['page_version']}（{item['status']}）" for item in metadata["applicability"][:4])
     if metadata.get("license_hint"): hints.append(f"许可线索（未核验） {metadata['license_hint']}")
     suffix = " · 页面元数据未核验：" + "; ".join(hints) if hints else ""
     return str(item.get("url", "外部资料")) + suffix
@@ -1748,10 +1805,12 @@ def format_knowledge_for_prompt(project_id: str, query: str, limit: int | None =
 def knowledge_sources_for_task(task_id: str) -> list[dict[str, Any]]:
     task = task_row(task_id)
     if not task: raise ValueError("task_not_found")
+    analysis = task_analysis_snapshot(task_id)
     sources = rows("SELECT id,query,title,url,domain,snippet,fetched_at,metadata_json,'external' AS source_kind FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 20", (task["project_id"],))
     for source in sources:
         try: source["metadata"] = json.loads(source.pop("metadata_json") or "{}")
         except (TypeError, json.JSONDecodeError): source["metadata"] = {}
+        source["metadata"]["applicability"] = knowledge_version_applicability(source["metadata"], analysis)
     return sources
 
 
@@ -2758,6 +2817,8 @@ def build_task_report(task_id: str) -> str:
             if metadata.get("version_hint"): hints.append(f"页面版本（自报）：{metadata['version_hint']}")
             if metadata.get("technology_versions"): hints.append("正文版本线索（推断）：" + ", ".join(metadata["technology_versions"][:8]))
             if metadata.get("license_hint"): hints.append(f"许可线索（未核验）：{metadata['license_hint']}")
+            for applicability in metadata.get("applicability", [])[:8]:
+                hints.append(f"版本适用性线索（未核验）：{applicability['technology']} {applicability['page_version']} · {applicability['detail']}")
             hint_text = " · " + " · ".join(hints) if hints else " · 未提取到发布日期、版本或许可信息"
             lines.append(f"- [{item['title']}]({item['url']}) · 域名：{item['domain']} · 检索词：{item['query']} · 抓取：{item['fetched_at']}{hint_text}")
     else: lines.append("尚未检索或保存外部文档。")
