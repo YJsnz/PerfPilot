@@ -2169,10 +2169,14 @@ def build_task_report(task_id: str) -> str:
                       f"- 预期信号：{agent_plan.get('expected_signal', '')}"])
     else: lines.append("尚未生成 Agent 下一步计划。")
     lines.extend(["", "## 对照实验", ""])
+    report_metric = config.get("requested_primary_metric") or goal.get("primary_metric")
+    if report_metric not in OPTIMIZATION_METRIC_DIRECTIONS:
+        report_metric = "total_runtime_ms" if config.get("metric") == "total_runtime_ms" else None
+    report_unit = (config.get("metric_contract") or optimization_metric_contract(report_metric))["unit"] if report_metric else "未验证单位"
     if experiments:
-        lines.extend(["| 类型 | 状态 | Median (ms) | P95 (ms) | 正确性 |", "|---|---|---:|---:|---|"])
+        lines.extend([f"| 类型 | 指标状态 | Median ({report_unit}) | P95 ({report_unit}) | 正确性 |", "|---|---|---:|---:|---|"])
         for item in experiments:
-            lines.append(f"| {item.get('kind')} | {item.get('performance_status')} | {item.get('median') if item.get('median') is not None else '—'} | {item.get('p95') if item.get('p95') is not None else '—'} | {item.get('correctness_status')} |")
+            lines.append(f"| {item.get('kind')} | {item.get('metric_status', item.get('performance_status'))} | {item.get('median') if item.get('median') is not None else '—'} | {item.get('p95') if item.get('p95') is not None else '—'} | {item.get('correctness_status')} |")
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
@@ -2201,7 +2205,24 @@ OPTIMIZATION_METRIC_DIRECTIONS = {
     "fps": "maximize", "throughput": "maximize", "peak_memory_mb": "minimize",
     "peak_vram_gb": "minimize", "accuracy": "maximize", "energy_j": "minimize",
 }
+OPTIMIZATION_METRIC_UNITS = {
+    "total_runtime_ms": "ms", "startup_time_ms": "ms", "latency_ms": "ms", "fps": "frames/s",
+    "throughput": "items/s", "peak_memory_mb": "MiB", "peak_vram_gb": "GiB",
+    "accuracy": "ratio", "energy_j": "J",
+}
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
+
+
+def optimization_metric_contract(metric: str) -> dict[str, Any]:
+    if metric not in OPTIMIZATION_METRIC_DIRECTIONS: raise ValueError("unsupported_optimization_metric")
+    wall_clock = metric == "total_runtime_ms"
+    return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
+            "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
+            "adapter_id": "runner_wall_clock" if wall_clock else "stdout_numeric",
+            "value_source": "runner_duration_ms" if wall_clock else "target_program_last_stdout_line",
+            "semantic_validation": "runner_measured_elapsed_time" if wall_clock else "numeric_shape_only; metric meaning is not independently verified",
+            "validity": ("all requested runs must yield a wall-clock sample" if wall_clock else
+                         "all requested runs must yield a numeric value; metric meaning remains inconclusive")}
 
 
 def normalize_optimization_spec(value: Any) -> dict[str, Any]:
@@ -2609,6 +2630,17 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
     if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric"}: errors.append("metric must be total_runtime_ms or stdout_numeric")
+    requested_metric = config.get("requested_primary_metric")
+    if requested_metric is None and config.get("metric") == "total_runtime_ms":
+        requested_metric = "total_runtime_ms"
+    if requested_metric is not None:
+        if not isinstance(requested_metric, str) or requested_metric not in OPTIMIZATION_METRIC_DIRECTIONS:
+            errors.append("requested_primary_metric is unsupported")
+        else:
+            expected_contract = optimization_metric_contract(requested_metric)
+            if config.get("metric_contract") != expected_contract: errors.append("metric_contract does not match the requested primary metric")
+            expected_runner_metric = "total_runtime_ms" if expected_contract["adapter_id"] == "runner_wall_clock" else "stdout_numeric"
+            if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
     if not isinstance(metric_label, str) or not metric_label.strip() or len(metric_label) > 48: errors.append("metric_label must be 1 to 48 characters")
     objective = config.get("objective", "minimize")
@@ -2742,13 +2774,23 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 break
             samples.append(value)
     valid = len(samples) == runs and not errors
+    requested_metric = config.get("requested_primary_metric")
+    if requested_metric is None and config.get("metric") == "total_runtime_ms":
+        requested_metric = "total_runtime_ms"
+    metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
+                                                            if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
+    metric_status = "unavailable" if not valid else "measured" if metric_contract and metric_contract["adapter_id"] == "runner_wall_clock" else "inconclusive"
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "metric_label": config.get("metric_label", "端到端运行时间" if config["metric"] == "total_runtime_ms" else "程序输出指标"),
+              "objective_metric": requested_metric, "metric_unit": metric_contract.get("unit") if metric_contract else None,
+              "metric_source": metric_contract.get("value_source") if metric_contract else "unclassified_stdout_numeric",
+              "metric_contract": metric_contract, "metric_status": metric_status,
               "samples": samples, "median": statistics.median(samples) if valid else None,
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
-              "correctness_status": "INCONCLUSIVE", "performance_status": "MEASURED" if valid else "FAILED",
+              "correctness_status": "INCONCLUSIVE",
+              "performance_status": "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
               "errors": errors, "created_at": now()}
     if valid and config["verification_type"] == "golden_output":
         expected_hash = hashlib.sha256(config["golden_output"].replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
@@ -2785,6 +2827,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                   f"{kind} measurement: {result['performance_status']}; correctness {result['correctness_status']}.",
                   {"experiment_id": result["experiment_id"], "command": redact_command(command),
                    "metric": result["metric"], "metric_label": result["metric_label"],
+                   "objective_metric": result["objective_metric"], "metric_unit": result["metric_unit"],
+                   "metric_source": result["metric_source"], "metric_contract": result["metric_contract"],
+                   "metric_status": result["metric_status"],
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
@@ -2898,6 +2943,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         state.update(stage="baseline")
         write_optimization_state(task_id, state)
         baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config)
+        if baseline.get("metric_status") != "measured":
+            raise RuntimeError("基线指标采集来源未验证，当前结果不能作为优化排序依据。")
         if baseline.get("performance_status") != "MEASURED" or baseline.get("correctness_status") != "PASS":
             raise RuntimeError("基线测量失败或输出不稳定，停止自动优化。")
         best_median = float(baseline["median"])
@@ -4030,6 +4077,7 @@ class Handler(BaseHTTPRequestHandler):
                                      "peak_memory_mb": "峰值内存（程序输出 MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
                     metric = "total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else "stdout_numeric"
+                    metric_contract = optimization_metric_contract(spec["primary_metric"])
                     candidate_command = list(command)
                     if vision_project:
                         candidate_device = "cuda" if selected_target == "gpu" else "cpu"
@@ -4042,13 +4090,15 @@ class Handler(BaseHTTPRequestHandler):
                               "verification_type": spec["correctness"]["mode"],
                               "execution_target": selected_target,
                               "requested_primary_metric": spec["primary_metric"],
+                              "metric_contract": metric_contract,
                               "execution_target_note": ("ONNX 视觉候选命令已显式传入 CUDA 设备。" if vision_project and selected_target == "gpu"
                                                          else "请在工作台检查运行命令；一般项目的设备选择不会自动改写项目专属参数。")}
                     with connect() as db:
                         db.execute("INSERT INTO run_configs(task_id,config_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET config_json=excluded.config_json,created_at=excluded.created_at",
                                    (task_id, json.dumps(config), now()))
                 with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("PLAN_REVIEW", task_id))
-                summary = (f"已从 {command_source} 推断运行命令。本轮目标为 {spec['primary_metric']}（{spec['objective']}），执行路线为 {selected_target.upper()}；指标采集使用 {config['metric_label']}。"
+                summary = (f"已从 {command_source} 推断运行命令。本轮目标为 {spec['primary_metric']}（{spec['objective']}），单位 {metric_contract['unit']}，采集来源 {metric_contract['value_source']}。"
+                           + ("stdout 数值只校验格式，不会独立核实其语义。" if metric_contract["adapter_id"] == "stdout_numeric" else "")
                            + ("候选命令已显式选择 CUDA。" if vision_project and selected_target == "gpu" else "请在工作台核对候选命令与实际运行设备。")
                            if config else "项目分析已完成，但没有找到可安全推断的运行命令；我会根据工程内容继续定位入口，不会要求你回传测量结果。")
                 save_message(task_id, "assistant", summary, {"kind": "workspace_transition", "command_source": command_source})
@@ -4066,6 +4116,18 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("warmup_runs", 1)
                 data.setdefault("measure_runs", 10)
                 data.setdefault("verification_type", "match_baseline_output")
+                spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+                if spec.get("confirmed"):
+                    requested_metric = spec["primary_metric"]
+                    expected_contract = optimization_metric_contract(requested_metric)
+                    expected_runner_metric = "total_runtime_ms" if expected_contract["adapter_id"] == "runner_wall_clock" else "stdout_numeric"
+                    if data.get("metric") != expected_runner_metric:
+                        return self.reply(400, {"error": "metric_adapter_does_not_match_confirmed_goal",
+                                                "requested_primary_metric": requested_metric,
+                                                "required_adapter": expected_runner_metric,
+                                                "message": "当前 Runner 适配器与已确认的优化目标不匹配；请调整目标或选择对应采集方式。"})
+                    data["requested_primary_metric"] = requested_metric
+                    data["metric_contract"] = expected_contract
                 errors = []
                 for key in ("baseline_command", "candidate_command"):
                     per_command = {**data, "command": data.get(key)}
@@ -4117,7 +4179,8 @@ class Handler(BaseHTTPRequestHandler):
                     baseline = measure(task_id, "baseline", baseline_command, source_root, config)
                     if baseline["performance_status"] != "MEASURED":
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
-                        return self.reply(200, {"task_id": task_id, "status": "FAILED", "baseline": baseline, "candidate": None, "preflight": preflight})
+                        state = "INCONCLUSIVE" if baseline.get("metric_status") == "inconclusive" else "FAILED"
+                        return self.reply(200, {"task_id": task_id, "status": state, "baseline": baseline, "candidate": None, "preflight": preflight})
                     candidate = measure(task_id, "candidate", candidate_command, candidate_root_dir, config,
                                         baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None) if candidate_available else None
                     base_value, candidate_value = baseline["median"], candidate["median"] if candidate else None
@@ -4127,12 +4190,17 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         change = improvement = None
                     decision = ("BASELINE_ONLY" if not candidate else
-                                "MEASURED_CANDIDATE" if baseline["correctness_status"] == "PASS" and candidate["correctness_status"] == "PASS" else "INCONCLUSIVE")
+                                "MEASURED_CANDIDATE" if baseline["metric_status"] == "measured" and candidate["metric_status"] == "measured"
+                                and baseline["correctness_status"] == "PASS" and candidate["correctness_status"] == "PASS" else "INCONCLUSIVE")
                     comparison = {"baseline_median": base_value, "candidate_median": candidate_value,
                                   "relative_change_percent": round(change, 3) if change is not None else None,
                                   "relative_improvement_percent": round(improvement, 3) if improvement is not None else None,
                                   "decision": decision,
-                                  "note": ("基线与 CPU 热点已记录。生成并批准候选改动后，再运行对照实验；当前没有把未修改的原项目重复测量当成优化结果。"
+                                  "metric_status": "measured" if baseline["metric_status"] == "measured" and (not candidate or candidate["metric_status"] == "measured") else "inconclusive",
+                                  "note": ("目标指标来源尚未验证，数值仅保存为原始输出，不用于判断优化效果。"
+                                           if decision == "INCONCLUSIVE" and (baseline["metric_status"] != "measured" or
+                                                                              candidate and candidate["metric_status"] != "measured") else
+                                           "基线与 CPU 热点已记录。生成并批准候选改动后，再运行对照实验；当前没有把未修改的原项目重复测量当成优化结果。"
                                            if not candidate else "Preliminary comparison; verify stable results on the target workload before applying changes.")}
                     cpu_profile = None
                     if baseline_command and Path(baseline_command[0]).name.lower() in {"python", "python.exe", "py", "py.exe"}:

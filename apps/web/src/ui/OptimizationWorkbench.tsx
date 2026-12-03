@@ -69,7 +69,8 @@ const stages: Record<string, string> = {
   complete: '迭代完成', failed: '需要处理'
 }
 
-function metric(value?: number | null, kind = 'total_runtime_ms', label?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' ? ' ms' : label ? ` ${label}` : ''}` }
+function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' ? ' ms' : unit ? ` ${unit}` : label ? ` ${label}` : ''}` }
+function metricStatus(status?: string) { return status === 'measured' ? '已测量' : status === 'inferred' ? '推断' : status === 'unavailable' ? '不可用' : status === 'inconclusive' ? '指标语义未验证' : status || '状态未知' }
 function diffCounts(diff = '') {
   const lines = diff.split('\n')
   return { added: lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).length, removed: lines.filter(line => line.startsWith('-') && !line.startsWith('---')).length }
@@ -175,7 +176,7 @@ export default function OptimizationWorkbench(props: Props) {
         <details className="optimizer-evidence-details">
           <summary>查看实验与 CPU 热点原始记录 <span>{props.experimentHistory.length} 次实验</span></summary>
           <div className="optimizer-evidence-grid">
-            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => <div className="optimizer-evidence-row" key={item.experiment_id || index}><span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric)}</b><small>{item.correctness_status}</small></div>)}</div>
+            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => <div className="optimizer-evidence-row" key={item.experiment_id || index}><span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b><small>{metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small></div>)}</div>
             <div><h4>CPU 热点（自身耗时）</h4>{(props.cpuProfile?.tottime_hotspots || props.cpuProfile?.hotspots || []).slice(0, 6).map((row, index) => <div className="optimizer-evidence-row" key={`${row.file}-${row.line}-${index}`}><span>{row.function}</span><b>{row.self_seconds.toFixed(6)} s</b><small>{row.calls.toLocaleString()} 次</small></div>)}</div>
           </div>
         </details>
