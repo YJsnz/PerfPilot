@@ -142,6 +142,13 @@ select:focus-visible,
   font-size: var(--pp-text-xs);
 }
 
+.pp-button--icon {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
 .pp-button-icon {
   display: inline-flex;
   flex: 0 0 auto;
