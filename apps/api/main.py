@@ -3436,18 +3436,23 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config, best_fingerprints)
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = (measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
             constraint_violation = measured.get("constraint_status") == "violated"
+            evidence_insufficient = (measured.get("metric_status") != "measured"
+                                     or measured.get("correctness_status") not in {"PASS", "FAIL"}
+                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
             item = {"iteration": current_iteration, "title": (starting_proposal or {}).get("title", "已批准候选"),
                     "summary": (starting_proposal or {}).get("summary", "测量当前已批准的候选版本。"),
-                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "rejected", "median": measured.get("median"),
+                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留基线版本。"
+            elif evidence_insufficient:
+                item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留基线版本。"
             state["iterations"].append(item)
             if accepted:
                 best_median = float(measured["median"])
@@ -3462,9 +3467,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 no_improvement += 1
             state["no_improvement"] = no_improvement
             if constraint_violation: state["stop_reason"] = "hard_constraint_violation"
+            elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
-        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") != "hard_constraint_violation":
+        while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence"}:
             current_iteration += 1
             state.update(status="running", stage="generating_candidate", iteration=current_iteration,
                          no_improvement=no_improvement)
@@ -3496,17 +3502,22 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config, best_fingerprints)
             improvement = objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize")) if measured.get("median") is not None else None
-            accepted = (measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            accepted = (measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
             constraint_violation = measured.get("constraint_status") == "violated"
+            evidence_insufficient = (measured.get("metric_status") != "measured"
+                                     or measured.get("correctness_status") not in {"PASS", "FAIL"}
+                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
             item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
-                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "rejected", "median": measured.get("median"),
+                    "status": "best" if accepted else "constraint_violation" if constraint_violation else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留当前最佳版本。"
+            elif evidence_insufficient:
+                item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本。"
             state["iterations"].append(item)
             if accepted:
                 for previous in state["iterations"][:-1]:
@@ -3527,9 +3538,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 no_improvement += 1
             state.update(no_improvement=no_improvement, stage="measuring_candidate")
             if constraint_violation: state["stop_reason"] = "hard_constraint_violation"
+            elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
-            if constraint_violation: break
+            if constraint_violation or evidence_insufficient: break
         if current_iteration >= max_iterations and not state.get("stop_reason"):
             state["stop_reason"] = "iteration_limit"
         elif no_improvement >= 2 and not state.get("stop_reason"):
