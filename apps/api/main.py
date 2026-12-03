@@ -106,6 +106,7 @@ def save_deepseek_settings(api_key: str, model: str) -> None:
     os.environ["DEEPSEEK_MODEL"] = model
     global DEEPSEEK_MODEL
     DEEPSEEK_MODEL = model
+    if "environment" in globals(): environment.cache_clear()
 
 
 def validate_deepseek_key() -> tuple[bool, str]:
@@ -282,6 +283,26 @@ class Tool:
     id: str
     description: str
     available: Callable[[], bool]
+    supported_languages: tuple[str, ...] = ()
+    input_types: tuple[str, ...] = ()
+    command_types: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ("windows", "linux", "darwin")
+    permissions: tuple[str, ...] = ()
+    timeout_seconds: int = 60
+    unavailable_reason: Callable[[], str | None] | None = None
+    side_effects: tuple[str, ...] = ()
+    max_input_files: int | None = None
+    max_input_bytes: int | None = None
+
+    def capability_record(self) -> dict[str, Any]:
+        is_available = bool(self.available())
+        reason = None if is_available else (self.unavailable_reason() if self.unavailable_reason else "工具或前置条件不可用。")
+        return {"id": self.id, "description": self.description, "available": is_available,
+                "supported_languages": list(self.supported_languages), "input_types": list(self.input_types),
+                "command_types": list(self.command_types), "platforms": list(self.platforms),
+                "permissions": list(self.permissions), "timeout_seconds": self.timeout_seconds,
+                "side_effects": list(self.side_effects), "max_input_files": self.max_input_files,
+                "max_input_bytes": self.max_input_bytes, "unavailable_reason": reason}
 
 
 @dataclass(frozen=True)
@@ -352,12 +373,41 @@ def cuda_host_toolchain() -> tuple[str | None, dict[str, str] | None]:
 
 
 TOOLS = [
-    Tool("project_scan", "Static project inventory", lambda: True),
-    Tool("profile_cpu", "Python cProfile adapter (available when Python exists)", lambda: has_tool("python") or has_tool("py")),
-    Tool("cuda_sanitize", "nvcc + host compiler + Compute Sanitizer", lambda: bool(executable_path("nvcc") and executable_path("compute-sanitizer") and cuda_host_toolchain()[0])),
-    Tool("profile_system", "NVIDIA Nsight Systems", lambda: has_tool("nsys")),
-    Tool("profile_kernel", "NVIDIA Nsight Compute", lambda: has_tool("ncu")),
-    Tool("deepseek_gpu_advice", "DeepSeek GPU migration assessment", lambda: bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())),
+    Tool("project_scan", "Static project inventory", lambda: True,
+         supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript", "other text"),
+         input_types=("imported project snapshot", "source and manifest files"),
+         permissions=("read_project",), timeout_seconds=30,
+         unavailable_reason=lambda: None, max_input_files=MAX_FILES, max_input_bytes=MAX_ANALYSIS_BYTES),
+    Tool("profile_cpu", "Python cProfile adapter", lambda: has_tool("python") or has_tool("py"),
+         supported_languages=("Python",), input_types=("project-relative argv", "Python entrypoint"),
+         command_types=("Python script",), permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         unavailable_reason=lambda: "未检测到 python 或 py 可执行程序。", max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("cuda_sanitize", "nvcc + host compiler + Compute Sanitizer",
+         lambda: bool(executable_path("nvcc") and executable_path("compute-sanitizer") and cuda_host_toolchain()[0]),
+         supported_languages=("CUDA C++",), input_types=(".cu source files", "project-relative compiler arguments"),
+         command_types=("nvcc compile", "Compute Sanitizer run"), platforms=("windows", "linux"),
+         permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         unavailable_reason=lambda: ("未检测到 nvcc。" if not executable_path("nvcc") else
+                                     "未检测到 Compute Sanitizer。" if not executable_path("compute-sanitizer") else
+                                     "未检测到 CUDA 主机编译器。"), side_effects=("builds in a disposable project copy",),
+         max_input_files=33, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("profile_system", "NVIDIA Nsight Systems", lambda: has_tool("nsys"),
+         supported_languages=("native executable", "Python", "CUDA"), input_types=("project-relative argv",),
+         command_types=("configured baseline command",), platforms=("windows", "linux"),
+         permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         unavailable_reason=lambda: "未检测到 Nsight Systems (`nsys`)。", side_effects=("writes a profiler report in a temporary directory",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("profile_kernel", "NVIDIA Nsight Compute", lambda: has_tool("ncu"),
+         supported_languages=("CUDA C++",), input_types=("compiled CUDA executable",),
+         command_types=("ncu profile command",), platforms=("windows", "linux"),
+         permissions=("execute_benchmark", "gpu_performance_counters"), timeout_seconds=MAX_RUN_SECONDS,
+         unavailable_reason=lambda: "未检测到 Nsight Compute (`ncu`)。", side_effects=("writes profiler output in a temporary directory",),
+         max_input_files=33, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("deepseek_gpu_advice", "DeepSeek GPU migration assessment",
+         lambda: bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
+         supported_languages=("project source context",), input_types=("selected source excerpts", "CPU profile summary"),
+         permissions=("send_project_context_to_model",), timeout_seconds=60,
+         unavailable_reason=lambda: "未配置 DeepSeek API Key。"),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 SKILLS = [
@@ -529,7 +579,8 @@ def skill_catalog() -> list[dict[str, Any]]:
             missing.append("DeepSeek API Key")
         result.append({**asdict(skill), "installed": settings["skills_installed"].get(skill.id, False),
                        "enabled": settings["skills_enabled"].get(skill.id, False),
-                       "available": not missing, "missing_tools": missing})
+                       "available": not missing, "missing_tools": missing,
+                       "tool_capabilities": [TOOL_MAP[tool_id].capability_record() for tool_id in skill.tools]})
     return result
 
 
@@ -2351,9 +2402,11 @@ def environment() -> dict[str, Any]:
             if probe.returncode == 0 and "NUMBA_CUDA_READY" in probe.stdout:
                 gpu_backends.append("numba.cuda")
         except (OSError, subprocess.TimeoutExpired): pass
-    tools = {tool.id: tool.available() for tool in TOOLS}
+    tool_capabilities = [tool.capability_record() for tool in TOOLS]
+    tools = {item["id"]: item["available"] for item in tool_capabilities}
     return {"os": platform.platform(), "python": platform.python_version(), "cuda_compiler": nvcc,
             "cuda_version": nvcc_version, "cuda_host_compiler": cuda_host_toolchain()[0], "gpu_probe": smi, "gpu_devices": gpu, "tools": tools,
+            "tool_capabilities": tool_capabilities,
             "gpu_backends": gpu_backends,
             "tool_versions": {"python": platform.python_version(), "cuda": nvcc_version,
                               "nvidia_driver": (gpu[0].split(",")[-1].strip() if gpu else None)},
@@ -2513,7 +2566,8 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "kernel_profile": {"status": kernel.get("status"), "source": kernel.get("source")} if kernel else None,
             "system_profile": {"status": system.get("status"), "artifact_available": bool(system.get("artifact"))} if system else None,
             "patch_status": patch_rows[0]["status"] if patch_rows else "none",
-            "available_tools": {tool.id: bool(tool.available()) for tool in TOOLS}}
+            "available_tools": {tool.id: bool(tool.available()) for tool in TOOLS},
+            "tool_capabilities": [tool.capability_record() for tool in TOOLS]}
 
 
 def local_agent_action(evidence: dict[str, Any]) -> tuple[str, str, str]:
@@ -3972,6 +4026,7 @@ class Handler(BaseHTTPRequestHandler):
                 environment_info = environment()
                 analysis["project_profile"]["host_capabilities"] = {
                     "tools": environment_info.get("tools", {}),
+                    "tool_capabilities": environment_info.get("tool_capabilities", []),
                     "gpu_devices": environment_info.get("gpu_devices", []),
                     "gpu_backends": environment_info.get("gpu_backends", []),
                     "cuda_version": environment_info.get("cuda_version"),
