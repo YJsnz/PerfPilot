@@ -2260,8 +2260,16 @@ def build_task_report(task_id: str) -> str:
                       f"- 状态：`{optimization.get('status', '—')}`",
                       f"- 当前最佳中位数：{optimization.get('best_median', '—')} ms",
                       f"- 较基线改善：{optimization.get('best_improvement_percent', 0)}%",
-                      f"- 停止原因：`{optimization.get('stop_reason') or '运行中'}`", "",
-                      "| 轮次 | 方案 | 中位数 (ms) | 改善 | 正确性 | 结果 |", "|---:|---|---:|---:|---|---|"])
+                      f"- 停止原因：`{optimization.get('stop_reason') or '运行中'}`", ""])
+        selection = optimization.get("current_best_selection")
+        if isinstance(selection, dict):
+            lines.extend(["### 当前最佳选择依据", "",
+                          f"- 来源：`{selection.get('source', '—')}` / 实验 `{selection.get('experiment_id', '—')}`",
+                          f"- 目标方向：`{selection.get('objective', '—')}`；相对基线改善：{selection.get('improvement_percent') if selection.get('improvement_percent') is not None else '—'}%",
+                          f"- 正确性：`{selection.get('correctness_status', '—')}`；约束：`{selection.get('constraint_status', '—')}`；可比性：`{selection.get('comparison_status', '—')}`",
+                          f"- 选择理由：{selection.get('reason', '—')}",
+                          f"- 修改文件：{', '.join(selection.get('changed_files', [])) or '基线版本'}", ""])
+        lines.extend(["| 轮次 | 方案 | 中位数 (ms) | 改善 | 正确性 | 结果 |", "|---:|---|---:|---:|---|---|"])
         for item in optimization.get("iterations", []):
             lines.append(f"| {item.get('iteration')} | {item.get('title', '候选')} | {item.get('median') or '—'} | "
                          f"{item.get('improvement_percent') if item.get('improvement_percent') is not None else '—'}% | "
@@ -3407,6 +3415,25 @@ def objective_improvement_percent(current: float, candidate: float, objective: s
     return delta / abs(current) * 100
 
 
+def current_best_selection(kind: str, experiment_id: str, value: float, baseline_value: float,
+                           objective: str, improvement_percent: float | None,
+                           constraint_status: str,
+                           iteration: int | None = None, changed_files: list[str] | None = None) -> dict[str, Any]:
+    if kind == "baseline":
+        reason = "基线通过指标、正确性和环境检查；目前还没有通过全部门槛且达到改善要求的候选。"
+    else:
+        direction = "提升" if objective == "maximize" else "降低"
+        reason = (f"候选在可比环境下{direction}主指标 {improvement_percent:.2f}%，正确性通过且硬约束满足。"
+                  if improvement_percent is not None else "候选通过正确性与约束检查，并按已确认的主目标胜出。")
+    return {"source": kind, "experiment_id": experiment_id, "value": value,
+            "baseline_value": baseline_value, "objective": objective,
+            "improvement_percent": improvement_percent, "iteration": iteration,
+            "changed_files": changed_files or [], "correctness_status": "PASS",
+            "constraint_status": constraint_status,
+            "comparison_status": "reference" if kind == "baseline" else "comparable",
+            "reason": reason}
+
+
 def write_optimization_state(task_id: str, state: dict[str, Any]) -> None:
     cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
     if cancel_event and cancel_event.is_set(): state["cancel_requested"] = True
@@ -3530,7 +3557,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
         state.update(stage="profiling", baseline_median=best_median, best_median=best_median,
                      best_improvement_percent=0.0, metric=config.get("metric", "total_runtime_ms"),
                      metric_label=config.get("metric_label"),
-                     objective=config.get("objective", "minimize"))
+                     objective=config.get("objective", "minimize"),
+                     current_best_selection=current_best_selection(
+                         "baseline", baseline["experiment_id"], best_median, best_median,
+                         config.get("objective", "minimize"), 0.0, baseline.get("constraint_status", "not_configured")))
         write_optimization_state(task_id, state)
         profile = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
         if not profile and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}:
@@ -3590,8 +3620,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 best_fingerprints = measured["output_fingerprints"]
                 best_root = best_root_path
                 best_proposal = starting_proposal
+                current_improvement = objective_improvement_percent(float(baseline["median"]), best_median,
+                                                                     config.get("objective", "minimize"))
                 state.update(best_median=best_median,
-                             best_improvement_percent=round(objective_improvement_percent(float(baseline["median"]), best_median, config.get("objective", "minimize")) or 0.0, 3))
+                             best_improvement_percent=round(current_improvement or 0.0, 3),
+                             current_best_selection=current_best_selection(
+                                 "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
+                                 config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
+                                 current_iteration, (starting_proposal or {}).get("changed_files", [])))
             else:
                 shutil.rmtree(best_root_path, ignore_errors=True)
                 with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
@@ -3681,8 +3717,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 best_fingerprints = measured["output_fingerprints"]
                 best_proposal = proposal
                 no_improvement = 0
+                current_improvement = objective_improvement_percent(float(baseline["median"]), best_median,
+                                                                     config.get("objective", "minimize"))
                 state.update(best_median=best_median,
-                             best_improvement_percent=round(objective_improvement_percent(float(baseline["median"]), best_median, config.get("objective", "minimize")) or 0.0, 3))
+                             best_improvement_percent=round(current_improvement or 0.0, 3),
+                             current_best_selection=current_best_selection(
+                                 "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
+                                 config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
+                                 current_iteration, changed_files))
                 with connect() as db:
                     db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) "
                                "ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
