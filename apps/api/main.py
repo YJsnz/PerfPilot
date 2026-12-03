@@ -5,6 +5,7 @@ import json
 import hashlib
 import http.client
 import io
+import csv
 import math
 import ast
 import difflib
@@ -2023,20 +2024,31 @@ def run_cuda_profile(task_id: str, source_name: str, kernel_filter: str = "",
             command = [ncu, "--set", "basic", "--csv", "--page", "raw", "--target-processes", "all"]
             if kernel_filter.strip(): command.extend(["--kernel-name-base", "demangled", "--kernel-name", f"regex:{kernel_filter.strip()}"])
             command.append(str(binary))
-            profile = run_one(command, worktree, 300, "total_runtime_ms", compiler_env)
+            profile = run_one(command, worktree, 300, "total_runtime_ms", compiler_env, output_tail_bytes=256 * 1024)
             output = profile.get("stdout", "") + profile.get("stderr", "")
+            metrics = parse_ncu_metrics(profile.get("stdout", "")) if profile["ok"] else []
             status = "PROFILED" if profile["ok"] else ("PERMISSION_REQUIRED" if "ERR_NVGPUCTRPERM" in output else "PROFILE_FAILED")
-            if status == "PROFILED": note = "Nsight Compute 已采集真实 Kernel 指标。"
+            metric_status = "measured" if metrics else "inconclusive" if status == "PROFILED" else "unavailable"
+            if status == "PROFILED" and metrics: note = f"Nsight Compute 已采集 {len(metrics)} 条结构化 Kernel 指标。"
+            elif status == "PROFILED": note = "Nsight Compute 命令已完成，但输出中没有可解析的 CSV 指标行；仅保留原始输出。"
             elif status == "PERMISSION_REQUIRED": note = "Windows 当前账户没有 GPU 性能计数器权限。请在 NVIDIA App 的「系统 → 高级 → 开发者 → 管理 GPU 性能计数器」中允许当前用户访问，或由管理员运行 PerfPilot。"
             else: note = "Nsight Compute 未能完成采集，请查看命令输出。"
             result = {"status": status, "source": sources[0].as_posix(), "sources": [item.as_posix() for item in sources],
                       "created_at": created, "compile": compile_result, "profile": profile,
                       "kernel_filter": kernel_filter.strip(),
+                      "metric_status": metric_status, "metric_source": "nsight_compute_csv",
+                      "metrics": metrics,
                       "note": note}
     with connect() as db:
         db.execute("INSERT INTO cuda_profiles(task_id,result_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
                    (task_id, json.dumps(result, ensure_ascii=False), created))
+    save_evidence(task_id, "gpu_metric", "nsight_compute_csv", result.get("metric_status", "unavailable"),
+                  f"Nsight Compute 收集 {len(result.get('metrics', []))} 条可解析指标。",
+                  {"source": result.get("source"), "sources": result.get("sources", []),
+                   "metric_status": result.get("metric_status", "unavailable"),
+                   "metrics": result.get("metrics", []), "kernel_filter": result.get("kernel_filter", "")})
     emit(task_id, "cuda_profile_completed", {"source": sources[0].as_posix(), "sources": [item.as_posix() for item in sources], "status": result["status"],
+                                                "metric_count": len(result.get("metrics", [])),
                                                 "summary": "Nsight Compute profile attempted on an isolated project copy."})
     return result
 
@@ -2196,7 +2208,13 @@ def build_task_report(task_id: str) -> str:
     if cuda_profile:
         lines.extend([f"- 状态：`{cuda_profile.get('status', '—')}`", f"- 源文件：`{cuda_profile.get('source', '—')}`",
                       f"- 参与编译的 CUDA 源文件：{', '.join(cuda_profile.get('sources', [])) or cuda_profile.get('source', '—')}",
-                      f"- Kernel 筛选：`{cuda_profile.get('kernel_filter') or '全部'}`", cuda_profile.get("note", "")])
+                      f"- Kernel 筛选：`{cuda_profile.get('kernel_filter') or '全部'}`",
+                      f"- 指标状态：`{cuda_profile.get('metric_status', 'unavailable')}`（来源：`{cuda_profile.get('metric_source', 'nsight_compute_csv')}`）",
+                      cuda_profile.get("note", "")])
+        if cuda_profile.get("metrics"):
+            lines.extend(["", "| Kernel | 指标 | 数值 | 单位 |", "|---|---|---:|---|"])
+            lines.extend(f"| {item.get('kernel') or '—'} | `{item['name']}` | {item['value']} | {item.get('unit') or '—'} |"
+                         for item in cuda_profile["metrics"][:100])
         profile_run = cuda_profile.get("profile") or {}
         raw_profile = profile_run.get("stdout") or profile_run.get("stderr") or ""
         if raw_profile: lines.extend(["", "```text", raw_profile[-12000:], "```"])
@@ -2563,7 +2581,9 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5]} if cpu else None,
             "gpu_assessment": {"route": gpu.get("route"), "recommendation": gpu.get("recommendation"), "evidence": gpu.get("evidence", [])[:5]} if gpu else None,
             "cuda_check": {"status": cuda.get("status"), "tool": cuda.get("tool"), "sources": cuda.get("sources", [cuda.get("source")])} if cuda else None,
-            "kernel_profile": {"status": kernel.get("status"), "source": kernel.get("source")} if kernel else None,
+            "kernel_profile": {"status": kernel.get("status"), "source": kernel.get("source"),
+                               "metric_status": kernel.get("metric_status", "unavailable"),
+                               "metrics": kernel.get("metrics", [])[:100]} if kernel else None,
             "system_profile": {"status": system.get("status"), "artifact_available": bool(system.get("artifact"))} if system else None,
             "patch_status": patch_rows[0]["status"] if patch_rows else "none",
             "available_tools": {tool.id: bool(tool.available()) for tool in TOOLS},
@@ -2733,7 +2753,7 @@ def validate_command(command: Any) -> list[str]:
 
 
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
-            command_env: dict[str, str] | None = None) -> dict[str, Any]:
+            command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000) -> dict[str, Any]:
     started = time.perf_counter()
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
@@ -2766,7 +2786,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if timed_out or output_size > MAX_OUTPUT_BYTES:
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_size > MAX_OUTPUT_BYTES,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                "stdout": stdout[-8000:], "stderr": stderr}
+                "stdout": stdout[-output_tail_bytes:], "stderr": stderr}
     duration_ms = (time.perf_counter() - started) * 1000
     numeric_value = None
     if metric == "stdout_numeric" and proc.returncode == 0:
@@ -2782,7 +2802,40 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
-            "stdout": stdout[-8000:], "stderr": stderr[-8000:]}
+            "stdout": stdout[-output_tail_bytes:], "stderr": stderr[-8000:]}
+
+
+def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
+    """Parse structured metric rows from Nsight Compute's CSV raw page."""
+    lines = output.splitlines()
+    header_index = None
+    for index, line in enumerate(lines):
+        try:
+            headers = [item.strip().strip('"').lower() for item in next(csv.reader([line]))]
+        except (csv.Error, StopIteration):
+            continue
+        if "metric name" in headers and "metric value" in headers:
+            header_index = index
+            break
+    if header_index is None:
+        return []
+    try:
+        reader = csv.DictReader(io.StringIO("\n".join(lines[header_index:])))
+        metrics = []
+        for row in reader:
+            normalized = {str(key or "").strip().strip('"').lower(): str(value or "").strip()
+                          for key, value in row.items()}
+            name = normalized.get("metric name", "")
+            raw_value = normalized.get("metric value", "").replace(",", "")
+            number = re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", raw_value)
+            if not name or not number:
+                continue
+            metrics.append({"name": name, "unit": normalized.get("metric unit") or None,
+                            "value": float(raw_value), "kernel": normalized.get("kernel name") or None,
+                            "source_tool": "nsight_compute", "status": "measured"})
+        return metrics
+    except (csv.Error, TypeError, ValueError):
+        return []
 
 
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],

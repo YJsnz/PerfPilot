@@ -46,6 +46,10 @@
 .cuda-lab-main-action > svg:last-child { margin-left: auto; }
 .cuda-lab-lock-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px; color: #b5d4c2; background: #28322d; border: 1px solid #405148; border-radius: 7px; font-size: 10px; line-height: 1.55; }
 .cuda-lab-lock-note svg { flex: 0 0 auto; color: #9bd8b8; }
+.cuda-metric-list { display: grid; gap: 5px; max-height: 260px; overflow: auto; margin: 8px 0; }
+.cuda-metric-list > div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px; padding: 7px 9px; border: 1px solid #35423a; border-radius: 6px; background: #202722; }
+.cuda-metric-list span { overflow: hidden; color: #aebcb3; font: 10px 'DM Mono', ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.cuda-metric-list b { color: #9bdfba; font: 600 11px 'DM Mono', ui-monospace, monospace; }
 .cuda-lab-empty { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; background: #202323; border: 1px dashed #46504b; border-radius: 11px; }
 .cuda-lab-empty-icon { width: 48px; height: 48px; display: grid; place-items: center; color: #9cdbba; background: #2a3731; border: 1px solid #40584a; border-radius: 13px; }
 .cuda-lab-empty h3 { margin: 14px 0 7px; color: #e5eae7; font-size: 15px; }
