@@ -1,0 +1,90 @@
+:root {
+  color-scheme: dark;
+  --pp-canvas: #1c1d1e;
+  --pp-surface: #242627;
+  --pp-surface-raised: #2a2d2e;
+  --pp-surface-inset: #191b1c;
+  --pp-border: #3a3d3e;
+  --pp-border-strong: #505556;
+  --pp-text: #eceeed;
+  --pp-text-secondary: #c5c9c7;
+  --pp-text-muted: #929897;
+  --pp-accent: #9bdabc;
+  --pp-accent-strong: #b2e8ce;
+  --pp-success: #9bdabc;
+  --pp-warning: #e3bd72;
+  --pp-danger: #df9b8c;
+  --pp-info: #91b9dc;
+  --pp-focus: #9bdabc;
+  --pp-font-display: 'Manrope', 'DM Sans', 'Segoe UI', sans-serif;
+  --pp-font-body: 'DM Sans', Inter, 'Segoe UI', sans-serif;
+  --pp-font-utility: 'DM Mono', 'Cascadia Code', Consolas, monospace;
+  --pp-text-xs: 11px;
+  --pp-text-sm: 12px;
+  --pp-text-base: 14px;
+  --pp-text-lg: 18px;
+  --pp-text-xl: 24px;
+  --pp-line-body: 1.55;
+  --pp-space-1: 4px;
+  --pp-space-2: 8px;
+  --pp-space-3: 12px;
+  --pp-space-4: 16px;
+  --pp-space-5: 20px;
+  --pp-space-6: 24px;
+  --pp-radius-sm: 6px;
+  --pp-radius-md: 9px;
+  --pp-radius-lg: 12px;
+  --pp-shadow-overlay: 0 16px 42px rgb(0 0 0 / 32%);
+  --pp-motion-fast: 120ms;
+  --pp-motion-standard: 180ms;
+
+  /* Keep existing module aliases while styles migrate to the shared tokens. */
+  --bg: var(--pp-canvas);
+  --panel: var(--pp-surface);
+  --panel2: var(--pp-surface-raised);
+  --line: var(--pp-border);
+  --muted: var(--pp-text-muted);
+  --green: var(--pp-accent);
+  --green2: var(--pp-accent-strong);
+  --white: var(--pp-text);
+}
+
+body {
+  color: var(--pp-text);
+  background: var(--pp-canvas);
+  font-family: var(--pp-font-body);
+  font-size: var(--pp-text-base);
+  line-height: var(--pp-line-body);
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: var(--pp-font-body);
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid var(--pp-focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  color: #17221c;
+  background: var(--pp-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -15,6 +15,7 @@ import './ui/workbench-redesign.css'
 import './ui/codex-theme.css'
 import './ui/settings-center.css'
 import './ui/cuda-lab.css'
+import './ui/design-tokens.css'
 
 type GuardState = { error: Error | null }
 
