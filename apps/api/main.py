@@ -3134,6 +3134,17 @@ def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
         return []
 
 
+def benchmark_environment_snapshot() -> dict[str, Any]:
+    """Capture the host identity relevant to comparing repeated benchmark runs."""
+    host = environment()
+    return {"os": host.get("os"), "architecture": platform.machine(),
+            "processor": platform.processor() or None, "python": host.get("python"),
+            "cuda_version": host.get("cuda_version"),
+            "cuda_host_compiler": host.get("cuda_host_compiler"),
+            "gpu_devices": host.get("gpu_devices") or [],
+            "gpu_backends": host.get("gpu_backends") or []}
+
+
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
             reference_fingerprints: list[str] | None = None,
             cancel_event: threading.Event | None = None) -> dict[str, Any]:
@@ -3146,10 +3157,18 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     process_resource_samples = []
     errors = []
     cancelled = False
+    warmup_attempted = 0
+    warmup_completed = 0
+    measurement_attempted = 0
+    benchmark_environment = benchmark_environment_snapshot()
     for index in range(config["warmup_runs"] + runs):
         if cancel_event and cancel_event.is_set():
             cancelled = True
             break
+        if index < config["warmup_runs"]:
+            warmup_attempted += 1
+        else:
+            measurement_attempted += 1
         with tempfile.TemporaryDirectory(prefix=f"{kind}-", dir=RUNS) as run_dir:
             worktree = Path(run_dir) / "project"
             snapshot_directory(cwd, worktree)
@@ -3180,6 +3199,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         if not result["ok"]:
             errors.append({"run": index, **result})
             break
+        if index < config["warmup_runs"]:
+            warmup_completed += 1
         if index >= config["warmup_runs"]:
             wall_clock_samples.append(result.get("duration_ms"))
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
@@ -3269,6 +3290,20 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                                         if sample_stddev is not None and sample_mean else None)}
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
+              "benchmark_environment": benchmark_environment,
+              "sample_plan": {"warmup_requested": config["warmup_runs"],
+                              "warmup_attempted": warmup_attempted,
+                              "warmup_completed": warmup_completed,
+                              "measurements_requested": runs,
+                              "measurements_attempted": measurement_attempted,
+                              "measurements_completed": len(samples),
+                              "measurements_failed": max(0, measurement_attempted - len(samples)),
+                              "failures": [{"run": item.get("run"),
+                                            "phase": "warmup" if isinstance(item.get("run"), int) and item["run"] < config["warmup_runs"] else "measurement",
+                                            "reason": item.get("error") or item.get("stderr", "")[:500] or "runner failed",
+                                            "exit_code": item.get("exit_code"),
+                                            "timed_out": bool(item.get("timed_out"))}
+                                           for item in errors]},
               "metric_label": config.get("metric_label", "端到端运行时间" if config["metric"] == "total_runtime_ms" else "程序输出指标"),
               "objective_metric": requested_metric, "metric_unit": metric_contract.get("unit") if metric_contract else None,
               "metric_source": metric_contract.get("value_source") if metric_contract else "unclassified_stdout_numeric",
@@ -3325,12 +3360,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "metric_status": result["metric_status"],
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "sample_summary": result["sample_summary"],
+                   "sample_plan": result["sample_plan"],
+                   "benchmark_environment": result["benchmark_environment"],
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
-                   "environment": {"platform": platform.platform(), "python": platform.python_version()},
+                   "environment": result["benchmark_environment"],
                    "tool_versions": {"python": platform.python_version()}})
     emit(task_id, "experiment_cancelled" if cancelled else "experiment_completed", {"experiment_id": result["experiment_id"], "kind": kind,
                                              "cancelled": cancelled,
