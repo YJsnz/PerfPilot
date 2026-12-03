@@ -2355,7 +2355,7 @@ def run_cpu_profile(task_id: str, cancel_event: threading.Event | None = None) -
         output_file = worktree / ".perfpilot-cpu-profile.pstats"
         profile_command = [sys.executable, "-m", "cProfile", "-o", str(output_file), *resolved[1:]]
         execution = run_one(profile_command, worktree, config.get("timeout_seconds", 60), "total_runtime_ms",
-                            cancel_event=cancel_event)
+                            cancel_event=cancel_event, resource_limits=config.get("resource_limits"))
         if not execution["ok"]:
             result = {"status": "CANCELLED" if execution.get("cancelled") else "FAILED", "created_at": created, "exit_code": execution.get("exit_code"),
                       "timed_out": execution.get("timed_out"), "stderr": execution.get("stderr", "")[-4000:], "hotspots": []}
@@ -2428,7 +2428,8 @@ finally:
         resolved = resolve_command(command, worktree)
         profile_command = [sys.executable, "-c", profile_script, *resolved[1:]]
         execution = run_one(profile_command, worktree, config.get("timeout_seconds", 60), "total_runtime_ms",
-                            cancel_event=cancel_event, output_tail_bytes=128 * 1024)
+                            cancel_event=cancel_event, output_tail_bytes=128 * 1024,
+                            resource_limits=config.get("resource_limits"))
         marker = next((line.partition(":")[2] for line in reversed(execution.get("stderr", "").splitlines())
                        if line.startswith("PERFPILOT_MEMORY_PROFILE:")), "")
         memory = {}
@@ -2688,7 +2689,8 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
             stage = config.get(stage_key) or []
             if not stage: continue
             stage_result = run_one(resolve_command(stage, worktree), worktree, config.get("timeout_seconds", 60),
-                                   "total_runtime_ms", cuda_host_toolchain()[1])
+                                   "total_runtime_ms", cuda_host_toolchain()[1],
+                                   resource_limits=config.get("resource_limits"))
             if not stage_result["ok"]:
                 stage_failure = {"stage": stage_key, "command": stage, **stage_result}
                 break
@@ -2702,7 +2704,8 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
                                "--force-overwrite=true", "--sample=none", "--cpuctxsw=none",
                                "--output", str(output_prefix), *resolve_command(command, worktree)]
             profile = run_one(profile_command, worktree, config.get("timeout_seconds", 60),
-                              "total_runtime_ms", cuda_host_toolchain()[1])
+                              "total_runtime_ms", cuda_host_toolchain()[1],
+                              resource_limits=config.get("resource_limits"))
             generated = Path(str(output_prefix) + ".nsys-rep")
             artifact_name = None
             artifact_size = 0
@@ -3570,6 +3573,17 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     command = config.get("command")
     errors.extend(validate_command(command))
     timeout = config.get("timeout_seconds", 60)
+    resource_limits = config.get("resource_limits", {})
+    if not isinstance(resource_limits, dict):
+        errors.append("resource_limits must be an object")
+    else:
+        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb"}
+        if unexpected_limits: errors.append("resource_limits contains unsupported keys: " + ", ".join(sorted(unexpected_limits)))
+        for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536)):
+            value = resource_limits.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                                      not math.isfinite(value) or not minimum <= value <= maximum):
+                errors.append(f"resource_limits.{key} must be between {minimum} and {maximum}")
     runs = config.get("measure_runs", 3)
     adaptive_extra_runs = config.get("adaptive_extra_runs", 0)
     warmups = config.get("warmup_runs", 1)
@@ -3768,7 +3782,8 @@ class ProcessResourceSampler:
 
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
-            cancel_event: threading.Event | None = None) -> dict[str, Any]:
+            cancel_event: threading.Event | None = None,
+            resource_limits: dict[str, Any] | None = None) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -3783,8 +3798,26 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         timed_out = False
         cancelled = False
         output_limit_exceeded = False
+        resource_limit_exceeded: str | None = None
+        resource_limit_unavailable: str | None = None
         deadline = time.monotonic() + timeout
         resource_sampler.sample()
+        limits = resource_limits if isinstance(resource_limits, dict) else {}
+
+        def check_resource_limits() -> None:
+            nonlocal resource_limit_exceeded, resource_limit_unavailable
+            if limits.get("max_cpu_seconds") is not None:
+                if resource_sampler.cpu_time_seconds is None:
+                    resource_limit_unavailable = "cpu_time"
+                elif resource_sampler.cpu_time_seconds > float(limits["max_cpu_seconds"]):
+                    resource_limit_exceeded = "max_cpu_seconds"
+            if limits.get("max_rss_mb") is not None:
+                if resource_sampler.peak_rss_bytes is None:
+                    resource_limit_unavailable = "peak_rss"
+                elif resource_sampler.peak_rss_bytes > float(limits["max_rss_mb"]) * 1024 * 1024:
+                    resource_limit_exceeded = "max_rss_mb"
+
+        check_resource_limits()
         while proc.poll() is None:
             if cancel_event and cancel_event.is_set():
                 cancelled = True
@@ -3800,7 +3833,10 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 proc.wait(timeout=min(0.05, remaining))
             except subprocess.TimeoutExpired:
                 resource_sampler.sample()
-        if timed_out or cancelled or output_limit_exceeded:
+                check_resource_limits()
+                if resource_limit_exceeded or resource_limit_unavailable:
+                    break
+        if timed_out or cancelled or output_limit_exceeded or resource_limit_exceeded or resource_limit_unavailable:
             if os.name == "nt":
                 try:
                     terminated = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
@@ -3813,6 +3849,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 except (OSError, ProcessLookupError): proc.kill()
             proc.wait()
         resource_sampler.sample()
+        check_resource_limits()
         process_resources = resource_sampler.result()
         resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
@@ -3834,6 +3871,13 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_limit_exceeded,
                 "error": "output_limit_exceeded" if output_limit_exceeded else "timeout",
                 "captured_output_bytes": output_size + error_size,
+                "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
+                "stderr": redact_sensitive_text(stderr)}
+    if resource_limit_exceeded or resource_limit_unavailable:
+        limit_error = f"resource_limit_exceeded:{resource_limit_exceeded}" if resource_limit_exceeded else f"resource_limit_unavailable:{resource_limit_unavailable}"
+        return {"ok": False, "timed_out": False, "resource_limit_exceeded": resource_limit_exceeded,
+                "resource_limit_unavailable": resource_limit_unavailable, "error": limit_error,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
                 "stderr": redact_sensitive_text(stderr)}
@@ -3991,12 +4035,17 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 stage = config.get(stage_key) or []
                 if not stage: continue
                 stage_result = run_one(resolve_command(stage, worktree), worktree, config["timeout_seconds"], "total_runtime_ms",
-                                       command_env=cuda_host_toolchain()[1], cancel_event=cancel_event)
+                                       command_env=cuda_host_toolchain()[1], cancel_event=cancel_event,
+                                       resource_limits=config.get("resource_limits"))
                 if not stage_result["ok"]:
                     stage_failure = {"stage": stage_key, "command": stage, **stage_result}
                     break
             if stage_failure:
                 result = {"ok": False, "timed_out": stage_failure.get("timed_out", False),
+                          "error": stage_failure.get("error"),
+                          "resource_limit_exceeded": stage_failure.get("resource_limit_exceeded"),
+                          "resource_limit_unavailable": stage_failure.get("resource_limit_unavailable"),
+                          "output_limit_exceeded": stage_failure.get("output_limit_exceeded", False),
                           "exit_code": stage_failure.get("exit_code"), "duration_ms": stage_failure.get("duration_ms", 0),
                           "stdout": stage_failure.get("stdout", ""), "stderr": stage_failure.get("stderr", ""),
                           "process_resources": stage_failure.get("process_resources"),
@@ -4005,7 +4054,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             else:
                 execution_command = resolve_command(command, worktree)
                 result = run_one(execution_command, worktree, config["timeout_seconds"], config["metric"],
-                                 command_env=cuda_host_toolchain()[1], cancel_event=cancel_event)
+                                 command_env=cuda_host_toolchain()[1], cancel_event=cancel_event,
+                                 resource_limits=config.get("resource_limits"))
         if result.get("cancelled"):
             cancelled = True
             errors.append({"run": index, "cancelled": True, "error": "用户请求取消优化。"})
@@ -4140,6 +4190,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "benchmark_environment": benchmark_environment,
               "benchmark_environment_signature": environment_signature,
               "comparison_status": comparison_status,
+              "timeout_seconds": config["timeout_seconds"],
+              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None}),
               "sample_plan": {"warmup_requested": config["warmup_runs"],
                               "warmup_attempted": warmup_attempted,
                               "warmup_completed": warmup_completed,
@@ -4154,7 +4206,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                             "phase": "warmup" if isinstance(item.get("run"), int) and item["run"] < config["warmup_runs"] else "measurement",
                                             "reason": item.get("error") or item.get("stderr", "")[:500] or "runner failed",
                                             "exit_code": item.get("exit_code"),
-                                            "timed_out": bool(item.get("timed_out"))}
+                                            "timed_out": bool(item.get("timed_out")),
+                                            "resource_limit_exceeded": item.get("resource_limit_exceeded"),
+                                            "resource_limit_unavailable": item.get("resource_limit_unavailable")}
                                            for item in errors]},
               "metric_label": config.get("metric_label", "端到端运行时间" if config["metric"] == "total_runtime_ms" else "程序输出指标"),
               "objective_metric": requested_metric, "metric_unit": metric_contract.get("unit") if metric_contract else None,
@@ -4791,7 +4845,7 @@ def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
             worktree = Path(run_dir) / "project"
             snapshot_directory(source_root, worktree)
             result = run_one(resolve_command(command, worktree), worktree, config["timeout_seconds"], "total_runtime_ms",
-                             command_env=cuda_host_toolchain()[1])
+                             command_env=cuda_host_toolchain()[1], resource_limits=config.get("resource_limits"))
         stages.append({"stage": label, "command": command, **result})
         if not result["ok"]: return {"status": "FAILED", "stages": stages}
     return {"status": "PASSED" if stages else "SKIPPED", "stages": stages}
@@ -5850,6 +5904,7 @@ class Handler(BaseHTTPRequestHandler):
                               "build_command": [], "test_command": [], "metric": metric,
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
                               "objective": spec["objective"], "timeout_seconds": 300,
+                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None},
                               "warmup_runs": spec["experiment_budget"]["warmup_runs"],
                               "measure_runs": spec["experiment_budget"]["samples_per_candidate"],
                               "verification_type": spec["correctness"]["mode"],
@@ -5880,6 +5935,7 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("metric", "total_runtime_ms")
                 data.setdefault("objective", "minimize")
                 data.setdefault("timeout_seconds", 60)
+                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None})
                 data.setdefault("warmup_runs", 1)
                 data.setdefault("measure_runs", 10)
                 data.setdefault("verification_type", "match_baseline_output")

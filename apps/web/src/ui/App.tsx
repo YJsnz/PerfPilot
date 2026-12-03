@@ -207,6 +207,9 @@ export default function App() {
   const [buildCommand, setBuildCommand] = useState('')
   const [testCommand, setTestCommand] = useState('')
   const [measureRuns, setMeasureRuns] = useState(5)
+  const [runTimeoutSeconds, setRunTimeoutSeconds] = useState(60)
+  const [maxCpuSeconds, setMaxCpuSeconds] = useState(0)
+  const [maxProcessRssMb, setMaxProcessRssMb] = useState(0)
   const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>('total_runtime_ms')
   const [runMetricLabel, setRunMetricLabel] = useState('端到端运行时间')
   const [runObjective, setRunObjective] = useState<'minimize' | 'maximize'>('minimize')
@@ -470,6 +473,9 @@ export default function App() {
       setCandidateCommand(JSON.stringify(config.candidate_command || config.baseline_command || ['python', 'main.py']))
       setBuildCommand(config.build_command?.length ? JSON.stringify(config.build_command) : '')
       setTestCommand(config.test_command?.length ? JSON.stringify(config.test_command) : '')
+      setRunTimeoutSeconds(config.timeout_seconds || 60)
+      setMaxCpuSeconds(config.resource_limits?.max_cpu_seconds || 0)
+      setMaxProcessRssMb(config.resource_limits?.max_rss_mb || 0)
       setMeasureRuns(config.measure_runs || 10); setConfigSaved(Boolean(config.baseline_command && config.candidate_command))
       setRunMetric(config.metric === 'stdout_numeric' ? 'stdout_numeric' : config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : config.metric === 'vision_fps' ? 'vision_fps' : 'total_runtime_ms')
       setRunMetricLabel(config.metric_label || (config.metric === 'stdout_numeric' ? '程序输出指标' : config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : config.metric === 'vision_fps' ? '视觉项目 FPS' : '端到端运行时间'))
@@ -604,6 +610,9 @@ export default function App() {
         setBaselineCommand(JSON.stringify(result.config.baseline_command))
         setCandidateCommand(JSON.stringify(result.config.candidate_command))
         setMeasureRuns(result.config.measure_runs || 5)
+        setRunTimeoutSeconds(result.config.timeout_seconds || 300)
+        setMaxCpuSeconds(result.config.resource_limits?.max_cpu_seconds || 0)
+        setMaxProcessRssMb(result.config.resource_limits?.max_rss_mb || 0)
         setRunMetric(result.config.metric === 'vision_fps' ? 'vision_fps' : result.config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : result.config.metric === 'stdout_numeric' ? 'stdout_numeric' : 'total_runtime_ms')
         setRunMetricLabel(result.config.metric_label || (result.config.metric === 'vision_fps' ? '视觉项目 FPS' : result.config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : '端到端运行时间'))
         setRunObjective(result.config.objective === 'maximize' ? 'maximize' : 'minimize')
@@ -635,7 +644,9 @@ export default function App() {
         baseline_command: parseCommand(baselineCommand, '基线命令'), candidate_command: parseCommand(candidateCommand, '候选命令'),
         build_command: buildCommand.trim() ? parseCommand(buildCommand, '构建命令') : [],
         test_command: testCommand.trim() ? parseCommand(testCommand, '测试命令') : [],
-        metric: runMetric, metric_label: runMetricLabel, objective: runObjective, timeout_seconds: 60,
+        metric: runMetric, metric_label: runMetricLabel, objective: runObjective, timeout_seconds: runTimeoutSeconds,
+        resource_limits: { max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
+          max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null },
         warmup_runs: progress?.optimization_spec.experiment_budget.warmup_runs ?? 1,
         measure_runs: progress?.optimization_spec.experiment_budget.samples_per_candidate ?? measureRuns,
         adaptive_extra_runs: progress?.optimization_spec.experiment_budget.adaptive_extra_samples ?? 0,
@@ -1122,6 +1133,9 @@ export default function App() {
           knowledgeSources={knowledgeSources} knowledgeQuery={knowledgeQuery} setKnowledgeQuery={setKnowledgeQuery}
           knowledgeBusy={knowledgeBusy} knowledgeMessage={knowledgeMessage} onSearchKnowledge={() => void searchProjectKnowledge()}
           runMetric={runMetric} setRunMetric={value => { setRunMetric(value); setConfigSaved(false) }} runMetricLabel={runMetricLabel} setRunMetricLabel={value => { setRunMetricLabel(value); setConfigSaved(false) }} runObjective={runObjective} setRunObjective={value => { setRunObjective(value); setConfigSaved(false) }}
+          runTimeoutSeconds={runTimeoutSeconds} setRunTimeoutSeconds={value => { setRunTimeoutSeconds(value); setConfigSaved(false) }}
+          maxCpuSeconds={maxCpuSeconds} setMaxCpuSeconds={value => { setMaxCpuSeconds(value); setConfigSaved(false) }}
+          maxProcessRssMb={maxProcessRssMb} setMaxProcessRssMb={value => { setMaxProcessRssMb(value); setConfigSaved(false) }}
           verificationType={verificationType} setVerificationType={value => { setVerificationType(value); setConfigSaved(false) }}
           baselineCommand={baselineCommand} setBaselineCommand={setBaselineCommand}
           candidateCommand={candidateCommand} setCandidateCommand={setCandidateCommand}

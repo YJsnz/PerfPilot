@@ -38,6 +38,12 @@ type Props = {
   setRunMetricLabel: Dispatch<SetStateAction<string>>
   runObjective: 'minimize' | 'maximize'
   setRunObjective: Dispatch<SetStateAction<'minimize' | 'maximize'>>
+  runTimeoutSeconds: number
+  setRunTimeoutSeconds: Dispatch<SetStateAction<number>>
+  maxCpuSeconds: number
+  setMaxCpuSeconds: Dispatch<SetStateAction<number>>
+  maxProcessRssMb: number
+  setMaxProcessRssMb: Dispatch<SetStateAction<number>>
   verificationType: 'match_baseline_output' | 'exit_code'
   setVerificationType: Dispatch<SetStateAction<'match_baseline_output' | 'exit_code'>>
   baselineCommand: string
@@ -243,6 +249,9 @@ export default function OptimizationWorkbench(props: Props) {
           <label>基线命令<input value={props.baselineCommand} onChange={e => props.setBaselineCommand(e.target.value)}/></label>
           <label>候选命令<input value={props.candidateCommand} onChange={e => props.setCandidateCommand(e.target.value)}/></label>
           <div className="optimizer-config-row"><label>构建命令<input value={props.buildCommand} onChange={e => props.setBuildCommand(e.target.value)}/></label><label>测试命令<input value={props.testCommand} onChange={e => props.setTestCommand(e.target.value)}/></label></div>
+          <div className="optimizer-config-row"><label>单次运行时限（秒）<input type="number" min={1} max={300} value={props.runTimeoutSeconds} onChange={e => props.setRunTimeoutSeconds(Number(e.target.value))}/></label><label>直接进程 CPU 时间上限（秒，0 不限）<input type="number" min={0} max={3600} step={1} value={props.maxCpuSeconds} onChange={e => props.setMaxCpuSeconds(Number(e.target.value))}/></label></div>
+          <label>直接进程峰值 RSS 上限（MiB，0 不限）<input type="number" min={0} max={65536} step={128} value={props.maxProcessRssMb} onChange={e => props.setMaxProcessRssMb(Number(e.target.value))}/></label>
+          <small className="optimizer-hint">CPU / RSS 上限由本机 Runner 采样并在超限时终止直接启动的进程；采样间隔可能造成少量越界。它不限制子进程、磁盘占用或网络，也不是操作系统沙箱。</small>
           <label>每轮测量次数<input type="number" value={5} readOnly/></label>
           <button className="optimizer-secondary" onClick={props.onSaveConfig} disabled={props.runnerBusy}>{props.runnerBusy ? '保存中…' : '保存运行配置'}</button>
         </details>
