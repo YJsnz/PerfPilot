@@ -2174,9 +2174,12 @@ def build_task_report(task_id: str) -> str:
         report_metric = "total_runtime_ms" if config.get("metric") == "total_runtime_ms" else None
     report_unit = (config.get("metric_contract") or optimization_metric_contract(report_metric))["unit"] if report_metric else "未验证单位"
     if experiments:
-        lines.extend([f"| 类型 | 指标状态 | Median ({report_unit}) | P95 ({report_unit}) | 正确性 |", "|---|---|---:|---:|---|"])
+        lines.extend([f"| 类型 | 指标状态 | Median ({report_unit}) | P95 ({report_unit}) | CV | 正确性 |", "|---|---|---:|---:|---:|---|"])
         for item in experiments:
-            lines.append(f"| {item.get('kind')} | {item.get('metric_status', item.get('performance_status'))} | {item.get('median') if item.get('median') is not None else '—'} | {item.get('p95') if item.get('p95') is not None else '—'} | {item.get('correctness_status')} |")
+            summary = item.get("sample_summary") or {}
+            variation = summary.get("coefficient_variation_percent")
+            variation_text = f"{variation:.2f}%" if isinstance(variation, (int, float)) else "—"
+            lines.append(f"| {item.get('kind')} | {item.get('metric_status', item.get('performance_status'))} | {item.get('median') if item.get('median') is not None else '—'} | {item.get('p95') if item.get('p95') is not None else '—'} | {variation_text} | {item.get('correctness_status')} |")
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
@@ -2780,6 +2783,15 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
     metric_status = "unavailable" if not valid else "measured" if metric_contract and metric_contract["adapter_id"] == "runner_wall_clock" else "inconclusive"
+    sample_mean = statistics.fmean(samples) if valid else None
+    sample_stddev = statistics.pstdev(samples) if valid else None
+    sample_summary = {"count": len(samples) if valid else 0,
+                      "mean": sample_mean,
+                      "min": min(samples) if valid else None,
+                      "max": max(samples) if valid else None,
+                      "population_stddev": sample_stddev,
+                      "coefficient_variation_percent": (sample_stddev / abs(sample_mean) * 100
+                                                        if sample_stddev is not None and sample_mean else None)}
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "metric_label": config.get("metric_label", "端到端运行时间" if config["metric"] == "total_runtime_ms" else "程序输出指标"),
@@ -2788,6 +2800,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "metric_contract": metric_contract, "metric_status": metric_status,
               "samples": samples, "median": statistics.median(samples) if valid else None,
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
+              "sample_summary": sample_summary,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
               "correctness_status": "INCONCLUSIVE",
               "performance_status": "MEASURED" if valid and metric_status == "measured" else "INCONCLUSIVE" if valid else "FAILED",
@@ -2831,6 +2844,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "metric_source": result["metric_source"], "metric_contract": result["metric_contract"],
                    "metric_status": result["metric_status"],
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
+                   "sample_summary": result["sample_summary"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
                    "environment": {"platform": platform.platform(), "python": platform.python_version()},
