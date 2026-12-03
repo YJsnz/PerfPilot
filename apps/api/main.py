@@ -153,12 +153,8 @@ def initialize() -> None:
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
           result_json TEXT NOT NULL, created_at TEXT NOT NULL,
           FOREIGN KEY(task_id) REFERENCES tasks(id));
-        CREATE TABLE IF NOT EXISTS evidence_records(
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL, project_id TEXT NOT NULL,
-          evidence_type TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
-          summary TEXT NOT NULL, observed_at TEXT NOT NULL, data_json TEXT NOT NULL,
-          FOREIGN KEY(task_id) REFERENCES tasks(id), FOREIGN KEY(project_id) REFERENCES projects(id));
-        CREATE INDEX IF NOT EXISTS idx_evidence_task_time ON evidence_records(task_id,observed_at,id);
+        CREATE TABLE IF NOT EXISTS schema_migrations(
+          version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS project_analyses(
           project_id TEXT PRIMARY KEY, analysis_json TEXT NOT NULL, created_at TEXT NOT NULL,
           FOREIGN KEY(project_id) REFERENCES projects(id));
@@ -207,6 +203,22 @@ def initialize() -> None:
           source_task_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_agent_memories_scope_project ON agent_memories(scope,project_id,created_at DESC);
         """)
+        migrations = {
+            1: (
+                "CREATE TABLE IF NOT EXISTS evidence_records("
+                "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, project_id TEXT NOT NULL,"
+                "evidence_type TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,"
+                "summary TEXT NOT NULL, observed_at TEXT NOT NULL, data_json TEXT NOT NULL,"
+                "FOREIGN KEY(task_id) REFERENCES tasks(id), FOREIGN KEY(project_id) REFERENCES projects(id))",
+                "CREATE INDEX IF NOT EXISTS idx_evidence_task_time ON evidence_records(task_id,observed_at,id)",
+            ),
+        }
+        applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
+        for version in sorted(migrations):
+            if version <= applied: continue
+            for statement in migrations[version]: db.execute(statement)
+            db.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)", (version, now()))
+            db.execute(f"PRAGMA user_version={version}")
 
 
 def emit(task_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
