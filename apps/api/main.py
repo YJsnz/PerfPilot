@@ -3782,11 +3782,15 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         resource_sampler = ProcessResourceSampler(proc.pid)
         timed_out = False
         cancelled = False
+        output_limit_exceeded = False
         deadline = time.monotonic() + timeout
         resource_sampler.sample()
         while proc.poll() is None:
             if cancel_event and cancel_event.is_set():
                 cancelled = True
+                break
+            if os.fstat(out_file.fileno()).st_size + os.fstat(err_file.fileno()).st_size > MAX_OUTPUT_BYTES:
+                output_limit_exceeded = True
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -3796,7 +3800,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 proc.wait(timeout=min(0.05, remaining))
             except subprocess.TimeoutExpired:
                 resource_sampler.sample()
-        if timed_out or cancelled:
+        if timed_out or cancelled or output_limit_exceeded:
             if os.name == "nt":
                 try:
                     terminated = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
@@ -3825,8 +3829,11 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
                 "stderr": redact_sensitive_text(stderr)}
-    if timed_out or output_size > MAX_OUTPUT_BYTES:
-        return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_size > MAX_OUTPUT_BYTES,
+    output_limit_exceeded = output_limit_exceeded or output_size + error_size > MAX_OUTPUT_BYTES
+    if timed_out or output_limit_exceeded:
+        return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_limit_exceeded,
+                "error": "output_limit_exceeded" if output_limit_exceeded else "timeout",
+                "captured_output_bytes": output_size + error_size,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
                 "stderr": redact_sensitive_text(stderr)}
