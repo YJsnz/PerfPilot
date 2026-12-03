@@ -708,7 +708,7 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
             if file_path.name.lower().startswith("readme"):
                 readmes.append({"path": relative, "excerpt": text[:12000]})
             if file_path.suffix.lower() == ".py":
-                record: dict[str, Any] = {"path": relative, "imports": [], "functions": [], "classes": [], "has_main_guard": False}
+                record: dict[str, Any] = {"path": relative, "imports": [], "functions": [], "classes": [], "io_calls": [], "has_main_guard": False}
                 try:
                     tree = ast.parse(text)
                     for node in ast.walk(tree):
@@ -716,6 +716,10 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
                         elif isinstance(node, ast.ImportFrom) and node.module: record["imports"].append(node.module)
                         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): record["functions"].append(node.name)
                         elif isinstance(node, ast.ClassDef): record["classes"].append(node.name)
+                        elif isinstance(node, ast.Call):
+                            call_name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                            if call_name in {"open", "read", "read_text", "read_bytes", "write", "write_text", "write_bytes", "read_csv", "to_csv", "read_parquet", "to_parquet", "execute", "fetchall"}:
+                                record["io_calls"].append(call_name)
                         elif isinstance(node, ast.If) and "__name__" in ast.unparse(node.test) and "__main__" in ast.unparse(node.test): record["has_main_guard"] = True
                     python_modules.append(record)
                     basename = Path(relative).name.lower()
@@ -762,18 +766,20 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
             declared_dependencies.update(match.group(1) for match in re.finditer(r"^\s*([A-Za-z][A-Za-z0-9_.-]+)\s*(?:=|[<>!~])", content, re.MULTILINE))
     model_files = [path for path in inventory if Path(path).suffix.lower() in {".onnx", ".pt", ".pth", ".engine", ".plan", ".safetensors"}]
     media_files = [path for path in inventory if Path(path).suffix.lower() in {".mp4", ".avi", ".mov", ".mkv", ".webm", ".pgm", ".png", ".jpg", ".jpeg"}]
-    if any(Path(path).suffix.lower() in {".cu", ".cuh"} for path in inventory):
-        language_labels = ["CUDA C++" if Path(path).suffix.lower() in {".cu", ".cuh"} else Path(path).suffix.lower().lstrip(".") for path in inventory]
-    else:
-        language_labels = [Path(path).suffix.lower().lstrip(".") for path in inventory]
+    code_extensions = {".py", ".pyi", ".cu", ".cuh", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".js", ".jsx", ".ts", ".tsx", ".java", ".rs"}
+    language_labels = ["CUDA C++" if Path(path).suffix.lower() in {".cu", ".cuh"} else Path(path).suffix.lower().lstrip(".")
+                       for path in inventory if Path(path).suffix.lower() in code_extensions]
     normalized_languages = sorted({"Python" if item in {"py", "pyi"} else "C/C++" if item in {"c", "cc", "cpp", "cxx", "h", "hpp"}
                                    else "JavaScript" if item in {"js", "jsx"} else "TypeScript" if item in {"ts", "tsx"}
+                                   else "Java" if item == "java" else "Rust" if item == "rs"
                                    else item for item in language_labels if item})
     project_profile = {"profile_version": 1, "evidence_level": "static_analysis",
                        "languages": normalized_languages, "entrypoints": entrypoints[:40],
                        "frameworks": frameworks, "build_systems": build_systems,
                        "dependencies": {"python_imports": import_names[:120], "declared": sorted(declared_dependencies)[:120]},
                        "workload_assets": {"models": model_files[:80], "media_or_samples": media_files[:120]},
+                       "io_signals": [{"path": module["path"], "calls": sorted(set(module.get("io_calls", [])))}
+                                      for module in python_modules if module.get("io_calls")],
                        "gpu_signals": {"cuda_source_count": sum(Path(path).suffix.lower() in {".cu", ".cuh"} for path in inventory),
                                        "framework_imports": [item["name"] for item in frameworks if item["name"] in {"PyTorch", "TensorFlow", "JAX", "ONNX Runtime", "CuPy", "Triton"}],
                                        "onnx_models": [path for path in model_files if path.lower().endswith(".onnx")]},
@@ -786,6 +792,97 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
             "python_modules": python_modules, "cuda_kernels": cuda_kernels, "readmes": readmes[:5],
             "project_profile": project_profile,
             "summary": f"已读取 {len(text_files)} 个文本/源码文件（共 {len(inventory)} 个文件）；识别到 {len(python_modules)} 个 Python 模块、{len(cuda_kernels)} 个 CUDA Kernel。"}
+
+
+def diagnose_project(analysis: dict[str, Any]) -> dict[str, Any]:
+    """Build source-grounded bottleneck hypotheses; none are presented as measured facts."""
+    profile = analysis.get("project_profile", {})
+    imports = set(profile.get("dependencies", {}).get("python_imports", []))
+    inventory = analysis.get("inventory", [])
+    cuda_files = [path for path in inventory if Path(path).suffix.lower() in {".cu", ".cuh"}]
+    models = profile.get("workload_assets", {}).get("models", [])
+    media = profile.get("workload_assets", {}).get("media_or_samples", [])
+    hypotheses: list[dict[str, Any]] = []
+
+    def add(category: str, title: str, confidence: str, evidence: list[str], validation: list[str],
+            prerequisites: list[str], falsifiers: list[str], cost: str, risks: list[str], benefit: str = "") -> None:
+        hypotheses.append({"category": category, "title": title, "confidence": confidence,
+                           "evidence": evidence, "validation": validation, "prerequisites": prerequisites,
+                           "falsifiers": falsifiers, "expected_benefit": benefit or "尚无实测，需基线对照后量化",
+                           "engineering_cost": cost, "risks": risks,
+                           "evidence_level": "static_hypothesis"})
+
+    if models or "onnxruntime" in imports or "cv2" in imports:
+        evidence = [f"模型文件：{', '.join(models[:5])}" if models else "检测到模型推理相关 import：" + ", ".join(sorted(imports & {"onnxruntime", "cv2", "torch", "tensorflow"}))]
+        if media: evidence.append(f"媒体/样例文件：{', '.join(media[:5])}")
+        add("vision_inference", "拆分解码、预处理、推理与后处理耗时", "high" if models and (media or "onnxruntime" in imports) else "medium",
+            evidence, ["在相同输入上记录各阶段耗时、端到端 FPS/延迟和任务质量", "核对实际推理 Provider 与设备放置"],
+            ["可重复的代表性输入", "正确性/精度基线", "推理后端 Provider 可查询"],
+            ["若分析显示模型计算占比很低，应优先处理解码或数据供给", "若 GPU 传输和启动成本抵消计算收益，不迁移到 GPU"],
+            "中", ["改变精度、批次或预处理可能影响识别质量与延迟"],
+            "若推理或后处理占主要耗时，可降低每帧处理时间或提高 FPS；实际收益待测。")
+    if cuda_files:
+        add("cuda_kernel", "先用 Sanitizer 和 Kernel Profiling 定位设备端热点", "high" if analysis.get("cuda_kernels") else "medium",
+            ["CUDA 源文件：" + ", ".join(cuda_files[:8]),
+             "识别到 Kernel：" + ", ".join(item["name"] for item in analysis.get("cuda_kernels", [])[:8]) if analysis.get("cuda_kernels") else "尚未静态识别到 Kernel 函数"],
+            ["先运行对应 Sanitizer 检查正确性", "用 Nsight Compute 检查设备计时、内存吞吐和 occupancy", "端到端测量含传输和同步成本"],
+            ["可用 CUDA 编译器与匹配主机编译器", "可运行目标 GPU", "目标入口和构建命令已确认"],
+            ["若 Nsight 显示 Kernel 时间占比低，应转向传输、CPU 或 I/O", "若计数器权限或工具不可用，暂缓设备端收益判断"],
+            "中到高", ["并行边界、同步、浮点顺序和设备兼容性回归"],
+            "若热点 Kernel 占比高且 GPU 执行有效，可能降低计算时间；端到端收益待测。")
+    data_files = [path for path in inventory if Path(path).suffix.lower() in {".csv", ".parquet", ".jsonl", ".npy", ".npz"}
+                  or (Path(path).suffix.lower() == ".json" and bool(set(Path(path).parts[:-1]) & {"data", "dataset", "datasets", "input", "inputs", "artifacts"}))]
+    if data_files or imports & {"pandas", "polars", "pyarrow", "sqlite3", "sqlalchemy"}:
+        add("data_processing", "测量解析、转换、拷贝和聚合各阶段", "medium",
+            (["数据文件：" + ", ".join(data_files[:8])] if data_files else []) + ["数据处理 import：" + ", ".join(sorted(imports & {"pandas", "polars", "pyarrow", "sqlite3", "sqlalchemy"}))],
+            ["按输入规模记录阶段耗时、读写字节、内存峰值和结果校验"],
+            ["固定输入与缓存条件", "结果正确性基线", "可重复执行的测量命令"],
+            ["若计算阶段占主导，回到算法热点而非 I/O 调参", "若缓存状态变化很大，先稳定测量条件"],
+            "低到中", ["批处理或缓存会改变峰值内存及数据新鲜度"],
+            "减少重复解析/转换或改进批处理可能降低单位数据耗时；内存影响待测。")
+    io_signals = profile.get("io_signals", [])
+    network_imports = imports & {"requests", "urllib", "httpx", "aiohttp", "socket", "psycopg2", "pymysql"}
+    if io_signals or network_imports:
+        add("io_bound", "验证文件、数据库或网络等待是否主导端到端耗时", "medium" if io_signals or len(network_imports) > 1 else "low",
+            ([f"I/O 调用：{item['path']} ({', '.join(item['calls'])})" for item in io_signals[:6]]
+             + (["I/O/网络依赖：" + ", ".join(sorted(network_imports))] if network_imports else [])),
+            ["记录读写/请求阶段耗时、字节数、缓存命中和等待时间", "固定缓存状态并重复测量"],
+            ["可追踪的阶段边界", "代表性数据/请求负载", "清楚记录冷缓存或热缓存条件"],
+            ["若 I/O 调用不在热点路径，或等待占比低，应转向 CPU/GPU 计算热点"],
+            "低到中", ["缓存可能造成数据过期；异步并行可能改变顺序和资源占用"],
+            "若等待占主导，减少 I/O 等待或请求次数可能缩短流程时间；需区分冷/热缓存。")
+    service_frameworks = imports & {"fastapi", "flask", "django", "aiohttp", "starlette"}
+    if service_frameworks:
+        add("service", "分别观测请求延迟、尾延迟与并发吞吐", "medium",
+            ["服务框架 import：" + ", ".join(sorted(service_frameworks))],
+            ["固定请求集和并发度，报告 P50/P95/P99、错误率及吞吐"],
+            ["可重复的请求负载与隔离环境", "成功率和响应正确性基线"],
+            ["若等待时间主要来自外部服务，单进程微优化可能无效", "若负载生成器先饱和，当前数据不能代表服务能力"],
+            "中", ["缓存、并发和连接池调整可能改变资源占用或请求语义"],
+            "若瓶颈在应用 CPU 或排队，可能降低尾延迟或提升吞吐；实际收益待测。")
+    if imports & {"numpy", "scipy", "math"} or (not hypotheses and analysis.get("python_modules")):
+        add("algorithm", "先建立热点剖析，再选择算法、数据结构或向量化候选", "low" if not analysis.get("analysis_complete") else "medium",
+            ["识别语言：" + ", ".join(profile.get("languages", [])),
+             "入口候选：" + ", ".join(item["path"] for item in profile.get("entrypoints", [])[:8])],
+            ["基线重复测量后采集 CPU profile", "用边界输入和输出指纹确认候选等价"],
+            ["稳定的运行入口", "可重复的输入和正确性校验"],
+            ["若热点受 I/O、等待或外部依赖支配，则算法重写不一定有收益"],
+            "低到中", ["改变数据结构或数值顺序可能影响兼容性和浮点结果"],
+            "若 CPU 热点集中且可优化，可能降低计算耗时；需要 profile 和基准量化。")
+    if not hypotheses:
+        hypotheses.append({"category": "general", "title": "当前项目证据不足，先确认入口与可重复负载", "confidence": "low",
+                           "evidence": [analysis.get("summary", "没有可分类的静态信号")],
+                           "validation": ["确认启动命令和代表性输入", "采集基线后再判定 CPU、GPU 或 I/O 方向"],
+                           "prerequisites": ["可执行入口", "代表性测试输入"],
+                           "falsifiers": ["补充项目配置或运行结果后重新分类"],
+                           "expected_benefit": "未知", "engineering_cost": "未知", "risks": ["没有实测前不应提出加速结论"],
+                           "evidence_level": "insufficient_static_evidence"})
+    type_priority = ("vision_inference", "cuda_kernel", "service", "data_processing", "algorithm", "io_bound")
+    primary = next((item for category in type_priority for item in hypotheses if item["category"] == category), hypotheses[0])
+    return {"diagnostic_version": 1, "project_type": primary["category"],
+            "project_type_confidence": primary["confidence"], "primary_hypothesis": primary,
+            "hypotheses": hypotheses[:5], "recommended_next_step": primary["validation"][0],
+            "measured": False}
 
 
 def save_message(task_id: str, role: str, content: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -844,7 +941,8 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
             "analysis_summary": {"summary": analysis.get("summary", ""), "analysis_complete": analysis.get("analysis_complete", False),
                                  "languages": analysis.get("languages", []), "config_files": analysis.get("config_files", []),
                                  "text_file_count": analysis.get("text_file_count", 0), "readmes": analysis.get("readmes", []),
-                                 "project_profile": analysis.get("project_profile", {})}}
+                                 "project_profile": analysis.get("project_profile", {}),
+                                 "diagnostics": analysis.get("diagnostics", {})}}
 
 
 def agent_followup(progress: dict[str, Any]) -> str:
@@ -974,6 +1072,7 @@ def project_context_for_model(project_id: str, priority_files: list[str] | None 
                 "识别语言：" + ", ".join(analysis.get("languages", [])),
                 "配置文件：" + ", ".join(analysis.get("config_files", [])),
                 "结构化项目画像（静态信号，不代表运行验证）：\n" + json.dumps(analysis.get("project_profile", {}), ensure_ascii=False),
+                "当前瓶颈假设（尚未实测）：\n" + json.dumps(analysis.get("diagnostics", {}), ensure_ascii=False),
                 "项目文件清单：\n" + "\n".join(analysis.get("inventory", []))]
     # Keep the request bounded while including actual source/document contents, not just filenames.
     remaining = 180_000
@@ -3817,6 +3916,7 @@ class Handler(BaseHTTPRequestHandler):
                     "cuda_version": environment_info.get("cuda_version"),
                     "evidence_level": "host_probe_not_project_execution",
                 }
+                analysis["diagnostics"] = diagnose_project(analysis)
                 with connect() as db:
                     db.execute("INSERT INTO project_analyses(project_id,analysis_json,created_at) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET analysis_json=excluded.analysis_json,created_at=excluded.created_at",
                                (project_id, json.dumps(analysis, ensure_ascii=False), now()))
@@ -3829,7 +3929,9 @@ class Handler(BaseHTTPRequestHandler):
                               "complete" if analysis["analysis_complete"] else "partial", analysis["summary"],
                               {"file_count": analysis["file_count"], "text_file_count": analysis["text_file_count"],
                                "languages": analysis["languages"], "entrypoint_candidates": analysis["entrypoint_candidates"],
-                               "project_profile": analysis["project_profile"]})
+                               "project_profile": analysis["project_profile"], "diagnostics": analysis["diagnostics"]})
+                save_evidence(task_id, "project_diagnostic", "static_rule_engine", "inferred",
+                              analysis["diagnostics"]["primary_hypothesis"]["title"], analysis["diagnostics"])
                 save_evidence(task_id, "optimization_goal", "goal_parser", "inferred",
                               "初始指标由规则解析提出，尚未视为用户确认。",
                               {"primary_metric": goal.get("primary_metric"), "objective": goal.get("objective"),
