@@ -2,13 +2,13 @@ import type { Dispatch, SetStateAction } from 'react'
 import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
-type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string }[] }
+type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type Iteration = { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[] }
 type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
-type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string }
+type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string; source_kind?: string; path?: string; line_start?: number; line_end?: number }
 
 type Props = {
   taskId: string
@@ -202,7 +202,7 @@ export default function OptimizationWorkbench(props: Props) {
           <h3>{patchStatus === 'applied' ? patchTitle : '原始版本'}</h3>
           <p>{patchStatus === 'applied' ? '候选已保留在隔离工作区。原始项目不会被覆盖。' : '迭代找到通过正确性检查且更快的方案后，会保留在这里。'}</p>
           {patchProposal?.changed_files?.length ? <div className="optimizer-file-list">{patchProposal.changed_files.map(file => <span key={file}><FileCode2 size={14}/>{file}</span>)}</div> : <div className="optimizer-no-candidate">尚无胜过基线的候选版本</div>}
-          {patchProposal?.knowledge_sources?.length ? <div className="optimizer-patch-sources"><b>方案参考资料</b>{patchProposal.knowledge_sources.slice(0, 4).map(source => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title}<ExternalLink size={12}/></a>)}</div> : null}
+          {patchProposal?.knowledge_sources?.length ? <div className="optimizer-patch-sources"><b>方案参考资料</b>{patchProposal.knowledge_sources.slice(0, 4).map((source,index) => source.source_kind === 'project_file' ? <span key={`${source.path}-${source.line_start}-${index}`}><FileCode2 size={13}/>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</span> : <a key={source.url || `${source.title}-${index}`} href={source.url} target="_blank" rel="noreferrer">{source.title}<ExternalLink size={12}/></a>)}</div> : null}
           {patchStatus === 'applied' && patchProposal?.summary && <details className="optimizer-best-summary"><summary>查看最佳方案说明</summary><p>{patchProposal.summary}</p><pre>{patchProposal.unified_diff}</pre></details>}
           {patchStatus === 'applied' && !active && <button className="optimizer-secondary" onClick={props.onRollback} disabled={props.patchBusy}><RotateCcw size={15}/>{props.patchBusy ? '正在回滚…' : '丢弃最佳候选'}</button>}
         </section>
@@ -229,7 +229,7 @@ export default function OptimizationWorkbench(props: Props) {
           <p>优化开始时自动搜索公开技术文档，也可以按主题检索。Agent 会在对话和方案生成时引用相关片段。</p>
           <div className="optimizer-knowledge-search"><input value={props.knowledgeQuery} onChange={event => props.setKnowledgeQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') props.onSearchKnowledge() }} placeholder="例如：Python cProfile 优化" aria-label="知识库检索主题"/><button onClick={props.onSearchKnowledge} disabled={props.knowledgeBusy || active}><Globe2 size={14}/>{props.knowledgeBusy ? '检索中…' : '联网检索'}</button></div>
           {props.knowledgeMessage && <small className="optimizer-knowledge-message">{props.knowledgeMessage}</small>}
-          {props.knowledgeSources.length ? <div className="optimizer-knowledge-list">{props.knowledgeSources.slice(0, 6).map(source => <a href={source.url} target="_blank" rel="noreferrer" key={source.id}><BookOpen size={14}/><span><b>{source.title}</b><small>{source.domain} · {source.query}</small></span><ExternalLink size={13}/></a>)}</div> : <div className="optimizer-knowledge-empty">尚未收录资料。开始优化后 Agent 会自动搜索并保存。</div>}
+          {props.knowledgeSources.length ? <div className="optimizer-knowledge-list">{props.knowledgeSources.slice(0, 6).map(source => source.source_kind === 'project_file' ? <div className="optimizer-knowledge-local" key={source.id}><FileCode2 size={14}/><span><b>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</b><small>项目源码 · {source.query}</small></span></div> : <a href={source.url} target="_blank" rel="noreferrer" key={source.id}><BookOpen size={14}/><span><b>{source.title}</b><small>{source.domain} · {source.query}</small></span><ExternalLink size={13}/></a>)}</div> : <div className="optimizer-knowledge-empty">尚未收录资料。开始优化后 Agent 会自动搜索并保存。</div>}
         </section>
 
         <details className="optimizer-config-card">

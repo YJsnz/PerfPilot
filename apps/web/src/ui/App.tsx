@@ -816,12 +816,12 @@ export default function App() {
 
   async function searchProjectKnowledge() {
     if (!task || knowledgeBusy) return
-    setKnowledgeBusy(true); setKnowledgeMessage('正在联网检索公开技术文档…'); setError('')
+    setKnowledgeBusy(true); setKnowledgeMessage('正在检索项目文件并联网搜索公开技术文档…'); setError('')
     try {
       const inferred = `${executionTargetInfo?.capabilities.languages.join(' ') || ''} ${goal.slice(0, 120)} performance optimization documentation`.trim()
       const result = await api(`/tasks/${task.id}/knowledge/search`, { method: 'POST', body: JSON.stringify({ query: knowledgeQuery.trim() || inferred }) })
-      setKnowledgeSources(result.documents || [])
-      setKnowledgeMessage(`检索到 ${result.result_count} 条结果，已收录 ${result.document_count} 份文档。`)
+      setKnowledgeSources([...(result.project_matches || []), ...(result.documents || [])])
+      setKnowledgeMessage(`项目文件匹配 ${result.project_matches?.length || 0} 段；联网结果 ${result.result_count} 条，已收录 ${result.document_count} 份公开文档。${result.errors?.length ? ` 公网来源提示：${result.errors[0]}` : ''}`)
     } catch (e) { setKnowledgeMessage(`检索失败：${String(e)}`) } finally { setKnowledgeBusy(false) }
   }
 
