@@ -210,7 +210,12 @@ def main() -> int:
     if args.max_frames < 0 or args.max_seconds < 0 or args.sample_every < 1 or args.preview_every < 1:
         raise ValueError("frame/time limits must be >= 0 and sampling intervals must be >= 1")
     elapsed_started = time.perf_counter()
+    stage_ms = {"session_init_ms": 0.0, "video_read_ms": 0.0, "preprocess_ms": 0.0,
+                "inference_ms": 0.0, "postprocess_ms": 0.0, "preview_render_ms": 0.0,
+                "verification_ms": 0.0}
+    stage_started = time.perf_counter()
     session, selected_device, model_batch, width, dtype, metadata = create_session(args.model, args.device)
+    stage_ms["session_init_ms"] += (time.perf_counter() - stage_started) * 1000
     height = int(metadata.pop("__height__"))
     keypoint_channels = int(metadata.pop("__keypoint_channels__"))
     batch_size = args.batch_size or model_batch
@@ -241,12 +246,17 @@ def main() -> int:
 
     def infer(frames_batch: list[np.ndarray], indices: list[int]) -> None:
         nonlocal inference_count, total_detections, writer
+        stage_started = time.perf_counter()
         tensors, transforms = prepare_batch(frames_batch, width, height, dtype)
         if len(frames_batch) < batch_size:
             pad_count = batch_size - len(frames_batch)
             tensors = np.concatenate([tensors, np.repeat(tensors[-1:], pad_count, axis=0)], axis=0)
+        stage_ms["preprocess_ms"] += (time.perf_counter() - stage_started) * 1000
+        stage_started = time.perf_counter()
         output = session.run(None, {session.get_inputs()[0].name: tensors})[0]
+        stage_ms["inference_ms"] += (time.perf_counter() - stage_started) * 1000
         for index, frame in enumerate(frames_batch):
+            stage_started = time.perf_counter()
             frame_output = output[index:index + 1]
             detections = decode_detections(frame_output, transforms[index], frame.shape, args.confidence, args.iou, keypoint_channels)
             if len(parity_detections) < args.verify_frames:
@@ -254,7 +264,9 @@ def main() -> int:
                 parity_frames.append(frame.copy())
             total_detections += len(detections)
             inference_count += 1
+            stage_ms["postprocess_ms"] += (time.perf_counter() - stage_started) * 1000
             if args.mode == "preview" and (inference_count - 1) % args.preview_every == 0:
+                stage_started = time.perf_counter()
                 annotated = paint(frame.copy(), detections, metadata)
                 cv2.putText(annotated, f"{selected_device.upper()} | frame {indices[index]}", (16, 30),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.8, (245, 245, 245), 2, cv2.LINE_AA)
@@ -265,9 +277,12 @@ def main() -> int:
                     if not writer.isOpened():
                         raise RuntimeError("OpenCV could not create an MP4 preview. Check the bundled video codec support.")
                 writer.write(annotated)
+                stage_ms["preview_render_ms"] += (time.perf_counter() - stage_started) * 1000
 
     while True:
+        stage_started = time.perf_counter()
         ok, frame = capture.read()
+        stage_ms["video_read_ms"] += (time.perf_counter() - stage_started) * 1000
         if not ok:
             break
         frame_index = decoded
@@ -295,6 +310,7 @@ def main() -> int:
         raise ValueError("verify-frames must be >= 0")
     parity_ok = True
     if selected_device == "cuda" and parity_frames:
+        stage_started = time.perf_counter()
         cpu_session, _, _, _, cpu_dtype, _ = create_session(args.model, "cpu")
         reference_detections: list[list[Detection]] = []
         for frame in parity_frames:
@@ -302,9 +318,13 @@ def main() -> int:
             cpu_output = cpu_session.run(None, {cpu_session.get_inputs()[0].name: tensor})[0]
             reference_detections.append(decode_detections(cpu_output[0:1], transforms[0], frame.shape, args.confidence, args.iou, keypoint_channels))
         parity_ok = all(compare_detections(reference, actual) for reference, actual in zip(reference_detections, parity_detections))
+        stage_ms["verification_ms"] += (time.perf_counter() - stage_started) * 1000
     if not parity_ok:
         raise RuntimeError(f"GPU/CPU detection parity failed on {len(parity_frames)} sampled frames (class match + IoU ≥ 0.90).")
     print(f"verification=PASS;frames={inference_count};cpu_parity_frames={len(parity_frames)}")
+    print("vision_stages=" + json.dumps({"stages_ms": {key: round(value, 3) for key, value in stage_ms.items()},
+                                       "frames": inference_count, "timing_scope": "target_program_instrumentation"},
+                                      separators=(",", ":")))
     print(f"{inference_count / elapsed:.6f}")
     print(f"device={selected_device}; providers={','.join(session.get_providers())}", file=sys.stderr)
     if args.mode == "preview":

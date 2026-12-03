@@ -42,7 +42,7 @@ python src/main.py --device cuda --mode preview --max-frames 120 --output artifa
 
 模型输入尺寸和数据类型从 ONNX 元数据读取，当前模型为 `1×3×480×640`。代码会保持图像纵横比 letterbox，按模型输出通道和 `kpt_shape` 拆分类别分数、关键点，并对候选框做 NMS。GPU 路线用 CUDA Execution Provider；前 8 帧额外与 CPU 输出比较类别、框 IoU（至少 0.90），不通过时进程失败。
 
-性能行是处理帧数除以模型初始化、视频读取、预处理、推理和后处理的墙钟时间；它不包含 UI 预览编码。基准两边使用相同帧数并都输出 `verification=PASS`，可直接用 PerfPilot 的 `stdout_numeric` + `maximize` + `match_baseline_output` 配置。完整视频会处理全部帧；`--sample-every` 是明确的抽帧速度/覆盖率折衷，不应把抽帧结果描述成逐帧等价。
+性能行是处理帧数除以模型初始化、视频读取、预处理、推理和后处理的墙钟时间；它不包含 UI 预览编码。程序另输出 `vision_stages=` JSON，分别记录模型初始化、视频读取/解码、预处理、推理、后处理、预览绘制/编码和 CPU 正确性校验耗时。PerfPilot 只对检测到该内置视觉项目的运行解析这些分阶段数据，并展示多次运行的中位数；它们是目标程序的阶段计时，不是 GPU 独占时间，也不替代完整端到端 FPS。基准两边使用相同帧数并都输出 `verification=PASS`，可直接用 PerfPilot 的 `stdout_numeric` + `maximize` + `match_baseline_output` 配置。完整视频会处理全部帧；`--sample-every` 是明确的抽帧速度/覆盖率折衷，不应把抽帧结果描述成逐帧等价。
 
 在当前 RTX 4060、CUDA 13.2 环境中，300 帧单次运行得到 CPU **47.79 FPS**、CUDA **61.02 FPS**（约 **27.7%** 提升）；两边都通过前 8 帧关键点/类别与 IoU ≥ 0.90 校验。这是单次演示数据，工作台将用 5 次测量的中位数决定候选是否胜出。
 

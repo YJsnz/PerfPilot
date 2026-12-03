@@ -2387,6 +2387,18 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
+        lines.extend(["", "### 视觉推理阶段耗时（目标程序计时）", "", "阶段值为程序自身计时并按有效运行取中位数，不等同于设备端独占耗时。", "", "| 类型 | 模型初始化 | 视频读取/解码 | 预处理 | 推理 | 后处理 | 预览绘制/编码 | CPU 正确性校验 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---:|---|"])
+        for item in experiments:
+            stage_metrics = item.get("vision_stage_metrics") or {}
+            stages = stage_metrics.get("stages", {})
+            if not stages:
+                continue
+            stage_order = ("session_init_ms", "video_read_ms", "preprocess_ms", "inference_ms",
+                           "postprocess_ms", "preview_render_ms", "verification_ms")
+            values = [stages.get(key, {}).get("median") for key in stage_order]
+            display_values = [f"{value:.3f} ms" if isinstance(value, (int, float)) else "—" for value in values]
+            lines.append("| " + " | ".join([str(item.get("kind", "unknown")), *display_values,
+                                               str(stage_metrics.get("status", "unavailable"))]) + " |")
         lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 读字节中位数 | 写字节中位数 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---|---|---|"])
         for item in experiments:
             secondary = item.get("secondary_metrics") or {}
@@ -2745,7 +2757,7 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "objective": config.get("objective", "minimize"),
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
             "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
-                                                            "sample_summary", "secondary_metrics", "output_metric_evidence",
+                                                            "sample_summary", "secondary_metrics", "output_metric_evidence", "vision_stage_metrics",
                                                             "constraint_checks", "constraint_status",
                                                             "correctness_status", "created_at")} for item in experiments],
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5]} if cpu else None,
@@ -3136,6 +3148,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     elif metric == "peak_memory_mb" and proc.returncode == 0:
         numeric_value = process_resources.get("peak_rss_mb")
     vision_fps_evidence = None
+    vision_stage_evidence = None
     if metric == "vision_fps" and proc.returncode == 0:
         frame_match = re.search(r"(?m)^verification=PASS;frames=(\d+);cpu_parity_frames=(\d+)\s*$", stdout)
         try: reported_fps = float(stdout.strip().splitlines()[-1])
@@ -3144,15 +3157,43 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = reported_fps
             vision_fps_evidence = {"status": "measured", "frames": int(frame_match.group(1)),
                                    "cpu_parity_frames": int(frame_match.group(2)), "reported_fps": reported_fps}
+            stage_line = next((line[len("vision_stages="):] for line in stdout.splitlines()
+                               if line.startswith("vision_stages=")), None)
+            if stage_line:
+                try:
+                    stage_payload = json.loads(stage_line)
+                    stage_values = stage_payload.get("stages_ms") if isinstance(stage_payload, dict) else None
+                    expected_stages = {"session_init_ms", "video_read_ms", "preprocess_ms", "inference_ms",
+                                       "postprocess_ms", "preview_render_ms", "verification_ms"}
+                    if (isinstance(stage_values, dict) and set(stage_values) == expected_stages
+                            and isinstance(stage_payload.get("frames"), int)
+                            and not isinstance(stage_payload.get("frames"), bool)
+                            and stage_payload.get("frames") == int(frame_match.group(1))
+                            and stage_payload.get("timing_scope") == "target_program_instrumentation"
+                            and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                    and math.isfinite(value) and value >= 0 for value in stage_values.values())):
+                        vision_stage_evidence = {"status": "measured", "stages_ms": stage_values,
+                                                 "frames": stage_payload["frames"],
+                                                 "timing_scope": "target_program_instrumentation"}
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    pass
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
     if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
         output_lines = normalized_stdout.splitlines()
-        verification_stdout = "\n".join(output_lines[:-1]).strip()
+        stable_lines = []
+        for line in output_lines[:-1]:
+            if metric == "vision_fps" and line.startswith("vision_stages="):
+                continue
+            if metric == "vision_fps" and line.startswith("verification=PASS;"):
+                line = re.sub(r";cpu_parity_frames=\d+\s*$", ";cpu_parity=validated", line)
+            stable_lines.append(line)
+        verification_stdout = "\n".join(stable_lines).strip()
     return {"ok": proc.returncode == 0, "timed_out": False, "exit_code": proc.returncode,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
+            "vision_stage_evidence": vision_stage_evidence,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
@@ -3222,6 +3263,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     output_fingerprints: list[str] = []
     program_outputs = []
     output_metric_evidence = []
+    vision_stage_samples: list[dict[str, float]] = []
     process_resource_samples = []
     errors = []
     cancelled = False
@@ -3280,6 +3322,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
             if result.get("vision_fps_evidence"):
                 output_metric_evidence.append(result["vision_fps_evidence"])
+            if result.get("vision_stage_evidence", {}).get("status") == "measured":
+                vision_stage_samples.append(result["vision_stage_evidence"]["stages_ms"])
             if result.get("process_resources"):
                 process_resource_samples.append(result["process_resources"])
             try:
@@ -3362,6 +3406,20 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == sample_count else None},
         "io_counter_kind": io_counter_kinds[0] if len(io_counter_kinds) == 1 else ", ".join(io_counter_kinds) if io_counter_kinds else None,
     }
+    vision_stage_keys = ("session_init_ms", "video_read_ms", "preprocess_ms", "inference_ms",
+                         "postprocess_ms", "preview_render_ms", "verification_ms")
+    vision_metric = config["metric"] == "vision_fps"
+    vision_stage_summary = ({"status": "measured" if len(vision_stage_samples) == sample_count and sample_count > 0 else "unavailable",
+                             "unit": "ms", "aggregation": "median across measured runs",
+                             "scope": "target-program instrumentation; not isolated device time",
+                             "sample_count": len(vision_stage_samples),
+                             "stages": {key: {"median": statistics.median([sample[key] for sample in vision_stage_samples])
+                                              if vision_stage_samples else None,
+                                             "samples": [sample[key] for sample in vision_stage_samples]}
+                                        for key in vision_stage_keys},
+                             "unavailable_reason": None if len(vision_stage_samples) == sample_count and sample_count > 0
+                             else "程序未输出完整且校验通过的 vision_stages 计时记录。"}
+                            if vision_metric else {"status": "not_applicable", "scope": "仅 vision_armor 专用适配器采集", "stages": {}})
     sample_mean = statistics.fmean(samples) if valid else None
     sample_stddev = statistics.pstdev(samples) if valid else None
     measured_cv = (sample_stddev / abs(sample_mean) * 100
@@ -3408,6 +3466,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
               "output_metric_evidence": output_metric_evidence,
+              "vision_stage_metrics": vision_stage_summary,
               "wall_clock_samples_ms": wall_clock_samples, "constraint_checks": constraint_checks,
               "constraint_status": constraint_status,
               "output_fingerprints": output_fingerprints, "program_outputs": program_outputs,
@@ -3462,6 +3521,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "comparison_status": result["comparison_status"],
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
+                   "vision_stage_metrics": result["vision_stage_metrics"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
                    "output_fingerprints": result["output_fingerprints"],
