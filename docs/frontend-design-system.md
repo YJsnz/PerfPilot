@@ -16,6 +16,10 @@
 
 Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载，提供旧变量别名以便分阶段迁移。共享 `Button` / `IconButton` 原语位于 `apps/web/src/ui/primitives/Button.tsx`，支持 primary/secondary/quiet/danger、紧凑/标准尺寸、图标、必填图标按钮名称、原生 disabled 和自定义 class；设置页 API 测试/记忆操作和优化台开始/停止是首批使用处。
 
+## 组件预览
+
+开发预览入口为 `/component-preview`。页面展示按钮变体/尺寸/禁用/忙碌反馈、图标按钮可访问名称、表单错误与禁用、成功/警告/运行中提示、空态和加载态。它直接复用共享设计 Token 与 `Button` 原语，不写入运行时业务数据。新增基础原语后应将默认、键盘焦点、鼠标交互、禁用、加载及错误状态补充到该页面；当前页面覆盖的是第一批共享原语，尚非全应用 Storybook。
+
 | 角色 | Token | 值 |
 |---|---|---|
 | 应用底色 | `--pp-canvas` | `#1c1d1e` |
