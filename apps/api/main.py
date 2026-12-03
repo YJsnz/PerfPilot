@@ -153,6 +153,12 @@ def initialize() -> None:
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
           result_json TEXT NOT NULL, created_at TEXT NOT NULL,
           FOREIGN KEY(task_id) REFERENCES tasks(id));
+        CREATE TABLE IF NOT EXISTS evidence_records(
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL, project_id TEXT NOT NULL,
+          evidence_type TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
+          summary TEXT NOT NULL, observed_at TEXT NOT NULL, data_json TEXT NOT NULL,
+          FOREIGN KEY(task_id) REFERENCES tasks(id), FOREIGN KEY(project_id) REFERENCES projects(id));
+        CREATE INDEX IF NOT EXISTS idx_evidence_task_time ON evidence_records(task_id,observed_at,id);
         CREATE TABLE IF NOT EXISTS project_analyses(
           project_id TEXT PRIMARY KEY, analysis_json TEXT NOT NULL, created_at TEXT NOT NULL,
           FOREIGN KEY(project_id) REFERENCES projects(id));
@@ -209,6 +215,49 @@ def emit(task_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, An
         db.execute("INSERT INTO events(task_id,type,payload_json,created_at) VALUES(?,?,?,?)",
                    (task_id, event_type, json.dumps(payload), event["created_at"]))
     return event
+
+
+def save_evidence(task_id: str, evidence_type: str, source: str, status: str,
+                  summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Persist one provenance-tagged observation without treating inference as measurement."""
+    task = task_row(task_id)
+    if not task: raise ValueError("task_not_found")
+    details = dict(data or {})
+    details.setdefault("environment", {"platform": platform.platform(), "python": platform.python_version()})
+    details.setdefault("tool_versions", {"python": platform.python_version()})
+    record = {"id": str(uuid.uuid4()), "task_id": task_id, "project_id": task["project_id"],
+              "evidence_type": evidence_type, "source": source, "status": status,
+              "summary": summary[:2000], "observed_at": now(), "data": details}
+    with connect() as db:
+        db.execute("INSERT INTO evidence_records VALUES(?,?,?,?,?,?,?,?,?)",
+                   (record["id"], task_id, task["project_id"], evidence_type, source, status,
+                    record["summary"], record["observed_at"], json.dumps(record["data"], ensure_ascii=False)))
+    return record
+
+
+def provenance_records_for_task(task_id: str) -> list[dict[str, Any]]:
+    records = rows("SELECT id,task_id,project_id,evidence_type,source,status,summary,observed_at,data_json "
+                   "FROM evidence_records WHERE task_id=? ORDER BY observed_at,id", (task_id,))
+    for record in records: record["data"] = json.loads(record.pop("data_json"))
+    return records
+
+
+def redact_command(command: list[str]) -> list[str]:
+    safe: list[str] = []
+    redact_next = False
+    for raw in command:
+        value = str(raw)
+        if redact_next:
+            safe.append("[REDACTED]"); redact_next = False; continue
+        if re.search(r"(?i)(api[-_]?key|token|secret|password|credential)", value):
+            if "=" in value or ":" in value:
+                separator = "=" if "=" in value else ":"
+                safe.append(value.split(separator, 1)[0] + separator + "[REDACTED]")
+            else:
+                safe.append(value); redact_next = True
+            continue
+        safe.append(value)
+    return safe
 
 
 def rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
@@ -1967,6 +2016,13 @@ def build_task_report(task_id: str) -> str:
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
     else: lines.append("尚无对照实验数据。")
+    provenance_records = provenance_records_for_task(task_id)
+    lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
+    if provenance_records:
+        for item in provenance_records:
+            summary = item["summary"].replace("|", "¦").replace("\n", " ")
+            lines.append(f"| `{item['evidence_type']}` | `{item['source']}` | `{item['status']}` | {item['observed_at']} | {summary} |")
+    else: lines.append("当前任务尚无结构化证据记录；旧事件和历史结果仍可在各自章节查看。")
     if config:
         lines.extend(["", f"- 运行指标：`{config.get('metric', 'unknown')}`", f"- 测量次数：{config.get('measure_runs', '—')}",
                       f"- 基线命令：`{' '.join(config.get('baseline_command', []))}`", f"- 候选命令：`{' '.join(config.get('candidate_command', []))}`"])
@@ -2564,6 +2620,15 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         result["correctness_evidence"] = {"verification": "process exit code is zero"}
     with connect() as db:
         db.execute("INSERT INTO experiments VALUES(?,?,?,?,?)", (result["experiment_id"], task_id, kind, json.dumps(result), result["created_at"]))
+    save_evidence(task_id, "tool_measurement", "local_runner", result["performance_status"],
+                  f"{kind} measurement: {result['performance_status']}; correctness {result['correctness_status']}.",
+                  {"experiment_id": result["experiment_id"], "command": redact_command(command),
+                   "metric": result["metric"], "metric_label": result["metric_label"],
+                   "samples": result["samples"], "median": result["median"], "p95": result["p95"],
+                   "correctness_status": result["correctness_status"],
+                   "output_fingerprints": result["output_fingerprints"],
+                   "environment": {"platform": platform.platform(), "python": platform.python_version()},
+                   "tool_versions": {"python": platform.python_version()}})
     emit(task_id, "experiment_completed", {"experiment_id": result["experiment_id"], "kind": kind,
                                              "performance_status": result["performance_status"],
                                              "correctness_status": result["correctness_status"],
@@ -3053,7 +3118,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("PRAGMA foreign_keys=ON")
                     if task_ids:
                         placeholders = ",".join("?" for _ in task_ids)
-                        for table in ("events", "run_configs", "experiments", "messages", "task_context", "patch_proposals",
+                        for table in ("events", "run_configs", "experiments", "evidence_records", "messages", "task_context", "patch_proposals",
                                       "cpu_profiles", "gpu_diagnoses", "cuda_runs", "cuda_profiles", "system_profiles", "agent_plans", "optimization_states"):
                             db.execute(f"DELETE FROM {table} WHERE task_id IN ({placeholders})", task_ids)
                         db.execute("DELETE FROM knowledge_documents WHERE project_id=?", (project_id,))
@@ -3271,6 +3336,10 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             experiments = rows("SELECT result_json FROM experiments WHERE task_id=? ORDER BY created_at", (match.group(1),))
             return self.reply(200, {"experiments": [json.loads(x["result_json"]) for x in experiments]})
+        match = re.fullmatch(r"/api/tasks/([\w-]+)/evidence", path)
+        if match:
+            if not task_row(match.group(1)): return self.reply(404, {"error": "task_not_found"})
+            return self.reply(200, {"evidence": provenance_records_for_task(match.group(1))})
         match = re.fullmatch(r"/api/tasks/([\w-]+)/run-config", path)
         if match:
             configs = rows("SELECT config_json FROM run_configs WHERE task_id=?", (match.group(1),))
@@ -3620,6 +3689,12 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(spec, ensure_ascii=False), task_id))
                     db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
                                (task_id, json.dumps(context, ensure_ascii=False)))
+                save_evidence(task_id, "optimization_spec", "user_confirmation", "confirmed",
+                              "用户在任务确认卡中确认了指标、方向、设备路线和正确性策略。",
+                              {"schema_version": spec["schema_version"], "primary_metric": metric,
+                               "objective": objective, "requested_execution_target": target,
+                               "correctness": correctness, "hard_constraints": normalized_constraints,
+                               "workload": spec["workload"]})
                 save_message(task_id, "assistant", "已记录并确认优化目标、执行路线和约束。进入工作台后仍需确认实际可测量的指标配置。",
                              {"kind": "optimization_spec_confirmed", "schema_version": OPTIMIZATION_SPEC_VERSION})
                 emit(task_id, "optimization_spec_confirmed", {"summary": "用户已确认优化目标、执行路线、正确性策略和硬约束。",
@@ -3680,6 +3755,14 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as db:
                     db.execute("UPDATE tasks SET goal_json=?,status=? WHERE id=?", (json.dumps(goal, ensure_ascii=False), "UNDERSTANDING", task_id))
                     db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?)", (task_id, json.dumps(context, ensure_ascii=False)))
+                save_evidence(task_id, "static_analysis", "project_scanner",
+                              "complete" if analysis["analysis_complete"] else "partial", analysis["summary"],
+                              {"file_count": analysis["file_count"], "text_file_count": analysis["text_file_count"],
+                               "languages": analysis["languages"], "entrypoint_candidates": analysis["entrypoint_candidates"]})
+                save_evidence(task_id, "optimization_goal", "goal_parser", "inferred",
+                              "初始指标由规则解析提出，尚未视为用户确认。",
+                              {"primary_metric": goal.get("primary_metric"), "objective": goal.get("objective"),
+                               "requested_execution_target": goal.get("requested_execution_target"), "user_goal": initial_text})
                 emit(task_id, "project_read", {"file_count": analysis["file_count"], "text_file_count": analysis["text_file_count"],
                                                  "analysis_complete": analysis["analysis_complete"], "summary": analysis["summary"]})
                 emit(task_id, "requirement_received", {"summary": "Project analysis completed before requirement parsing."})
@@ -3740,6 +3823,12 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as db:
                     db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (json.dumps(context, ensure_ascii=False), task_id))
                     db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(parse_goal(context["requirement_text"]), ensure_ascii=False), task_id))
+                parsed_goal = normalize_optimization_spec(json.loads(task_row(task_id)["goal_json"]))
+                save_evidence(task_id, "optimization_goal", "goal_parser", "inferred",
+                              "对话更新后重新解析目标；需再次由用户确认。",
+                              {"primary_metric": parsed_goal["primary_metric"], "objective": parsed_goal["objective"],
+                               "requested_execution_target": parsed_goal["requested_execution_target"],
+                               "user_goal": parsed_goal["user_goal"]})
                 progress = requirement_progress(task_id)
                 assistant_text, provider = deepseek_reply(task_id, progress)
                 assistant = save_message(task_id, "assistant", assistant_text, {"kind": "requirement_followup", "provider": provider})
