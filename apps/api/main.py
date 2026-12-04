@@ -5515,10 +5515,13 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
     if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
         raise ValueError(f"confirmed experiment budget exceeds {MAX_OPTIMIZATION_MEASUREMENTS} total baseline/candidate measurements")
     with OPTIMIZER_LOCK:
-        if not task_row(task_id):
-            raise ValueError("task_not_found")
-        if task_id in ACTIVE_OPTIMIZERS:
-            raise ValueError("自动优化任务已在运行。")
+        with LOCK:
+            if not task_row(task_id):
+                raise ValueError("task_not_found")
+            if task_id in ACTIVE_OPTIMIZERS:
+                raise ValueError("自动优化任务已在运行。")
+            if task_id in ACTIVE_RUNS:
+                raise ValueError("该任务已有 Runner 操作正在运行。")
         existing = read_optimization_state(task_id)
         if existing and existing.get("status") in {"running", "queued", "pausing", "paused"}:
             existing.update(status="failed", stage="failed", error="本地 API 在自动优化完成前已关闭。", stop_reason="api_restarted")
@@ -5647,6 +5650,21 @@ def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
 
 
 ACTIVE_RUNS: set[str] = set()
+
+
+def run_task_operation(task_id: str, operation: Callable[[], Any]) -> Any:
+    """Run one task-scoped operation under the same admission used by deletion."""
+    with OPTIMIZER_LOCK, LOCK:
+        if not task_row(task_id):
+            raise ValueError("task_not_found")
+        if task_id in ACTIVE_RUNS or task_id in ACTIVE_OPTIMIZERS:
+            raise ValueError("task_already_running")
+        ACTIVE_RUNS.add(task_id)
+    try:
+        return operation()
+    finally:
+        with LOCK:
+            ACTIVE_RUNS.discard(task_id)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -6168,8 +6186,9 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try:
-                    preview = run_vision_preview(preview_match.group(1), str(data.get("device", "cuda")))
+                    preview = run_task_operation(preview_match.group(1), lambda: run_vision_preview(preview_match.group(1), str(data.get("device", "cuda"))))
                 except ValueError as exc:
+                    if str(exc) == "task_already_running": return self.reply(409, {"error": str(exc)})
                     return self.reply(400, {"error": str(exc)})
                 except RuntimeError as exc:
                     return self.reply(422, {"error": str(exc)})
@@ -6235,9 +6254,11 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 network_approved = data.get("network_approved", False)
                 if not isinstance(network_approved, bool): return self.reply(400, {"error": "network_approved_must_be_boolean"})
-                try: result = search_project_knowledge(match.group(1), str(data.get("query", "")),
-                                                       network_approved=network_approved)
-                except ValueError as exc: return self.reply(400, {"error": str(exc)})
+                try: result = run_task_operation(match.group(1), lambda: search_project_knowledge(match.group(1), str(data.get("query", "")),
+                                                                                                  network_approved=network_approved))
+                except ValueError as exc:
+                    status = 409 if str(exc) == "task_already_running" else 400
+                    return self.reply(status, {"error": str(exc)})
                 except (OSError, urllib.error.URLError, TimeoutError) as exc:
                     emit(match.group(1), "knowledge_search_failed", {"summary": str(exc)[:400]})
                     return self.reply(502, {"error": "web_search_unavailable", "detail": str(exc)[:300]})
@@ -6249,7 +6270,7 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("profile_cpu", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_cpu", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
-                try: result = run_cpu_profile(task_id)
+                try: result = run_task_operation(task_id, lambda: run_cpu_profile(task_id))
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_cpu", result)
                 if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_cpu", "details": output_errors})
@@ -6261,7 +6282,7 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("profile_memory", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_memory", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
-                try: result = run_memory_profile(task_id)
+                try: result = run_task_operation(task_id, lambda: run_memory_profile(task_id))
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_memory", result)
                 if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_memory", "details": output_errors})
@@ -6272,7 +6293,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
                 tool_errors = validate_tool_input("deepseek_gpu_advice", {"task_id": task_id})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "deepseek_gpu_advice", "details": tool_errors})
-                try: result = diagnose_gpu_migration(task_id)
+                try: result = run_task_operation(task_id, lambda: diagnose_gpu_migration(task_id))
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 except RuntimeError as exc: return self.reply(502, {"error": str(exc)})
                 output_errors = validate_tool_output("deepseek_gpu_advice", result)
@@ -6291,7 +6312,7 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
                 emit(task_id, "build_approved", {"operation": "cuda_sanitize", "summary": "用户单独批准了 CUDA 临时编译；运行 Sanitizer 另需项目运行授权。"})
-                try: result = run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", []))
+                try: result = run_task_operation(task_id, lambda: run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", [])))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("cuda_sanitize", result)
@@ -6310,7 +6331,7 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
                 emit(task_id, "build_approved", {"operation": "profile_kernel", "summary": "用户单独批准了 CUDA 临时编译；运行 Kernel Profiler 另需项目运行授权。"})
-                try: result = run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", []))
+                try: result = run_task_operation(task_id, lambda: run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", [])))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_kernel", result)
@@ -6330,7 +6351,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "explicit_build_approval_required"})
                 if requires_build_approval(run_config):
                     emit(task_id, "build_approved", {"operation": "profile_system", "summary": "用户单独批准了配置的构建/测试步骤。"})
-                try: result = run_system_profile(task_id)
+                try: result = run_task_operation(task_id, lambda: run_system_profile(task_id))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_system", result)
@@ -6349,7 +6370,7 @@ class Handler(BaseHTTPRequestHandler):
                 existing = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
                 if existing and existing[0]["status"] == "applied": return self.reply(409, {"error": "candidate_patch_already_applied"})
                 try:
-                    proposal = generate_patch_proposal(task_id)
+                    proposal = run_task_operation(task_id, lambda: generate_patch_proposal(task_id))
                 except ValueError as exc:
                     emit(task_id, "patch_generation_failed", {"summary": str(exc)[:400]})
                     return self.reply(409, {"error": str(exc)})
@@ -6852,9 +6873,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "explicit_build_approval_required"})
                 if requires_build_approval(saved_config):
                     emit(task_id, "build_approved", {"operation": "run_comparison", "summary": "用户单独批准了配置的构建/测试步骤。"})
-                with LOCK:
+                with OPTIMIZER_LOCK, LOCK:
                     if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
-                    if task_id in ACTIVE_RUNS: return self.reply(409, {"error": "task_already_running"})
+                    if task_id in ACTIVE_RUNS or task_id in ACTIVE_OPTIMIZERS:
+                        return self.reply(409, {"error": "task_already_running"})
                     ACTIVE_RUNS.add(task_id)
                 try:
                     saved = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
