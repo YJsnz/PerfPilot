@@ -950,26 +950,28 @@ export default function App() {
     } catch (e) { setError(String(e)) } finally { setRunnerBusy(false) }
   }
 
-  async function runCudaCheck() {
-    if (!task || !cudaSource.trim() || !executionApproved || runnerBusy) return
+  async function runCudaCheck(sourceOverride?: string, extraSourcesOverride?: string[]) {
+    const source = (sourceOverride || cudaSource).trim()
+    if (!task || !source || !executionApproved || runnerBusy) return
     if (!buildApproved) { setError('CUDA 检查需要编译源文件；请先批准本机构建。'); return }
     setRunnerBusy(true); setError('')
     try {
-      const extra_sources = cudaExtraSources.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
-      const result = await api(`/tasks/${task.id}/cuda/sanitize`, { method: 'POST', body: JSON.stringify({ source: cudaSource.trim(), extra_sources, tool: cudaSanitizer, execution_approved: true, build_approved: buildApproved }) })
+      const extra_sources = extraSourcesOverride ?? cudaExtraSources.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
+      const result = await api(`/tasks/${task.id}/cuda/sanitize`, { method: 'POST', body: JSON.stringify({ source, extra_sources, tool: cudaSanitizer, execution_approved: true, build_approved: buildApproved }) })
       setCudaRun(result.result)
       const log = await api(`/tasks/${task.id}/events`); setEvents(log.events)
       void requestAgentPlan()
     } catch (e) { setError(String(e)) } finally { setRunnerBusy(false) }
   }
 
-  async function runCudaProfile() {
-    if (!task || !cudaSource.trim() || !executionApproved || runnerBusy || !available.profile_kernel) return
+  async function runCudaProfile(sourceOverride?: string, extraSourcesOverride?: string[]) {
+    const source = (sourceOverride || cudaSource).trim()
+    if (!task || !source || !executionApproved || runnerBusy || !available.profile_kernel) return
     if (!buildApproved) { setError('Kernel Profiling 需要编译源文件；请先批准本机构建。'); return }
     setRunnerBusy(true); setError('')
     try {
-      const extra_sources = cudaExtraSources.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
-      const result = await api(`/tasks/${task.id}/cuda/profile`, { method: 'POST', body: JSON.stringify({ source: cudaSource.trim(), extra_sources, kernel_filter: cudaKernelFilter, execution_approved: true, build_approved: buildApproved }) })
+      const extra_sources = extraSourcesOverride ?? cudaExtraSources.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
+      const result = await api(`/tasks/${task.id}/cuda/profile`, { method: 'POST', body: JSON.stringify({ source, extra_sources, kernel_filter: cudaKernelFilter, execution_approved: true, build_approved: buildApproved }) })
       setCudaProfile(result.profile)
       const log = await api(`/tasks/${task.id}/events`); setEvents(log.events)
       void requestAgentPlan()
@@ -1007,7 +1009,21 @@ export default function App() {
     if (action === 'profile_cpu') { setActiveRail('全面优化'); setOptimizationTab('CPU 分析'); void profileCpu(); return }
     if (action === 'profile_memory') { setActiveRail('全面优化'); setOptimizationTab('CPU 分析'); void profileMemory(); return }
     if (action === 'gpu_migration_assessment') { setActiveRail('全面优化'); setOptimizationTab('GPU 分析'); void assessGpuMigration(); return }
-    if (action === 'cuda_correctness_debug' || action === 'cuda_kernel_profiling') { setActiveRail('全面优化'); setOptimizationTab('CUDA 工具'); return }
+    if (action === 'cuda_correctness_debug' || action === 'cuda_kernel_profiling') {
+      setActiveRail('全面优化'); setOptimizationTab('CUDA 工具')
+      const source = cudaSources.includes(cudaSource.trim()) ? cudaSource.trim() : cudaSources[0] || ''
+      if (!source) { setError('Agent 建议运行 CUDA 工具，但当前项目没有可编译的 .cu 源文件。'); return }
+      if (cudaSources.length > 33) { setError(`当前项目有 ${cudaSources.length} 个 CUDA 编译单元，超过单次工具上限 33 个；请在 CUDA 工具页选择需要验证的源文件集合。`); return }
+      if (!executionApproved) { setError('CUDA 工具需要先批准本机执行。'); return }
+      const extraSources = cudaSources.filter(path => path !== source)
+      setCudaSource(source); setCudaExtraSources(extraSources.join('\n'))
+      if (action === 'cuda_correctness_debug') {
+        if (!available.cuda_sanitize) { setError('当前环境的 CUDA Sanitizer 工具链不可用。'); return }
+        void runCudaCheck(source, extraSources); return
+      }
+      if (!available.profile_kernel) { setError('当前环境的 Nsight Compute 工具不可用。'); return }
+      void runCudaProfile(source, extraSources); return
+    }
     if (action === 'pipeline_profiling') {
       setActiveRail('全面优化'); setOptimizationTab('GPU 分析')
       if (!configSaved) { setError('Agent 建议采集系统时间线；请先保存基线运行配置。'); return }
