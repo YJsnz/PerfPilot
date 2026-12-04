@@ -5404,17 +5404,30 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 item = {"iteration": current_iteration, "title": "候选生成能力不可用",
                         "summary": unavailable or "候选 Patch 生成工具当前不可用。",
                         "status": "tool_unavailable", "median": None, "improvement_percent": None,
-                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": ""}
+                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
+                        "execution_trace": [{"step": "候选生成", "tool": "model_provider.complete", "status": "unavailable",
+                                             "detail": "工具未启用或当前不可用；未生成 Patch、未运行 Runner。"}]}
                 state["iterations"].append(item)
                 state.update(stop_reason="tool_unavailable", error=item["summary"])
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", item)
                 break
+            generation_trace = []
             try:
                 proposal = generate_patch_proposal(task_id, best_root, execution_target=selected_target)
+                generation_trace.append({"step": "候选生成", "tool": "model_provider.complete", "status": "completed",
+                                         "detail": model_provider_state().get("provider", "configured_model")})
                 if cancellation_requested():
+                    item = {"iteration": current_iteration, "title": proposal.get("title", "候选生成已取消"),
+                            "summary": "候选已返回，但用户在进入 Patch 应用前取消了本轮。",
+                            "status": "cancelled", "median": None, "improvement_percent": None,
+                            "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
+                            "execution_trace": generation_trace + [{"step": "候选应用", "tool": "apply_trial_patch",
+                                                                     "status": "cancelled", "detail": "未应用到候选副本。"}]}
+                    state["iterations"].append(item)
                     state["stop_reason"] = "user_cancelled"
                     write_optimization_state(task_id, state)
+                    emit(task_id, "optimization_iteration_completed", item)
                     break
                 if not pause_at_checkpoint("generating_candidate"):
                     finish_cancelled()
@@ -5422,7 +5435,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 if not proposal["unified_diff"].strip():
                     item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
                             "status": "no_safe_change", "median": None, "improvement_percent": None,
-                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": ""}
+                            "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
+                            "execution_trace": generation_trace + [{"step": "Patch 校验与应用", "tool": "apply_trial_patch",
+                                                                     "status": "skipped", "detail": "模型未提供可安全应用的差异。"}]}
                     state["iterations"].append(item)
                     state.update(stop_reason="no_safe_candidate")
                     write_optimization_state(task_id, state)
@@ -5430,10 +5445,15 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     break
                 trial_root = CANDIDATES / f"{task_id}-trial-{uuid.uuid4().hex}"
                 changed_files = apply_trial_patch(best_root, trial_root, proposal["unified_diff"])
+                generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "status": "completed",
+                                         "detail": ", ".join(changed_files)})
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 item = {"iteration": current_iteration, "title": "候选生成失败", "summary": str(exc)[:500],
                         "status": "generation_failed", "median": None, "improvement_percent": None,
-                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": ""}
+                        "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
+                        "execution_trace": generation_trace + [{"step": "候选生成" if not generation_trace else "Patch 校验与应用",
+                                                                 "tool": "model_provider.complete" if not generation_trace else "apply_trial_patch",
+                                                                 "status": "failed", "detail": type(exc).__name__}]}
                 state["iterations"].append(item)
                 state.update(stage="generating_candidate", generation_failures=int(state.get("generation_failures", 0)) + 1)
                 write_optimization_state(task_id, state)
@@ -5451,7 +5471,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
                                             "status": "cancelled", "median": None, "improvement_percent": None,
                                             "correctness_status": "NOT_RUN", "changed_files": changed_files,
-                                            "unified_diff": proposal["unified_diff"]})
+                                            "unified_diff": proposal["unified_diff"],
+                                            "execution_trace": generation_trace + [
+                                                {"step": "Runner 测量", "tool": "measure", "status": "cancelled", "detail": "测量已中断，未验证候选已丢弃。"},
+                                                {"step": "正确性门槛", "tool": "verify_correctness", "status": "skipped", "detail": "未完成候选测量。"}]})
                 state["stop_reason"] = "user_cancelled"
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", state["iterations"][-1])
@@ -5475,8 +5498,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "technique": proposal.get("technique"),
                     "hypothesis": proposal.get("hypothesis") or "Agent 未提供独立假设；请将方案摘要视为待验证说明。",
                     "execution_trace": [
-                        {"step": "候选生成", "tool": "model_provider.complete", "status": "completed", "detail": provider_name},
-                        {"step": "Patch 应用", "tool": "apply_trial_patch", "status": "completed", "detail": ", ".join(changed_files)},
+                        *generation_trace,
                         {"step": "Runner 测量", "tool": "measure", "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive", "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
                         {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"), "detail": "候选输出与确认标准的比较结果"},
                     ],
