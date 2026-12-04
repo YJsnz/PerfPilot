@@ -157,6 +157,10 @@ const diagnosticToolLabels: Record<string, string> = {
   profile_memory: 'Python 内存分析', profile_system: 'Nsight Systems', cuda_sanitize: 'CUDA Sanitizer',
   profile_kernel: 'Nsight Compute',
 }
+const registeredToolLabels: Record<string, string> = {
+  profile_cpu: 'CPU 热点分析', profile_memory: 'Python 内存分析', deepseek_gpu_advice: 'GPU 迁移评估',
+  cuda_sanitize: 'CUDA Sanitizer', profile_kernel: 'Nsight Compute', profile_system: 'Nsight Systems',
+}
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
@@ -299,10 +303,11 @@ export default function OptimizationWorkbench(props: Props) {
               <div className="optimizer-agent-activity-title"><Activity size={15}/><b>最近工具与任务活动</b></div>
               {recentActivities.length ? <ol>{recentActivities.map((event, index) => {
                 const detail = event.payload?.summary || event.payload?.reason || event.payload?.note || event.payload?.action_id || event.payload?.status || ''
+                const toolId = typeof event.payload?.tool_id === 'string' ? event.payload.tool_id : ''
                 const duration = event.payload?.duration_ms
                 const approvalState = event.payload?.approvals || {}
                 const approvals = Object.entries(approvalState).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean' && !(entry[0] === 'build_approved' && approvalState.build_approval_required === false)).map(([key, allowed]) => key === 'build_approval_required' ? (allowed ? '需要构建授权' : '无需构建授权') : `${approvalLabels[key] || key}${allowed ? '已授权' : '未授权'}`).join(' · ')
-                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{(detail || approvals) && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}{approvals ? ` · ${approvals}` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
+                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}{toolId && <code className="optimizer-activity-tool-id" title={`注册 Tool ID: ${toolId}`}>{registeredToolLabels[toolId] || toolId}</code>}</b>{(detail || approvals) && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}{approvals ? ` · ${approvals}` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
               })}</ol> : <div className="optimizer-agent-activity-empty">项目分析、工具调用、候选与实验状态会按实际事件记录在这里。</div>}
             </div>
           </div>

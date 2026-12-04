@@ -5758,6 +5758,9 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
             raise ValueError("task_already_running")
         ACTIVE_RUNS.add(task_id)
     operation_id = uuid.uuid4().hex[:12]
+    # Only attach a Tool ID when the operation key is an actual allowlisted
+    # registry entry. Other task operations remain visible by operation name.
+    tool_id = operation_name if operation_name in TOOL_MAP else None
     started = time.monotonic()
     approval_state = {key: value for key, value in (approvals or {}).items()
                       if key in {"execution_approved", "build_approved", "build_approval_required",
@@ -5765,6 +5768,7 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
                       and isinstance(value, bool)}
     try:
         emit(task_id, "tool_operation_started", {"operation_id": operation_id, "operation": operation_name,
+                                                   **({"tool_id": tool_id} if tool_id else {}),
                                                    "approvals": approval_state,
                                                    "summary": f"{operation_name} 已开始。"})
     except Exception:
@@ -5776,6 +5780,7 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
     except Exception as exc:
         try:
             emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "operation": operation_name,
+                                                       **({"tool_id": tool_id} if tool_id else {}),
                                                        "approvals": approval_state,
                                                        "error_type": type(exc).__name__,
                                                        "duration_ms": round((time.monotonic() - started) * 1000),
@@ -5786,6 +5791,7 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
     else:
         try:
             emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "operation": operation_name,
+                                                          **({"tool_id": tool_id} if tool_id else {}),
                                                           "approvals": approval_state,
                                                           "duration_ms": round((time.monotonic() - started) * 1000),
                                                           "summary": f"{operation_name} 已完成。"})
