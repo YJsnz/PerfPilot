@@ -5,6 +5,7 @@ import Button from './primitives/Button'
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type Iteration = { iteration: number; title: string; summary: string; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
+type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[] }
 type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
@@ -29,6 +30,7 @@ type Props = {
   primaryMetricLabel: string
   objectiveDirection: 'minimize' | 'maximize'
   hardConstraints: { preserve_functional_output: boolean; max_memory_mb: number | null; max_runtime_ms: number | null; accuracy_tolerance: number | null }
+  diagnostics?: { primary_hypothesis: DiagnosticHypothesis; hypotheses: DiagnosticHypothesis[]; project_type_confidence: string; recommended_next_step: string; measured: boolean } | null
   onSelectExecutionTarget: (target: string) => void
   knowledgeSources: KnowledgeSource[]
   knowledgeQuery: string
@@ -160,6 +162,21 @@ export default function OptimizationWorkbench(props: Props) {
 
     <div className="optimizer-layout">
       <main className="optimizer-main">
+        {props.diagnostics?.primary_hypothesis && <section className="optimizer-diagnosis-card">
+          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">DIAGNOSIS &amp; RECOMMENDATION</span><h3>诊断与推荐方向</h3></div><span className="optimizer-diagnosis-confidence">{props.diagnostics.measured ? '包含实测证据' : '静态推断'} · {props.diagnostics.project_type_confidence} 置信度</span></div>
+          <article className="optimizer-diagnosis-primary">
+            <div className="optimizer-diagnosis-title"><h4>{props.diagnostics.primary_hypothesis.title}</h4><span>{props.diagnostics.primary_hypothesis.evidence_level || '待评估证据级别'}</span></div>
+            <p>{props.diagnostics.recommended_next_step}</p>
+            <div className="optimizer-diagnosis-facts">
+              <div><small>证据</small><ul>{props.diagnostics.primary_hypothesis.evidence.slice(0, 4).map((item, index) => <li key={`e-${index}`}>{item}</li>)}</ul></div>
+              <div><small>预期收益 · 待验证</small><p>{props.diagnostics.primary_hypothesis.expected_benefit}</p></div>
+              <div><small>工程成本</small><p>{props.diagnostics.primary_hypothesis.engineering_cost}</p></div>
+              <div><small>验证与前置条件</small><ul>{[...props.diagnostics.primary_hypothesis.validation, ...props.diagnostics.primary_hypothesis.prerequisites].slice(0, 4).map((item, index) => <li key={`v-${index}`}>{item}</li>)}</ul></div>
+              <div><small>风险与反证信号</small><ul>{[...props.diagnostics.primary_hypothesis.risks, ...props.diagnostics.primary_hypothesis.falsifiers].slice(0, 4).map((item, index) => <li key={`r-${index}`}>{item}</li>)}</ul></div>
+            </div>
+          </article>
+          {props.diagnostics.hypotheses.length > 1 && <details className="optimizer-diagnosis-alternatives"><summary>查看其他待验证方向（{props.diagnostics.hypotheses.length - 1}）</summary><div>{props.diagnostics.hypotheses.slice(1).map(item => <article key={item.category}><b>{item.title}</b><span>{item.confidence} 置信度 · {item.evidence_level}</span><p>{item.evidence.slice(0, 2).join(' · ')}</p></article>)}</div></details>}
+        </section>}
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">
             <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' ? (optimization.metric_label || '程序输出指标') : '端到端中位数'}</span>
