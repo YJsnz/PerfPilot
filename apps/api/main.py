@@ -66,6 +66,7 @@ MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
 MAX_PATCH_CHANGED_LINES = 400
 MAX_PATCH_SOURCE_BYTES = 2 * 1024 * 1024
 VISION_PREVIEW_SECONDS = 20
+PROJECT_SOURCE_CHUNKER_VERSION = 2
 
 
 def load_local_env() -> None:
@@ -257,6 +258,9 @@ def initialize() -> None:
             ),
             4: (
                 "ALTER TABLE knowledge_documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+            ),
+            5: (
+                "ALTER TABLE project_source_chunks ADD COLUMN chunker_version INTEGER NOT NULL DEFAULT 1",
             ),
         }
         applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
@@ -1676,27 +1680,84 @@ def split_knowledge_chunks(content: str, chunk_size: int | None = None, overlap:
     return chunks
 
 
-def split_project_source_chunks(content: str, chunk_size: int) -> list[tuple[int, int, str]]:
-    """Chunk source by lines so retrieved excerpts retain useful file locations."""
+def split_project_source_chunks(content: str, chunk_size: int, relative_path: str = "") -> list[tuple[int, int, str]]:
+    """Prefer document/code symbol boundaries, retaining exact source line ranges."""
+    lines = content.splitlines()
+    if not lines:
+        return []
+    suffix = Path(relative_path).suffix.lower()
+    starts = {0}
+    python_symbol = re.compile(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*")
+    js_symbol = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum)\s+[A-Za-z_$][\w$]*\b")
+    js_arrow = re.compile(r"^(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>")
+    native_symbol = re.compile(r"^(?:(?:__global__|__device__|__host__|static|inline|constexpr|template\s*<[^>]+>)\s+)*(?:[\w:<>]+(?:\s*[*&])?\s+)+[*\s]*[A-Za-z_]\w*\s*\([^;]*\)\s*(?:const\s*)?\{\s*$")
+    boundaries = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        is_markdown_heading = suffix == ".md" and bool(re.match(r"^#{1,6}\s+", stripped))
+        is_python_symbol = suffix in {".py", ".pyi"} and not line[:1].isspace() and bool(python_symbol.match(line))
+        is_js_symbol = suffix in {".js", ".jsx", ".ts", ".tsx"} and not line[:1].isspace() and bool(js_symbol.match(line) or js_arrow.match(line))
+        is_native_symbol = suffix in {".cu", ".cuh", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"} and not line[:1].isspace() and bool(native_symbol.match(line))
+        if index and (is_markdown_heading or is_python_symbol or is_js_symbol or is_native_symbol):
+            boundary = index
+            if is_python_symbol:
+                while boundary > 0 and lines[boundary - 1].lstrip().startswith("@"):
+                    boundary -= 1
+            boundaries.append(boundary)
+    starts.update(boundaries)
+    starts = sorted(starts)
+    units = [(start, starts[index + 1] if index + 1 < len(starts) else len(lines))
+             for index, start in enumerate(starts)]
     chunks: list[tuple[int, int, str]] = []
-    current: list[str] = []
-    current_size = 0
-    start_line = 1
-    for line_number, line in enumerate(content.splitlines(), 1):
-        parts = [line[index:index + chunk_size] for index in range(0, len(line), chunk_size)] or [""]
-        for part in parts:
-            if current and current_size + len(part) + 1 > chunk_size:
-                chunks.append((start_line, line_number - 1, "\n".join(current)))
-                current, current_size = [], 0
-                start_line = line_number
-            current.append(part)
-            current_size += len(part) + 1
-            if len(parts) > 1:
-                chunks.append((start_line, line_number, "\n".join(current)))
-                current, current_size = [], 0
-                start_line = line_number
-    if current:
-        chunks.append((start_line, max(start_line, len(content.splitlines())), "\n".join(current)))
+    pending: list[str] = []
+    pending_start = 0
+    pending_size = 0
+    pending_end = 0
+
+    def flush_pending() -> None:
+        nonlocal pending, pending_size
+        if pending and "\n".join(pending).strip():
+            chunks.append((pending_start + 1, pending_end, "\n".join(pending)))
+        pending, pending_size = [], 0
+
+    for unit_start, unit_end in units:
+        unit = lines[unit_start:unit_end]
+        unit_size = sum(len(line) + 1 for line in unit)
+        if unit_size <= chunk_size:
+            if pending and pending_size + unit_size > chunk_size:
+                flush_pending()
+            if not pending:
+                pending_start = unit_start
+            pending_end = unit_end
+            pending.extend(unit)
+            pending_size += unit_size
+            continue
+        flush_pending()
+        part: list[str] = []
+        part_size = 0
+        part_start = unit_start
+        for offset, line in enumerate(unit):
+            line_number = unit_start + offset
+            if len(line) > chunk_size:
+                if part:
+                    chunks.append((part_start + 1, line_number, "\n".join(part)))
+                    part, part_size = [], 0
+                for offset_in_line in range(0, len(line), chunk_size):
+                    segment = line[offset_in_line:offset_in_line + chunk_size]
+                    chunks.append((line_number + 1, line_number + 1, segment))
+                part_start = line_number + 1
+                continue
+            if part and part_size + len(line) + 1 > chunk_size:
+                chunks.append((part_start + 1, line_number, "\n".join(part)))
+                part, part_size = [], 0
+                part_start = line_number
+            if not part:
+                part_start = line_number
+            part.append(line)
+            part_size += len(line) + 1
+        if part:
+            chunks.append((part_start + 1, unit_end, "\n".join(part)))
+    flush_pending()
     return [(start, end, text) for start, end, text in chunks if text.strip()]
 
 
@@ -1751,16 +1812,17 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
         seen_paths.add(normalized)
         total_bytes += len(raw)
         digest = hashlib.sha256(raw).hexdigest()
-        existing = rows("SELECT file_sha256,chunk_size FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? AND relative_path=? LIMIT 1",
+        existing = rows("SELECT file_sha256,chunk_size,chunker_version FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? AND relative_path=? LIMIT 1",
                         (project_id, analysis_hash, normalized))
-        if existing and existing[0]["file_sha256"] == digest and existing[0]["chunk_size"] == chunk_size:
+        if (existing and existing[0]["file_sha256"] == digest and existing[0]["chunk_size"] == chunk_size
+                and existing[0]["chunker_version"] == PROJECT_SOURCE_CHUNKER_VERSION):
             continue
-        chunks = split_project_source_chunks(text_content, chunk_size)
+        chunks = split_project_source_chunks(text_content, chunk_size, normalized)
         with connect() as db:
             db.execute("DELETE FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? AND relative_path=?",
                        (project_id, analysis_hash, normalized))
-            db.executemany("INSERT INTO project_source_chunks(id,project_id,analysis_sha256,relative_path,file_sha256,chunk_size,chunk_index,line_start,line_end,content,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                           [(str(uuid.uuid4()), project_id, analysis_hash, normalized, digest, chunk_size, index, line_start, line_end, chunk, now())
+            db.executemany("INSERT INTO project_source_chunks(id,project_id,analysis_sha256,relative_path,file_sha256,chunk_size,chunk_index,line_start,line_end,content,updated_at,chunker_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                           [(str(uuid.uuid4()), project_id, analysis_hash, normalized, digest, chunk_size, index, line_start, line_end, chunk, now(), PROJECT_SOURCE_CHUNKER_VERSION)
                             for index, (line_start, line_end, chunk) in enumerate(chunks)])
     with connect() as db:
         indexed = [row[0] for row in db.execute("SELECT DISTINCT relative_path FROM project_source_chunks WHERE project_id=? AND analysis_sha256=?", (project_id, analysis_hash)).fetchall()]
