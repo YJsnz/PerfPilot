@@ -163,6 +163,23 @@ button, input, textarea, select { font-size: inherit; }
 .patch-approve { min-height: 36px; height: auto; padding-block: 8px; font-size: 13px !important; }
 .patch-title { font-size: 14px; }
 .patch-diff { font-size: 12px; line-height: 1.65; }
+.optimization-spec-heading b { font-size: 16px; }
+.optimization-spec-heading span,
+.optimization-spec-footer > span,
+.optimization-secondary-objectives > small,
+.optimization-technique-options > small,
+.optimization-objective-weights > small { font-size: 12px !important; line-height: 1.55; }
+.optimization-spec-heading > small { font-size: 12px; }
+.optimization-spec-fields label,
+.optimization-secondary-objectives label,
+.optimization-technique-options label,
+.optimization-objective-weights label { font-size: 13px; }
+.optimization-spec-fields input,
+.optimization-spec-fields select { height: 40px; font-size: 14px; }
+.optimization-secondary-objectives > b,
+.optimization-technique-options > b,
+.optimization-objective-weights > b { font-size: 13px; }
+.optimization-spec-footer button { min-height: 40px; height: auto; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
   .start-mode .chat-home { animation: none; }
   .start-mode .chat-compose,
