@@ -5514,6 +5514,8 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
     if planned_measurements > MAX_OPTIMIZATION_MEASUREMENTS:
         raise ValueError(f"confirmed experiment budget exceeds {MAX_OPTIMIZATION_MEASUREMENTS} total baseline/candidate measurements")
     with OPTIMIZER_LOCK:
+        if not task_row(task_id):
+            raise ValueError("task_not_found")
         if task_id in ACTIVE_OPTIMIZERS:
             raise ValueError("自动优化任务已在运行。")
         existing = read_optimization_state(task_id)
@@ -5793,10 +5795,17 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/projects/([\w-]+)", urlparse(self.path).path)
             if not match: return self.reply(404, {"error": "not_found"})
             project_id = match.group(1)
-            project = project_row(project_id)
-            if not project: return self.reply(404, {"error": "project_not_found"})
-            task_ids = [item["id"] for item in rows("SELECT id FROM tasks WHERE project_id=?", (project_id,))]
-            with LOCK:
+            # Serialize project deletion with optimization startup and normal
+            # Runner admission so no task can begin against a snapshot while it
+            # is being removed.
+            with OPTIMIZER_LOCK, LOCK:
+                project = project_row(project_id)
+                if not project: return self.reply(404, {"error": "project_not_found"})
+                task_ids = [item["id"] for item in rows("SELECT id FROM tasks WHERE project_id=?", (project_id,))]
+                active_optimizations = set(task_ids) & ACTIVE_OPTIMIZERS
+                if active_optimizations:
+                    return self.reply(409, {"error": "project_has_active_optimization",
+                                            "active_task_count": len(active_optimizations)})
                 if set(task_ids) & ACTIVE_RUNS:
                     return self.reply(409, {"error": "project_has_active_run"})
                 # Remove only data under PerfPilot-managed roots; never touch the original source directory.
@@ -6835,6 +6844,7 @@ class Handler(BaseHTTPRequestHandler):
                 if requires_build_approval(saved_config):
                     emit(task_id, "build_approved", {"operation": "run_comparison", "summary": "用户单独批准了配置的构建/测试步骤。"})
                 with LOCK:
+                    if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
                     if task_id in ACTIVE_RUNS: return self.reply(409, {"error": "task_already_running"})
                     ACTIVE_RUNS.add(task_id)
                 try:
