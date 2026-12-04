@@ -4,11 +4,13 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import OptimizationWorkbench from './OptimizationWorkbench'
 import SettingsCenter, { type AgentMemory, type ModelCapabilityProbe, type SettingsCapabilities } from './SettingsCenter'
+import GlobalSearch from './GlobalSearch'
 import { useDialogFocusTrap } from './useDialogFocusTrap'
 const ExecutionTargetSelect = lazy(() => import('./ExecutionTargetSelect'))
 const HighlightedCode = lazy(() => import('./HighlightedCode'))
 
 const API = 'http://127.0.0.1:8765/api'
+const SEARCH_SHORTCUT_LABEL = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 type Project = { id: string; name: string; source: string; created_at: string }
 type ProjectFileNode = { name: string; path: string; directory: boolean; children: ProjectFileNode[] }
 type ProjectFilePreview = { path: string; content: string; language: string; bytes: number }
@@ -40,7 +42,7 @@ function SkillHubPanel({ skills, query, onQueryChange, onActivate, onInstall, on
   const iconFor = (group: string) => group === 'CPU 优化' ? <Cpu size={17}/> : group === 'GPU 与 CUDA' ? <Gauge size={17}/> : group === '內存與数据' || group === '内存与数据' ? <HardDrive size={17}/> : group === '工程质量' ? <ShieldCheck size={17}/> : group === '知识检索' ? <Search size={17}/> : group === '并行与流水线' ? <Workflow size={17}/> : <Sparkles size={17}/>
   return <div className="skill-store">
     <header className="skill-store-hero"><div className="skill-store-orbit"/><div className="skill-store-hero-copy"><span className="skill-store-kicker"><Library size={14}/> PERF PILOT · SKILL STORE</span><h1>给每类性能问题，<em>配一位专家。</em></h1><p>发现可组合的分析能力，让 Agent 基于项目代码和实测证据推进优化。</p><div className="skill-store-stats"><span><b>{skills.length}</b> 项技能</span><i/><span><b>{installedCount}</b> 已安装</span><i/><span><b>{categories.length - 1}</b> 个方向</span></div></div><div className="skill-store-orbit-core"><Sparkles size={24}/><span>SKILLS<br/>FOR PERFORMANCE</span></div></header>
-    <div className="skill-store-toolbar"><div className="skill-store-tabs">{['推荐', '全部技能', '已安装'].map(tab => <button key={tab} className={collection === tab ? 'active' : ''} onClick={() => setCollection(tab)}>{tab}{tab === '已安装' && <small>{installedCount}</small>}</button>)}</div><label className="skill-store-search"><Search size={16}/><input value={query} onChange={event => onQueryChange(event.target.value)} placeholder="搜索名称、能力或标签"/><kbd>⌘ K</kbd></label></div>
+    <div className="skill-store-toolbar"><div className="skill-store-tabs">{['推荐', '全部技能', '已安装'].map(tab => <button key={tab} className={collection === tab ? 'active' : ''} onClick={() => setCollection(tab)}>{tab}{tab === '已安装' && <small>{installedCount}</small>}</button>)}</div><label className="skill-store-search"><Search size={16}/><input value={query} onChange={event => onQueryChange(event.target.value)} placeholder="搜索名称、能力或标签"/><kbd>{SEARCH_SHORTCUT_LABEL}</kbd></label></div>
     <div className="skill-store-categories">{categories.map(item => <button key={item} className={category === item ? 'active' : ''} onClick={() => setCategory(item)}>{item}</button>)}</div>
     {collection === '推荐' && !query && category === '全部分类' && featured.length > 0 && <section className="skill-featured"><div className="skill-section-heading"><div><span>为你精选</span><h2>从真实工程工作流开始</h2></div><small>FEATURED SKILLS</small></div><div className="skill-featured-grid">{featured.slice(0, 3).map(skill => <button key={skill.id} onClick={() => setSelected(skill)} className="skill-featured-card"><span className="skill-feature-icon">{iconFor(skill.category)}</span><span className="skill-feature-copy"><b>{skill.name}</b><small>{skill.category} · {skill.installed ? '已在本机' : '一键安装'}</small></span><ArrowRight size={16}/></button>)}</div></section>}
     <div className="skill-store-content">
@@ -175,6 +177,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [showImport, setShowImport] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
   const [settingsDraft, setSettingsDraft] = useState<SettingsCapabilities | null>(null)
   const [agentMemories, setAgentMemories] = useState<AgentMemory[]>([])
   const [zipFile, setZipFile] = useState<File | null>(null)
@@ -310,12 +313,27 @@ export default function App() {
   }
   useEffect(() => { void refresh() }, [])
   useEffect(() => {
+    function handleGlobalSearchShortcut(event: globalThis.KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (globalSearchOpen) { event.preventDefault(); setGlobalSearchOpen(false); return }
+        if (showImport || showSettings || fileEditorOpen) return
+        event.preventDefault()
+        const skillSearch = document.querySelector<HTMLInputElement>('.skill-store-search input')
+        if (skillSearch) { skillSearch.focus(); skillSearch.select(); return }
+        setGlobalSearchOpen(open => !open)
+      }
+    }
+    window.addEventListener('keydown', handleGlobalSearchShortcut)
+    return () => window.removeEventListener('keydown', handleGlobalSearchShortcut)
+  }, [fileEditorOpen, globalSearchOpen, showImport, showSettings])
+  useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     conversationEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'end' })
   }, [messages, sending])
   useEffect(() => {
     function closeTopmostOnEscape(event: globalThis.KeyboardEvent) {
       if (event.key !== 'Escape') return
+      if (globalSearchOpen) { setGlobalSearchOpen(false); return }
       if (skillPickerOpen) { setSkillPickerOpen(false); return }
       if (fileEditorOpen) { setFileEditorOpen(false); return }
       if (showSettings) { setShowSettings(false); return }
@@ -323,7 +341,7 @@ export default function App() {
     }
     window.addEventListener('keydown', closeTopmostOnEscape)
     return () => window.removeEventListener('keydown', closeTopmostOnEscape)
-  }, [skillPickerOpen, fileEditorOpen, showSettings, showImport, importBusy])
+  }, [globalSearchOpen, skillPickerOpen, fileEditorOpen, showSettings, showImport, importBusy])
   useEffect(() => {
     setVisionPreviewUrl(''); setVisionPreviewMessage('')
     if (!task) return
@@ -1180,7 +1198,7 @@ export default function App() {
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumbs"><span>PerfPilot</span><b>/</b><strong>{projects.find(p => p.id === projectId)?.name || '总览'}</strong></div><div className="top-actions"><div className="search"><Search size={15}/><span>搜索项目与任务</span><kbd>⌘ K</kbd></div><span className="top-divider"/><button className="icon-button" title="刷新设备能力" onClick={() => void refresh()}><Activity size={15}/></button><button className="icon-button" title="帮助"><CircleHelp size={17}/></button><div className="avatar small">PP</div></div></header>
+      <header className="topbar"><div className="breadcrumbs"><span>PerfPilot</span><b>/</b><strong>{projects.find(p => p.id === projectId)?.name || '总览'}</strong></div><div className="top-actions"><button type="button" className="search" aria-haspopup="dialog" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen(true)}><Search size={15}/><span>搜索项目与任务</span><kbd>{SEARCH_SHORTCUT_LABEL}</kbd></button><span className="top-divider"/><button className="icon-button" title="刷新设备能力" onClick={() => void refresh()}><Activity size={15}/></button><button className="icon-button" title="帮助"><CircleHelp size={17}/></button><div className="avatar small">PP</div></div></header>
 
       <div className="page-content">
         {error && <div className="error-banner"><TriangleAlert size={16}/><span>{error}</span><button onClick={() => setError('')}><X size={15}/></button></div>}
@@ -1300,6 +1318,7 @@ export default function App() {
       {fileEditorOpen && <section className="file-editor-overlay" aria-label="项目文件预览"><header className="file-editor-toolbar"><button className="editor-back-agent" onClick={() => setFileEditorOpen(false)}><ArrowLeft size={16}/><span>返回 Agent</span></button><div className="editor-file-tab">{filePreview ? <ProjectFileIcon name={filePreview.path}/> : <FileCode2 size={14}/>}<span>{filePreview?.path || selectedFilePath.split(':').slice(1).join(':')}</span></div><span className="editor-readonly"><ShieldCheck size={13}/>只读快照</span></header><div className="file-editor-body">{filePreviewBusy ? <div className="file-editor-empty">正在读取文件…</div> : filePreviewError ? <div className="file-editor-empty error">{filePreviewError}</div> : filePreview ? <div className="file-code-view"><div className="file-line-numbers" aria-hidden="true">{filePreview.content.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}</div><pre><Suspense fallback={<code>{filePreview.content}</code>}><HighlightedCode content={filePreview.content} language={filePreview.language}/></Suspense></pre></div> : <div className="file-editor-empty">选择一个项目文件以查看内容。</div>}</div><footer className="file-editor-status"><span>{filePreview?.language || 'TEXT'}</span><span>{filePreview ? `${filePreview.content.split('\n').length.toLocaleString()} 行 · ${filePreview.bytes.toLocaleString()} 字节` : 'PerfPilot 项目快照'}</span></footer></section>}
     </main>
     {showImport && <div className="modal-backdrop" onClick={() => !importBusy && setShowImport(false)}><div ref={importDialogRef} tabIndex={-1} className="modal import-modal" role="dialog" aria-modal="true" aria-label="导入本地项目" onClick={e => e.stopPropagation()}><button className="modal-close" aria-label="关闭导入窗口" onClick={() => !importBusy && setShowImport(false)}><X size={16}/></button><div className="modal-icon"><FolderOpen size={20}/></div><h2>导入本地项目</h2><p>从资源管理器选择项目文件夹。PerfPilot 会复制文件到本地快照，并排除密钥文件和常见生成目录；导入时不会执行代码。</p><input ref={el => { folderInputRef.current = el; el?.setAttribute('webkitdirectory', '') }} className="folder-picker-input" type="file" multiple onChange={e => { const files = Array.from(e.currentTarget.files || []); setFolderFiles(files); const firstPath = files[0]?.webkitRelativePath || ''; if (firstPath) setFolderName(firstPath.split('/')[0]); e.currentTarget.value = '' }} /><button className="folder-picker-button" onClick={() => folderInputRef.current?.click()} disabled={importBusy}><FolderOpen size={16}/><span>{folderFiles.length ? '重新选择文件夹' : '在资源管理器中选择文件夹'}</span><ArrowRight size={14}/></button>{folderFiles.length > 0 && <div className="folder-selection"><span className="folder-selection-dot"/><b>{folderFiles.length.toLocaleString()} 个文件已选择</b><small>{folderFiles.reduce((total, file) => total + file.size, 0) > 1024 * 1024 ? `${(folderFiles.reduce((total, file) => total + file.size, 0) / (1024 * 1024)).toFixed(1)} MiB` : `${Math.ceil(folderFiles.reduce((total, file) => total + file.size, 0) / 1024)} KiB`}</small></div>}<label>项目显示名称<input value={folderName} onChange={e => setFolderName(e.target.value)} placeholder="默认使用所选文件夹名称"/></label><button className="primary wide" onClick={() => void importFolderProject()} disabled={!folderFiles.length || importBusy}><FolderOpen size={15}/>{importBusy ? '正在导入文件夹…' : '导入所选文件夹'}</button><div className="import-divider"><span>或上传 ZIP 压缩包</span></div><label>项目 ZIP<input type="file" accept=".zip,application/zip" onChange={e => setZipFile(e.target.files?.[0] || null)}/></label><button className="quiet-button wide" onClick={() => void importZipProject()} disabled={!zipFile || importBusy}>{importBusy ? '正在安全解压…' : '上传 ZIP 并导入'}<ArrowRight size={14}/></button></div></div>}
+    <GlobalSearch open={globalSearchOpen} projects={projects} tasks={taskRecords} onClose={() => setGlobalSearchOpen(false)} onSelectProject={project => { selectProject(project.id); setActiveRail('项目中心') }} onSelectTask={record => { void openTask(record) }}/>
     {showSettings && <SettingsCenter config={settingsDraft} apiKeyDraft={apiKeyDraft} setApiKeyDraft={setApiKeyDraft} settingsBusy={settingsBusy} settingsMessage={settingsMessage} modelProbe={modelProbe} onUpdate={setSettingsDraft} onSave={() => void saveAgentSettings()} onTest={() => void testAgentConnection()} onRunShadow={() => void runModelShadowEvaluation()} shadowBusy={shadowEvalBusy} memories={agentMemories} projectId={projectId} projectName={projects.find(project => project.id === projectId)?.name || ''} onCreateMemory={createAgentMemory} onUpdateMemory={updateAgentMemory} onDeleteMemory={deleteAgentMemory} onClose={() => setShowSettings(false)}/>}
   </div>
 }
