@@ -594,6 +594,12 @@ TOOLS = [
          input_types=("applied candidate snapshot",), permissions=("rollback_confirmation",), timeout_seconds=30,
          side_effects=("deletes the isolated candidate copy and preserves the original project snapshot",),
          max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("vision_preview", "Run the built-in ONNX video preview in an isolated project copy", lambda: has_tool("python") or has_tool("py"),
+         supported_languages=("Python", "ONNX Runtime"), input_types=("built-in vision_armor project", "cpu or cuda device"),
+         command_types=("fixed preview adapter command",), permissions=("execute_benchmark",), timeout_seconds=300,
+         unavailable_reason=lambda: "未检测到 python 或 py 可执行程序。",
+         side_effects=("executes the built-in preview command in a disposable project copy and caches the generated video",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 TOOL_CONTRACTS = {
@@ -690,6 +696,18 @@ TOOL_CONTRACTS = {
         "preconditions": ["applied_candidate_exists", "explicit_rollback_confirmation"],
         "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "rollback_confirmed", "result_status"],
+    },
+    "vision_preview": {
+        "input_schema": {"type": "object", "required": ["task_id", "device", "execution_approved"], "properties": {
+            "task_id": {"type": "string", "minLength": 1}, "device": {"type": "string", "enum": ["cpu", "cuda"]},
+            "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["ok", "device", "preview_url", "bytes", "cached"], "properties": {
+            "ok": {"type": "boolean"}, "device": {"type": "string", "enum": ["cpu", "cuda"]}, "preview_url": {"type": "string"},
+            "bytes": {"type": "integer", "minimum": 1}, "duration_ms": {"type": ["integer", "number", "null"]},
+            "codec": {"type": "string"}, "cached": {"type": "boolean"}, "stdout": {"type": "string"}, "stderr": {"type": "string"}}},
+        "preconditions": ["task_is_builtin_vision_project", "preview_source_available", "explicit_execution_approval"],
+        "resource_budget": {"timeout_seconds": 300, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "device", "cached", "duration_ms", "result_status"],
     },
 }
 
@@ -6468,16 +6486,22 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
             preview_match = re.fullmatch(r"/api/tasks/([\w-]+)/preview", path)
             if preview_match:
-                if data.get("execution_approved") is not True:
+                tool_input = {"task_id": preview_match.group(1), "device": data.get("device", "cuda"),
+                              "execution_approved": data.get("execution_approved")}
+                tool_errors = validate_tool_input("vision_preview", tool_input)
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "vision_preview", "details": tool_errors})
+                if tool_input["execution_approved"] is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try:
-                    preview = run_task_operation(preview_match.group(1), lambda: run_vision_preview(preview_match.group(1), str(data.get("device", "cuda"))),
-                                                 "vision_preview", {"execution_approved": data.get("execution_approved") is True})
+                    preview = run_task_operation(preview_match.group(1), lambda: run_vision_preview(preview_match.group(1), tool_input["device"]),
+                                                 "vision_preview", {"execution_approved": tool_input["execution_approved"] is True})
                 except ValueError as exc:
                     if str(exc) == "task_already_running": return self.reply(409, {"error": str(exc)})
                     return self.reply(400, {"error": str(exc)})
                 except RuntimeError as exc:
                     return self.reply(422, {"error": str(exc)})
+                output_errors = validate_tool_output("vision_preview", preview)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "vision_preview", "details": output_errors})
                 return self.reply(200, preview)
             if path == "/api/memories":
                 try:
