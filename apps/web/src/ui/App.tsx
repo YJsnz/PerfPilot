@@ -282,7 +282,10 @@ export default function App() {
     } catch (e) { setError(`无法连接 PerfPilot 本地服务。请先启动 API：${String(e)}`) }
   }
   useEffect(() => { void refresh() }, [])
-  useEffect(() => { conversationEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [messages, sending])
+  useEffect(() => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    conversationEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'end' })
+  }, [messages, sending])
   useEffect(() => {
     function closeTopmostOnEscape(event: globalThis.KeyboardEvent) {
       if (event.key !== 'Escape') return
