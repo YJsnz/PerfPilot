@@ -3175,17 +3175,18 @@ def build_task_report(task_id: str) -> str:
             display_values = [f"{value:.3f} ms" if isinstance(value, (int, float)) else "—" for value in values]
             lines.append("| " + " | ".join([str(item.get("kind", "unknown")), *display_values,
                                                str(stage_metrics.get("status", "unavailable"))]) + " |")
-        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 读字节中位数 | 写字节中位数 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---|---|---|"])
+        lines.extend(["", "### 辅助进程资源指标", "", "| 类型 | CPU 时间中位数 (s) | 峰值 RSS 中位数 (MiB) | 峰值 RSS 最大值 (MiB) | 进程树数量峰值 | 读字节中位数 | 写字节中位数 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---|---|---|"])
         for item in experiments:
             secondary = item.get("secondary_metrics") or {}
             cpu_metric = secondary.get("cpu_time_seconds") or {}
             rss_metric = secondary.get("peak_rss_mb") or {}
             io_read = secondary.get("read_bytes") or {}
             io_write = secondary.get("write_bytes") or {}
+            process_tree = secondary.get("process_tree_count") or {}
             io_kind = secondary.get("io_counter_kind") or "unavailable"
             checks = item.get("constraint_checks") or {}
             check_summary = ", ".join(f"{name}: {check.get('status')} ({check.get('actual_max', '—')}/{check.get('limit')}{check.get('unit', '')})" for name, check in checks.items()) or "未配置"
-            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | {check_summary} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
+            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {rss_metric.get('peak') if rss_metric.get('peak') is not None else '—'} | {process_tree.get('peak') if process_tree.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | {check_summary} | CPU {cpu_metric.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / process tree {process_tree.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
     else: lines.append("尚无对照实验数据。")
     provenance_records = provenance_records_for_task(task_id)
     lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
@@ -4525,6 +4526,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
     io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
+    process_count_values = [item["process_count_peak"] for item in process_resource_samples if item.get("process_count_peak") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
     constraint_checks: dict[str, dict[str, Any]] = {}
@@ -4571,6 +4573,13 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                         "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == sample_count else None},
         "write_bytes": {"status": "measured" if len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
                          "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == sample_count else None},
+        "process_tree_count": {
+            "status": "not_configured" if config.get("resource_limits", {}).get("max_process_count") is None else
+                      "measured" if len(process_count_values) == sample_count else "unavailable",
+            "unit": "processes", "samples": process_count_values,
+            "median": statistics.median(process_count_values) if sample_count and len(process_count_values) == sample_count else None,
+            "peak": max(process_count_values) if len(process_count_values) == sample_count and process_count_values else None,
+        },
         "io_counter_kind": io_counter_kinds[0] if len(io_counter_kinds) == 1 else ", ".join(io_counter_kinds) if io_counter_kinds else None,
     }
     vision_stage_keys = ("session_init_ms", "video_read_ms", "preprocess_ms", "inference_ms",
