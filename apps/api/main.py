@@ -317,7 +317,7 @@ def recover_interrupted_optimizations() -> int:
 
 
 def emit(task_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-    safe_payload = redact_event_payload(payload)
+    safe_payload = redact_persisted_payload(payload)
     event = {"task_id": task_id, "type": event_type, "payload": safe_payload, "created_at": now()}
     with LOCK, connect() as db:
         db.execute("INSERT INTO events(task_id,type,payload_json,created_at) VALUES(?,?,?,?)",
@@ -333,12 +333,15 @@ def save_evidence(task_id: str, evidence_type: str, source: str, status: str,
     details = dict(data or {})
     details.setdefault("environment", {"platform": platform.platform(), "python": platform.python_version()})
     details.setdefault("tool_versions", {"python": platform.python_version()})
+    safe_details = redact_persisted_payload(details)
+    safe_summary = redact_sensitive_text(summary[:2000])
+    safe_source = redact_sensitive_text(source)
     record = {"id": str(uuid.uuid4()), "task_id": task_id, "project_id": task["project_id"],
-              "evidence_type": evidence_type, "source": source, "status": status,
-              "summary": summary[:2000], "observed_at": now(), "data": details}
+              "evidence_type": evidence_type, "source": safe_source, "status": status,
+              "summary": safe_summary, "observed_at": now(), "data": safe_details}
     with connect() as db:
         db.execute("INSERT INTO evidence_records VALUES(?,?,?,?,?,?,?,?,?)",
-                   (record["id"], task_id, task["project_id"], evidence_type, source, status,
+                   (record["id"], task_id, task["project_id"], evidence_type, safe_source, status,
                     record["summary"], record["observed_at"], json.dumps(record["data"], ensure_ascii=False)))
     return record
 
@@ -380,19 +383,19 @@ def redact_sensitive_text(value: str) -> str:
     return text
 
 
-EVENT_SECRET_FIELD = re.compile(
+PERSISTED_SECRET_FIELD = re.compile(
     r"(?i)^(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
     r"secret|password|passwd|credential|credentials|authorization|bearer|private[_-]?key)$"
 )
 
 
-def redact_event_payload(value: Any) -> Any:
-    """Redact common credential values from nested task-event data before storage."""
+def redact_persisted_payload(value: Any) -> Any:
+    """Redact common credential values from nested event/evidence data before storage."""
     if isinstance(value, dict):
-        return {str(key): ("[REDACTED]" if EVENT_SECRET_FIELD.fullmatch(str(key))
-                           else redact_event_payload(item)) for key, item in value.items()}
+        return {str(key): ("[REDACTED]" if PERSISTED_SECRET_FIELD.fullmatch(str(key))
+                           else redact_persisted_payload(item)) for key, item in value.items()}
     if isinstance(value, list):
-        return [redact_event_payload(item) for item in value]
+        return [redact_persisted_payload(item) for item in value]
     if isinstance(value, str):
         return redact_sensitive_text(value)
     return value
