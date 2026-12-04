@@ -1040,6 +1040,12 @@ export default function App() {
       if (!available.profile_system) { setError('当前环境未检测到 Nsight Systems，无法执行时间线采集。'); return }
       void runSystemProfile(); return
     }
+    if (action === 'review_results') {
+      setActiveRail('全面优化')
+      setOptimizationTab('计划')
+      window.requestAnimationFrame(() => document.getElementById('optimization-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+      return
+    }
     if (action === 'generate_candidate_patch') { void generateCandidatePatch(); return }
     setActiveRail('全面优化'); setOptimizationTab('计划')
   }
