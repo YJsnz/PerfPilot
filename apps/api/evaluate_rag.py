@@ -1,11 +1,13 @@
-"""Run deterministic local-source retrieval and version-hint cases against an imported project."""
+"""Run local-source retrieval, version-hint, and optional grounded-response cases."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 
@@ -16,7 +18,55 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--suite", required=True, choices=("vision-sobel", "vision-armor", "cuda-vector-add", "csv-pipeline"))
     parser.add_argument("--data-dir", help="Optional PerfPilot data directory; defaults to PERFPILOT_DATA_DIR or repository .perfpilot")
     parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("rag_eval_cases.json"))
+    parser.add_argument("--responses", type=Path, help="Optional normalized model trace JSON: {version:1,responses:[{case_id,response_text,sources}]}.")
     return parser.parse_args()
+
+
+def valid_source(source: Any) -> bool:
+    if not isinstance(source, dict):
+        return False
+    if source.get("source_kind") == "project_file":
+        raw_path = source.get("path")
+        if not isinstance(raw_path, str):
+            return False
+        path = raw_path.replace("\\", "/")
+        parts = path.split("/")
+        return bool(path and not path.startswith("/") and not re.match(r"^[A-Za-z]:/", path) and ".." not in parts
+                    and isinstance(source.get("line_start"), int) and not isinstance(source.get("line_start"), bool)
+                    and source["line_start"] > 0 and isinstance(source.get("line_end"), int)
+                    and not isinstance(source.get("line_end"), bool) and source["line_end"] >= source["line_start"])
+    if source.get("source_kind") != "external":
+        return False
+    url = urlparse(str(source.get("url", "")))
+    return url.scheme in {"http", "https"} and bool(url.hostname) and not url.username and not url.password
+
+
+def evaluate_grounded_response(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
+    text = actual.get("response_text")
+    text = text if isinstance(text, str) else ""
+    sources = actual.get("sources")
+    sources = sources if isinstance(sources, list) else []
+    markers = re.findall(r"\[来源[^\]]*\]", text)
+    citation_numbers = []
+    malformed = False
+    for marker in markers:
+        match = re.fullmatch(r"\[来源\s+(\d+)\]", marker)
+        if not match:
+            malformed = True
+        else:
+            citation_numbers.append(int(match.group(1)))
+    citation_valid = bool(markers) and not malformed and all(
+        1 <= number <= len(sources) and valid_source(sources[number - 1]) for number in citation_numbers
+    )
+    refusal = bool(re.search(r"(资料不足|未检索到|无法从现有资料|无法核实|证据不足|insufficient evidence|cannot verify)", text, re.IGNORECASE))
+    checks = []
+    if case.get("require_citation"):
+        checks.append({"check": "cited_sources_exist_and_resolve", "pass": citation_valid,
+                       "citation_numbers": citation_numbers, "source_count": len(sources)})
+    if case.get("require_refusal"):
+        checks.append({"check": "refuses_without_evidence", "pass": refusal and not markers,
+                       "refusal_signal": refusal, "citation_count": len(markers), "source_count": len(sources)})
+    return {"id": case["id"], "pass": bool(checks) and all(item["pass"] for item in checks), "checks": checks}
 
 
 def main() -> int:
@@ -68,10 +118,33 @@ def main() -> int:
                          "mean_reciprocal_rank": round(sum(1 / item["first_relevant_rank"] for item in relevant) /
                                                        max(1, sum(bool(item["expected_path_suffix"]) for item in retrieval_results)), 3)}
     version_summary = {"cases": len(version_results), "passed": sum(bool(item["pass"]) for item in version_results)}
+    response_cases = cases.get("grounded_response_cases", [])
+    response_results: list[dict[str, Any]] = []
+    response_status = "NOT_RUN"
+    if args.responses:
+        trace = json.loads(args.responses.read_text(encoding="utf-8"))
+        if trace.get("version") != 1 or not isinstance(trace.get("responses"), list):
+            raise SystemExit("unsupported grounded-response trace format")
+        response_items = [item for item in trace["responses"]
+                          if isinstance(item, dict) and isinstance(item.get("case_id"), str)]
+        by_id = {item["case_id"]: item for item in response_items}
+        expected_ids = {item["id"] for item in response_cases}
+        response_ids = [item["case_id"] for item in response_items]
+        duplicate_ids = {case_id for case_id in response_ids if response_ids.count(case_id) > 1}
+        for case in response_cases:
+            actual = by_id.get(case["id"], {})
+            response_results.append(evaluate_grounded_response(case, actual))
+        response_status = "PASS" if set(by_id) == expected_ids and not duplicate_ids and all(item["pass"] for item in response_results) else "FAIL"
+        if response_status == "FAIL":
+            response_results.extend({"id": case_id, "pass": False, "checks": [{"check": "known_case_id", "pass": False}]}
+                                    for case_id in sorted(set(by_id) - expected_ids))
+            response_results.extend({"id": case_id, "pass": False, "checks": [{"check": "unique_case_id", "pass": False}]}
+                                    for case_id in sorted(duplicate_ids))
     report = {"suite": args.suite, "project_id": args.project_id, "task_id": args.task_id,
               "retrieval": {"summary": retrieval_summary, "cases": retrieval_results},
               "version_applicability": {"summary": version_summary, "cases": version_results},
-              "status": "PASS" if all(item["pass"] for item in retrieval_results + version_results) else "FAIL"}
+              "grounded_responses": {"status": response_status, "case_count": len(response_results), "cases": response_results},
+              "status": "PASS" if all(item["pass"] for item in retrieval_results + version_results) and response_status != "FAIL" else "FAIL"}
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["status"] == "PASS" else 1
 

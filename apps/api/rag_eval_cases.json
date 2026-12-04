@@ -82,6 +82,12 @@
       }
     ]
   },
+  "grounded_response_cases": [
+    {"id": "project-citation-has-path-and-lines", "require_citation": true, "require_refusal": false},
+    {"id": "web-citation-must-be-a-valid-url", "require_citation": true, "require_refusal": false},
+    {"id": "unknown-source-number-is-rejected", "require_citation": true, "require_refusal": false},
+    {"id": "empty-retrieval-requires-refusal", "require_citation": false, "require_refusal": true}
+  ],
   "version_applicability_cases": [
     {
       "id": "exact-pin-match-is-unverified",
