@@ -2,6 +2,8 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Pause, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
+const API = 'http://127.0.0.1:8765/api'
+
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; technique?: string | null; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type IterationMetric = { label: string; median: number | null; unit: string; status: string; sample_count?: number }
@@ -14,6 +16,7 @@ type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments
 type OptimizationState = { status: 'queued' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed' | 'cancelled'; stage: string; resume_stage?: string; pause_requested?: boolean; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string; source_kind?: string; path?: string; line_start?: number; line_end?: number; metadata?: { published_at?: string; modified_at?: string; version_hint?: string; license_hint?: string; technology_versions?: string[]; verification?: string; applicability?: { technology: string; page_version: string; status: string; detail: string }[] } }
+type EvidenceRecord = { id: string; evidence_type: string; source: string; status: string; summary: string; observed_at: string; data?: Record<string, unknown> }
 
 type Props = {
   taskId: string
@@ -167,8 +170,27 @@ const registeredToolLabels: Record<string, string> = {
 
 export default function OptimizationWorkbench(props: Props) {
   const [focusedOperationId, setFocusedOperationId] = useState('')
+  const [evidenceRecords, setEvidenceRecords] = useState<EvidenceRecord[]>([])
+  const [evidenceError, setEvidenceError] = useState('')
   const { optimization, patchProposal, patchStatus } = props
   const active = ['queued', 'running', 'pausing', 'paused'].includes(optimization?.status || '')
+  useEffect(() => {
+    let mounted = true
+    const loadEvidence = async () => {
+      try {
+        const response = await fetch(`${API}/tasks/${props.taskId}/evidence`)
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`)
+        if (mounted) { setEvidenceRecords(Array.isArray(result.evidence) ? result.evidence : []); setEvidenceError('') }
+      } catch (error) {
+        if (mounted) setEvidenceError(String(error))
+      }
+    }
+    void loadEvidence()
+    if (!active) return () => { mounted = false }
+    const timer = window.setInterval(() => void loadEvidence(), 5000)
+    return () => { mounted = false; window.clearInterval(timer) }
+  }, [props.taskId, active, props.events.length])
   const terminal = optimization?.status === 'complete' || optimization?.status === 'failed' || optimization?.status === 'cancelled'
   const generationFailedTwice = optimization?.iterations?.slice(-2).length === 2 && optimization.iterations.slice(-2).every(item => item.status === 'generation_failed')
   const best = optimization?.best_median
@@ -321,6 +343,16 @@ export default function OptimizationWorkbench(props: Props) {
             </div>
           </div>
         </section>
+        <details className="optimizer-evidence-audit">
+          <summary><span><span className="optimizer-kicker">PROVENANCE</span><b>Agent 证据记录</b></span><small>{evidenceError ? '暂时无法读取' : `${evidenceRecords.length} 条记录`}</small></summary>
+          {evidenceError ? <p className="optimizer-evidence-audit-empty">证据接口暂时不可用：{evidenceError}</p> : evidenceRecords.length ? <ol>{[...evidenceRecords].reverse().slice(0, 30).map(record => {
+            const data = record.data || {}
+            const refs = Array.isArray(data.sources) ? data.sources : Array.isArray(data.cited_sources) ? data.cited_sources : Array.isArray(data.evidence_refs) ? data.evidence_refs : []
+            const provider = typeof data.provider === 'string' ? data.provider : typeof data.model === 'string' ? data.model : ''
+            const duration = typeof data.duration_ms === 'number' ? `${data.duration_ms} ms` : ''
+            return <li key={record.id}><div><b>{record.evidence_type.replaceAll('_', ' ')}</b><span>{record.status}</span></div><p>{record.summary}</p><small>{record.source}{provider ? ` · ${provider}` : ''}{duration ? ` · ${duration}` : ''} · {new Date(record.observed_at).toLocaleString()}</small>{refs.length > 0 && <ul>{refs.slice(0, 5).map((ref: any, index: number) => <li key={`${record.id}:${index}`}>{typeof ref === 'string' ? ref : [ref.title, ref.url, ref.path, ref.line_start ? `${ref.line_start}${ref.line_end ? `-${ref.line_end}` : ''}` : ''].filter(Boolean).join(' · ')}</li>)}</ul>}</li>
+          })}</ol> : <p className="optimizer-evidence-audit-empty">完成项目分析、检索或工具调用后，来源与实测记录会显示在这里。</p>}
+        </details>
         {props.diagnostics?.primary_hypothesis && <section className="optimizer-diagnosis-card" id="optimization-diagnosis">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">DIAGNOSIS &amp; RECOMMENDATION</span><h3>诊断与推荐方向</h3></div><span className="optimizer-diagnosis-confidence">{props.diagnostics.measured ? '包含实测证据' : '静态推断'} · {props.diagnostics.project_type_confidence} 置信度</span></div>
           <article className="optimizer-diagnosis-primary">
