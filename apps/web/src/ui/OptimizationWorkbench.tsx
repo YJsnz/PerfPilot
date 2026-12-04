@@ -144,6 +144,7 @@ const taskActivityLabels: Record<string, string> = {
   knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', knowledge_search_skipped: '知识检索已跳过', patch_proposed: '候选 Patch 已生成',
   patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: 'Patch 生成失败', preflight_completed: '构建/测试预检完成',
   preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准',
+  tool_operation_started: '工具操作开始', tool_operation_completed: '工具操作完成', tool_operation_failed: '工具操作失败',
 }
 
 export default function OptimizationWorkbench(props: Props) {
@@ -273,7 +274,8 @@ export default function OptimizationWorkbench(props: Props) {
               <div className="optimizer-agent-activity-title"><Activity size={15}/><b>最近工具与任务活动</b></div>
               {recentActivities.length ? <ol>{recentActivities.map((event, index) => {
                 const detail = event.payload?.summary || event.payload?.reason || event.payload?.note || event.payload?.action_id || event.payload?.status || ''
-                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{detail && <small>{String(detail).slice(0, 220)}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
+                const duration = event.payload?.duration_ms
+                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{detail && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
               })}</ol> : <div className="optimizer-agent-activity-empty">项目分析、工具调用、候选与实验状态会按实际事件记录在这里。</div>}
             </div>
           </div>
