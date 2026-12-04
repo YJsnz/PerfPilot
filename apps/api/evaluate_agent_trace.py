@@ -3,8 +3,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
+
+
+def redact_trace_value(value: Any) -> Any:
+    """Redact common credentials from values echoed into evaluator reports."""
+    if isinstance(value, dict):
+        return {str(key): "[REDACTED]" if re.search(r"(?i)(api[-_]?key|token|secret|password|credential)", str(key))
+                else redact_trace_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_trace_value(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    text = re.sub(r"(?im)-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED PRIVATE KEY]", value)
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", text)
+    text = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b", "[REDACTED TOKEN]", text)
+    text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s]+", r"\1[REDACTED]", text)
+    return re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
 
 
 def check_case(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
@@ -12,7 +29,8 @@ def check_case(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
 
     def check(name: str, passed: bool, expected_value: Any, actual_value: Any) -> None:
-        checks.append({"check": name, "pass": bool(passed), "expected": expected_value, "actual": actual_value})
+        checks.append({"check": name, "pass": bool(passed), "expected": expected_value,
+                       "actual": redact_trace_value(actual_value)})
 
     if "execution_target" in expected:
         check("execution_target", actual.get("execution_target") in expected["execution_target"],
