@@ -62,6 +62,8 @@ type Props = {
   setMaxProcessRssMb: Dispatch<SetStateAction<number>>
   maxWorkingTreeMb: number
   setMaxWorkingTreeMb: Dispatch<SetStateAction<number>>
+  maxProcessCount: number
+  setMaxProcessCount: Dispatch<SetStateAction<number>>
   verificationType: 'match_baseline_output' | 'exit_code'
   setVerificationType: Dispatch<SetStateAction<'match_baseline_output' | 'exit_code'>>
   baselineCommand: string
@@ -433,7 +435,8 @@ export default function OptimizationWorkbench(props: Props) {
           <small className="optimizer-hint">{props.isolationBackend === 'wsl_bubblewrap' ? '应用于基线、候选及其构建/测试命令。禁用网络；只有项目副本可持久写入，临时目录使用隔离的内存盘；CUDA Lab、CPU/System Profile 与视觉预览暂不经过此后端。' : '项目副本只隔离工作目录，批准后的程序仍以当前用户权限运行。'} {props.isolationBackends.find(item => item.id === 'wsl_bubblewrap')?.available ? 'WSL bubblewrap 已检测到；命名空间权限仍会在运行时校验。' : props.isolationBackends.find(item => item.id === 'wsl_bubblewrap')?.reason || '正在检查 WSL 隔离能力。'}</small>
           <label>直接进程峰值 RSS 上限（MiB，0 不限）<input type="number" min={0} max={65536} step={128} value={props.maxProcessRssMb} onChange={e => props.setMaxProcessRssMb(Number(e.target.value))}/></label>
           <label>工作副本文件总大小上限（MiB，0 不限）<input type="number" min={0} max={262144} step={64} value={props.maxWorkingTreeMb} onChange={e => props.setMaxWorkingTreeMb(Number(e.target.value))}/></label>
-          <small className="optimizer-hint">CPU / RSS 采样直接启动的进程；工作副本占用每 0.5 秒采样逻辑文件大小（含项目原文件、不跟随符号链接），超限会停止命令。采样期间可能少量越界，扫描开销也会影响本轮墙钟时间。它不限制物理磁盘块、子进程资源树或网络，也不是操作系统沙箱。</small>
+          <label>进程树数量上限（0 不限，最多 512）<input type="number" min={0} max={512} step={1} value={props.maxProcessCount} onChange={e => props.setMaxProcessCount(Math.floor(Number(e.target.value) || 0))}/></label>
+          <small className="optimizer-hint">CPU / RSS 采样直接启动的进程；进程数每 50 ms 扫描一次 Windows/Linux 可见的父子进程关系；工作副本占用每 0.5 秒采样逻辑文件大小（含项目原文件、不跟随符号链接），超限会停止命令。采样期间可能少量越界，扫描开销也会影响本轮墙钟时间。进程数/CPU/RSS 都是采样软限制，不是内核配额；WSL 沙箱暂不支持进程树遥测。</small>
           <label>每轮测量次数<input type="number" value={5} readOnly/></label>
           <button className="optimizer-secondary" onClick={props.onSaveConfig} disabled={props.runnerBusy}>{props.runnerBusy ? '保存中…' : '保存运行配置'}</button>
         </details>

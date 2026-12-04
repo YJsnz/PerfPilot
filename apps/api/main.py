@@ -3832,7 +3832,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(resource_limits, dict):
         errors.append("resource_limits must be an object")
     else:
-        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_working_tree_mb"}
+        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_working_tree_mb", "max_process_count"}
         if unexpected_limits: errors.append("resource_limits contains unsupported keys: " + ", ".join(sorted(unexpected_limits)))
         for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536),
                                       ("max_working_tree_mb", 64, 262144)):
@@ -3840,8 +3840,14 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
                                       not math.isfinite(value) or not minimum <= value <= maximum):
                 errors.append(f"resource_limits.{key} must be between {minimum} and {maximum}")
+        process_count_limit = resource_limits.get("max_process_count")
+        if process_count_limit is not None and (not isinstance(process_count_limit, int) or isinstance(process_count_limit, bool)
+                                                 or not 1 <= process_count_limit <= 512):
+            errors.append("resource_limits.max_process_count must be an integer between 1 and 512")
         if isolation_backend == "wsl_bubblewrap" and (resource_limits.get("max_cpu_seconds") is not None or resource_limits.get("max_rss_mb") is not None):
             errors.append("WSL bubblewrap does not yet enforce guest CPU-time or peak-RSS quotas; clear those limits or use project-copy execution")
+        if isolation_backend == "wsl_bubblewrap" and resource_limits.get("max_process_count") is not None:
+            errors.append("WSL bubblewrap guest process counts are not yet collected; clear max_process_count or use project-copy execution")
     if isolation_backend == "wsl_bubblewrap" and config.get("metric", "total_runtime_ms") == "peak_memory_mb":
         errors.append("WSL bubblewrap does not yet provide guest peak-RSS measurements")
     runs = config.get("measure_runs", 3)
@@ -3918,6 +3924,61 @@ def validate_command(command: Any) -> list[str]:
     elif executable.startswith("-"):
         return ["executable must be a command name or relative project path"]
     return []
+
+
+def process_tree_count(root_pid: int) -> int | None:
+    """Count a command process and observed descendants without requiring psutil."""
+    parents: dict[int, int] = {}
+    try:
+        if os.name == "nt":
+            class ProcessEntry32W(ctypes.Structure):
+                _fields_ = [("dwSize", ctypes.c_ulong), ("cntUsage", ctypes.c_ulong),
+                            ("th32ProcessID", ctypes.c_ulong), ("th32DefaultHeapID", ctypes.c_size_t),
+                            ("th32ModuleID", ctypes.c_ulong), ("cntThreads", ctypes.c_ulong),
+                            ("th32ParentProcessID", ctypes.c_ulong), ("pcPriClassBase", ctypes.c_long),
+                            ("dwFlags", ctypes.c_ulong), ("szExeFile", ctypes.c_wchar * 260)]
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+            kernel.CreateToolhelp32Snapshot.argtypes = [ctypes.c_ulong, ctypes.c_ulong]
+            kernel.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry32W)]
+            kernel.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry32W)]
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            snapshot = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
+            invalid_handle = ctypes.c_void_p(-1).value
+            if snapshot in (None, invalid_handle): return None
+            try:
+                entry = ProcessEntry32W()
+                entry.dwSize = ctypes.sizeof(entry)
+                if not kernel.Process32FirstW(snapshot, ctypes.byref(entry)): return None
+                while True:
+                    parents[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+                    if not kernel.Process32NextW(snapshot, ctypes.byref(entry)): break
+            finally:
+                kernel.CloseHandle(snapshot)
+        elif sys.platform.startswith("linux"):
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit(): continue
+                try:
+                    raw = (entry / "stat").read_text(encoding="ascii")
+                    fields = raw[raw.rfind(")") + 2:].split()
+                    parents[int(entry.name)] = int(fields[1])
+                except (OSError, IndexError, ValueError):
+                    continue
+        else:
+            return None
+    except (OSError, AttributeError):
+        return None
+    children: dict[int, list[int]] = {}
+    for pid, parent in parents.items():
+        children.setdefault(parent, []).append(pid)
+    count, pending, visited = 0, [root_pid], set()
+    while pending:
+        current = pending.pop()
+        if current in visited: continue
+        visited.add(current)
+        if current in parents or current == root_pid: count += 1
+        pending.extend(children.get(current, []))
+    return count if root_pid in parents or root_pid == os.getpid() else (count or None)
 
 
 class ProcessResourceSampler:
@@ -4077,6 +4138,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     limits = resource_limits if isinstance(resource_limits, dict) else {}
     max_working_tree_mb = limits.get("max_working_tree_mb")
     working_tree_peak_bytes: int | None = None
+    process_count_peak: int | None = None
     if max_working_tree_mb is not None:
         try:
             working_tree_peak_bytes = measure_working_tree_bytes(cwd)
@@ -4109,7 +4171,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         deadline = time.monotonic() + timeout
         if resource_sampler: resource_sampler.sample()
         def check_resource_limits() -> None:
-            nonlocal resource_limit_exceeded, resource_limit_unavailable
+            nonlocal resource_limit_exceeded, resource_limit_unavailable, process_count_peak
             if limits.get("max_cpu_seconds") is not None:
                 if resource_sampler is None:
                     resource_limit_unavailable = "cpu_time"
@@ -4124,6 +4186,17 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                     resource_limit_unavailable = "peak_rss"
                 elif resource_sampler.peak_rss_bytes > float(limits["max_rss_mb"]) * 1024 * 1024:
                     resource_limit_exceeded = "max_rss_mb"
+            if limits.get("max_process_count") is not None:
+                if isolated:
+                    resource_limit_unavailable = "process_count"
+                else:
+                    observed_count = process_tree_count(proc.pid)
+                    if observed_count is None:
+                        resource_limit_unavailable = "process_count"
+                    else:
+                        process_count_peak = max(process_count_peak or 0, observed_count)
+                        if observed_count > int(limits["max_process_count"]):
+                            resource_limit_exceeded = "max_process_count"
             if max_working_tree_mb is not None and time.monotonic() >= next_working_tree_sample:
                 sample_working_tree()
 
@@ -4181,6 +4254,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "io_counter_kind": None, "scope": "guest process metrics unavailable for WSL sandbox",
             "unavailable_reason": "WSL guest process telemetry is not collected by the host sampler."}
         process_resources["working_tree_peak_bytes"] = working_tree_peak_bytes
+        process_resources["process_count_peak"] = process_count_peak
+        process_resources["process_count_status"] = "measured" if process_count_peak is not None else "unavailable"
         if resource_sampler: resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
         output_size = out_file.tell()

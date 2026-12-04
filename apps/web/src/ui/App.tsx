@@ -196,6 +196,7 @@ export default function App() {
   const [maxCpuSeconds, setMaxCpuSeconds] = useState(0)
   const [maxProcessRssMb, setMaxProcessRssMb] = useState(0)
   const [maxWorkingTreeMb, setMaxWorkingTreeMb] = useState(0)
+  const [maxProcessCount, setMaxProcessCount] = useState(0)
   const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>('total_runtime_ms')
   const [runMetricLabel, setRunMetricLabel] = useState('端到端运行时间')
   const [runObjective, setRunObjective] = useState<'minimize' | 'maximize'>('minimize')
@@ -374,6 +375,7 @@ export default function App() {
     setProjectId(id); setTask(null); setGoal(''); setMessages([]); setProgress(null); setOptimizationSpecDirty(false); setEvents([])
     setWorkspaceStarted(false); setActiveRail('总览'); setBuildApproved(false); setExecutionApproved(false); setConfigSaved(false); setRunResult(null); setOptimization(null)
     setIsolationBackend('process_copy')
+    setMaxProcessCount(0)
     setExecutionTargetInfo(null); setSelectedExecutionTarget('cpu'); setKnowledgeSources([]); setKnowledgeQuery(''); setKnowledgeMessage(''); knowledgeReloadedRef.current = false
       setPatchProposal(null); setPatchStatus('none'); setCpuProfile(null); setMemoryProfile(null); setGpuDiagnosis(null); setCudaRun(null); setCudaProfile(null); setSystemProfile(null); setAgentPlan(null); setExperimentHistory([])
     setBaselineCommand('["python", "main.py"]'); setCandidateCommand('["python", "optimized.py"]'); setBuildCommand(''); setTestCommand('')
@@ -402,6 +404,7 @@ export default function App() {
     setTask(null); setGoal(''); setMessages([]); setProgress(null); setOptimizationSpecDirty(false); setEvents([])
     setWorkspaceStarted(false); setActiveRail('总览'); setBuildApproved(false); setExecutionApproved(false); setConfigSaved(false); setRunResult(null); setOptimization(null)
     setIsolationBackend('process_copy')
+    setMaxProcessCount(0)
     setExecutionTargetInfo(null); setSelectedExecutionTarget('cpu'); setKnowledgeSources([]); setKnowledgeQuery(''); setKnowledgeMessage(''); knowledgeReloadedRef.current = false
     setPatchProposal(null); setPatchStatus('none'); setCpuProfile(null); setMemoryProfile(null); setGpuDiagnosis(null); setCudaRun(null); setCudaProfile(null); setSystemProfile(null); setAgentPlan(null); setExperimentHistory([])
     window.localStorage.removeItem('perfpilot.activeTaskId')
@@ -491,6 +494,7 @@ export default function App() {
       setMaxCpuSeconds(config.resource_limits?.max_cpu_seconds || 0)
       setMaxProcessRssMb(config.resource_limits?.max_rss_mb || 0)
       setMaxWorkingTreeMb(config.resource_limits?.max_working_tree_mb || 0)
+      setMaxProcessCount(config.resource_limits?.max_process_count || 0)
       setMeasureRuns(config.measure_runs || 10); setConfigSaved(Boolean(config.baseline_command && config.candidate_command))
       setRunMetric(config.metric === 'stdout_numeric' ? 'stdout_numeric' : config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : config.metric === 'vision_fps' ? 'vision_fps' : 'total_runtime_ms')
       setRunMetricLabel(config.metric_label || (config.metric === 'stdout_numeric' ? '程序输出指标' : config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : config.metric === 'vision_fps' ? '视觉项目 FPS' : '端到端运行时间'))
@@ -638,6 +642,7 @@ export default function App() {
         setMaxCpuSeconds(result.config.resource_limits?.max_cpu_seconds || 0)
         setMaxProcessRssMb(result.config.resource_limits?.max_rss_mb || 0)
         setMaxWorkingTreeMb(result.config.resource_limits?.max_working_tree_mb || 0)
+        setMaxProcessCount(result.config.resource_limits?.max_process_count || 0)
         setRunMetric(result.config.metric === 'vision_fps' ? 'vision_fps' : result.config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : result.config.metric === 'stdout_numeric' ? 'stdout_numeric' : 'total_runtime_ms')
         setRunMetricLabel(result.config.metric_label || (result.config.metric === 'vision_fps' ? '视觉项目 FPS' : result.config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : '端到端运行时间'))
         setRunObjective(result.config.objective === 'maximize' ? 'maximize' : 'minimize')
@@ -673,7 +678,8 @@ export default function App() {
         isolation_backend: isolationBackend, execution_target: selectedExecutionTarget,
         resource_limits: { max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
           max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null,
-          max_working_tree_mb: maxWorkingTreeMb > 0 ? maxWorkingTreeMb : null },
+          max_working_tree_mb: maxWorkingTreeMb > 0 ? maxWorkingTreeMb : null,
+          max_process_count: maxProcessCount > 0 ? maxProcessCount : null },
         warmup_runs: progress?.optimization_spec.experiment_budget.warmup_runs ?? 1,
         measure_runs: progress?.optimization_spec.experiment_budget.samples_per_candidate ?? measureRuns,
         adaptive_extra_runs: progress?.optimization_spec.experiment_budget.adaptive_extra_samples ?? 0,
@@ -1171,10 +1177,11 @@ export default function App() {
           knowledgeBusy={knowledgeBusy} knowledgeMessage={knowledgeMessage} onSearchKnowledge={() => void searchProjectKnowledge()}
           runMetric={runMetric} setRunMetric={value => { setRunMetric(value); setConfigSaved(false) }} runMetricLabel={runMetricLabel} setRunMetricLabel={value => { setRunMetricLabel(value); setConfigSaved(false) }} runObjective={runObjective} setRunObjective={value => { setRunObjective(value); setConfigSaved(false) }}
           runTimeoutSeconds={runTimeoutSeconds} setRunTimeoutSeconds={value => { setRunTimeoutSeconds(value); setConfigSaved(false) }}
-          isolationBackend={isolationBackend} setIsolationBackend={value => { setIsolationBackend(value); setConfigSaved(false); setExecutionApproved(false); if (value === 'wsl_bubblewrap') { setMaxCpuSeconds(0); setMaxProcessRssMb(0); if (runMetric === 'peak_memory_mb') { setRunMetric('total_runtime_ms'); setRunMetricLabel('端到端运行时间') } } }} isolationBackends={isolationBackends}
+          isolationBackend={isolationBackend} setIsolationBackend={value => { setIsolationBackend(value); setConfigSaved(false); setExecutionApproved(false); if (value === 'wsl_bubblewrap') { setMaxCpuSeconds(0); setMaxProcessRssMb(0); setMaxProcessCount(0); if (runMetric === 'peak_memory_mb') { setRunMetric('total_runtime_ms'); setRunMetricLabel('端到端运行时间') } } }} isolationBackends={isolationBackends}
           maxCpuSeconds={maxCpuSeconds} setMaxCpuSeconds={value => { setMaxCpuSeconds(value); setConfigSaved(false) }}
           maxProcessRssMb={maxProcessRssMb} setMaxProcessRssMb={value => { setMaxProcessRssMb(value); setConfigSaved(false) }}
           maxWorkingTreeMb={maxWorkingTreeMb} setMaxWorkingTreeMb={value => { setMaxWorkingTreeMb(value); setConfigSaved(false) }}
+          maxProcessCount={maxProcessCount} setMaxProcessCount={value => { setMaxProcessCount(value); setConfigSaved(false) }}
           verificationType={verificationType} setVerificationType={value => { setVerificationType(value); setConfigSaved(false) }}
           baselineCommand={baselineCommand} setBaselineCommand={value => { setBaselineCommand(value); setConfigSaved(false); setExecutionApproved(false) }}
           candidateCommand={candidateCommand} setCandidateCommand={value => { setCandidateCommand(value); setConfigSaved(false); setExecutionApproved(false) }}
