@@ -9,8 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from evaluate_agent_trace import validate_schema
-from model_providers import Completion, configured_provider
+try:
+    from .evaluate_agent_trace import validate_schema
+    from .model_providers import Completion, configured_provider
+except ImportError:
+    from evaluate_agent_trace import validate_schema
+    from model_providers import Completion, configured_provider
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,17 +54,8 @@ def evaluate_case(name: str, category: str, evaluate: Callable[[], tuple[bool, s
             "duration_ms": round((time.perf_counter() - started) * 1000, 1), "detail": detail}
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Optional JSON report path. Raw model responses are never stored.")
-    args = parser.parse_args()
-    load_local_env()
-    provider = configured_provider()
-    if provider.name != "local_openai_compatible":
-        raise SystemExit("This evaluator requires PERFPILOT_MODEL_PROVIDER=local_openai_compatible.")
-    if not provider.configured:
-        raise SystemExit("Configure a localhost OpenAI-compatible model endpoint and model name first.")
-
+def evaluate_provider(provider: Any) -> dict[str, Any]:
+    """Evaluate a provider with synthetic prompts; never execute tools or retain raw replies."""
     tool_name = "profile_cpu"
     tool_schema = {
         "type": "object", "required": ["task_id", "execution_approved"], "additionalProperties": False,
@@ -185,6 +180,20 @@ def main() -> int:
             "No token, energy, GPU, or cross-model latency comparison is collected.",
         ],
     }
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Optional JSON report path. Raw model responses are never stored.")
+    args = parser.parse_args()
+    load_local_env()
+    provider = configured_provider()
+    if provider.name != "local_openai_compatible":
+        raise SystemExit("This evaluator requires PERFPILOT_MODEL_PROVIDER=local_openai_compatible.")
+    if not provider.configured:
+        raise SystemExit("Configure a localhost OpenAI-compatible model endpoint and model name first.")
+    report = evaluate_provider(provider)
     serialized = json.dumps(report, ensure_ascii=False, indent=2)
     print(serialized)
     if args.output:

@@ -43,10 +43,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlparse, urlunparse
 try:
-    from .model_providers import configured_provider, probe_agent_capabilities
+    from .model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
+    from .evaluate_local_model import evaluate_provider as evaluate_model_contract
     from .execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
-    from model_providers import configured_provider, probe_agent_capabilities
+    from model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
+    from evaluate_local_model import evaluate_provider as evaluate_model_contract
     from execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -263,6 +265,12 @@ def initialize() -> None:
             ),
             5: (
                 "ALTER TABLE project_source_chunks ADD COLUMN chunker_version INTEGER NOT NULL DEFAULT 1",
+            ),
+            6: (
+                "CREATE TABLE IF NOT EXISTS model_shadow_evaluations("
+                "id TEXT PRIMARY KEY, baseline_json TEXT NOT NULL, candidate_json TEXT NOT NULL,"
+                "gate_status TEXT NOT NULL, created_at TEXT NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS idx_model_shadow_created ON model_shadow_evaluations(created_at DESC)",
             ),
         }
         applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
@@ -700,6 +708,7 @@ DEFAULT_APP_SETTINGS = {
             "network_search_allowed": False, "chunk_size": 1800, "chunk_overlap": 220},
     "privacy": {"share_project_context": False},
     "memory": {"enabled": True, "top_k": 12},
+    "local_shadow": {"enabled": False, "base_url": "http://localhost:11434/v1", "model": "qwen2.5-coder:7b"},
 }
 
 
@@ -723,6 +732,7 @@ def app_settings() -> dict[str, Any]:
     rag = raw.get("rag", {}) if isinstance(raw, dict) else {}
     privacy = raw.get("privacy", {}) if isinstance(raw, dict) else {}
     memory = raw.get("memory", {}) if isinstance(raw, dict) else {}
+    local_shadow = raw.get("local_shadow", {}) if isinstance(raw, dict) else {}
     defaults["agent_actions"].update({key: value for key, value in actions.items() if key in AGENT_ACTIONS and isinstance(value, bool)})
     defaults["skills_enabled"].update({key: value for key, value in skills.items() if key in {skill.id for skill in SKILLS} and isinstance(value, bool)})
     defaults["skills_installed"].update({key: value for key, value in installed.items() if key in {skill.id for skill in SKILLS} and isinstance(value, bool)})
@@ -734,6 +744,10 @@ def app_settings() -> dict[str, Any]:
         if key in defaults["privacy"] and isinstance(value, bool): defaults["privacy"][key] = value
     for key, value in memory.items():
         if key in defaults["memory"] and isinstance(value, type(defaults["memory"][key])): defaults["memory"][key] = value
+    if isinstance(local_shadow, dict):
+        for key, value in local_shadow.items():
+            if key in defaults["local_shadow"] and isinstance(value, type(defaults["local_shadow"][key])):
+                defaults["local_shadow"][key] = value
     return defaults
 
 
@@ -775,6 +789,19 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
     if "top_k" in memory and (not isinstance(memory["top_k"], int) or isinstance(memory["top_k"], bool) or not 1 <= memory["top_k"] <= 30):
         raise ValueError("memory.top_k 必须在 1 到 30 之间。")
     current["memory"].update({key: value for key, value in memory.items() if key in current["memory"]})
+    local_shadow = payload.get("local_shadow", {})
+    if not isinstance(local_shadow, dict) or any(key not in {"enabled", "base_url", "model"} for key in local_shadow):
+        raise ValueError("local_shadow 配置无效。")
+    if "enabled" in local_shadow and not isinstance(local_shadow["enabled"], bool):
+        raise ValueError("local_shadow.enabled 必须是布尔值。")
+    shadow_enabled = local_shadow.get("enabled", current["local_shadow"]["enabled"])
+    shadow_url = local_shadow.get("base_url", current["local_shadow"]["base_url"])
+    shadow_model = local_shadow.get("model", current["local_shadow"]["model"])
+    if not isinstance(shadow_url, str) or len(shadow_url) > 512 or not isinstance(shadow_model, str) or not shadow_model.strip() or len(shadow_model) > 128:
+        raise ValueError("本地影子模型地址或名称无效。")
+    if shadow_enabled or shadow_url or shadow_model:
+        validate_model_provider_input("local_openai_compatible", shadow_model, shadow_url, "")
+    current["local_shadow"] = {"enabled": shadow_enabled, "base_url": shadow_url.strip(), "model": shadow_model.strip()}
     if not any(current["agent_actions"].values()): raise ValueError("至少需要启用一个 Agent 工具调用能力。")
     if current["rag"]["chunk_overlap"] >= current["rag"]["chunk_size"]:
         raise ValueError("知识切片重叠长度必须小于切片长度。")
@@ -785,6 +812,64 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
+def latest_model_shadow_evaluation() -> dict[str, Any] | None:
+    latest = rows("SELECT baseline_json,candidate_json,gate_status,created_at FROM model_shadow_evaluations ORDER BY created_at DESC LIMIT 1")
+    if not latest: return None
+    item = latest[0]
+    return {"baseline": json.loads(item["baseline_json"]), "candidate": json.loads(item["candidate_json"]),
+            "gate_status": item["gate_status"], "created_at": item["created_at"]}
+
+
+def compact_model_evaluation(report: dict[str, Any]) -> dict[str, Any]:
+    """Keep only synthetic case statuses and timings; never persist model text."""
+    return {"provider": report.get("provider"), "model": report.get("model"),
+            "status": report.get("status"), "case_count": report.get("case_count"),
+            "passed": report.get("passed"), "failed": report.get("failed"),
+            "total_duration_ms": round(sum(float(item.get("duration_ms", 0)) for item in report.get("cases", [])), 1),
+            "cases": [{"id": item.get("id"), "category": item.get("category"),
+                       "status": item.get("status"), "duration_ms": item.get("duration_ms"),
+                       "detail": item.get("detail")} for item in report.get("cases", [])]}
+
+
+MODEL_SHADOW_LOCK = threading.Lock()
+
+
+def run_model_shadow_evaluation() -> dict[str, Any]:
+    settings = app_settings()
+    shadow = settings["local_shadow"]
+    if not shadow.get("enabled"):
+        raise ValueError("请先启用本地影子模型并保存设置。")
+    baseline_provider = configured_provider()
+    if not baseline_provider.configured:
+        raise ValueError("当前主模型尚未配置，无法建立对照基线。")
+    validate_model_provider_input("local_openai_compatible", shadow["model"], shadow["base_url"], "")
+    if (baseline_provider.name == "local_openai_compatible"
+            and baseline_provider.model == shadow["model"]
+            and baseline_provider.base_url.rstrip("/") == shadow["base_url"].rstrip("/")):
+        raise ValueError("影子候选与当前主模型相同；请选择另一个本地模型或服务地址。")
+    candidate_provider = OpenAICompatibleProvider(name="local_openai_compatible",
+                                                   base_url=shadow["base_url"], api_key="",
+                                                   model=shadow["model"])
+    if not candidate_provider.configured:
+        raise ValueError("本地影子模型配置不完整。")
+    baseline_raw = evaluate_model_contract(baseline_provider)
+    candidate_raw = evaluate_model_contract(candidate_provider)
+    baseline = compact_model_evaluation(baseline_raw)
+    candidate = compact_model_evaluation(candidate_raw)
+    gate_status = "eligible_for_manual_canary" if candidate["status"] == "PASS" and candidate["passed"] == candidate["case_count"] else "blocked"
+    result = {"baseline": baseline, "candidate": candidate, "gate_status": gate_status,
+              "created_at": now(),
+              "data_scope": "四项固定合成提示；无项目源码、用户对话、密钥或工具执行。模型原始回答不保存。",
+              "decision_note": ("候选通过全部合成协议/安全契约，可进入后续人工小流量 canary 审查；本次未切换主模型。"
+                               if gate_status == "eligible_for_manual_canary" else
+                               "候选未通过全部必要合成契约，禁止进入 canary；当前主模型保持不变。")}
+    with connect() as db:
+        db.execute("INSERT INTO model_shadow_evaluations(id,baseline_json,candidate_json,gate_status,created_at) VALUES(?,?,?,?,?)",
+                   (str(uuid.uuid4()), json.dumps(baseline, ensure_ascii=False),
+                    json.dumps(candidate, ensure_ascii=False), gate_status, result["created_at"]))
+    return result
+
+
 def settings_payload() -> dict[str, Any]:
     settings = app_settings()
     provider_state = model_provider_state()
@@ -793,6 +878,8 @@ def settings_payload() -> dict[str, Any]:
                for action in sorted(AGENT_ACTIONS)]
     return {"provider": settings["provider"], "model": settings["model"], "base_url": settings["base_url"],
             "configured": provider_state["configured"], "provider_error": provider_state["error"],
+            "local_shadow": settings["local_shadow"],
+            "model_shadow_latest": latest_model_shadow_evaluation(),
             "agent_actions": settings["agent_actions"], "tools": actions,
             "skills": skill_catalog(), "skills_enabled": settings["skills_enabled"], "skills_installed": settings["skills_installed"], "rag": settings["rag"], "privacy": settings["privacy"], "memory": settings["memory"]}
 
@@ -6158,6 +6245,18 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self.reply(400, {"error": str(exc)})
                 return self.reply(200, settings_payload())
+            if path == "/api/settings/model/shadow-evaluate":
+                if not MODEL_SHADOW_LOCK.acquire(blocking=False):
+                    return self.reply(409, {"error": "影子评估正在运行，请等待当前对照完成。"})
+                try:
+                    result = run_model_shadow_evaluation()
+                except ValueError as exc:
+                    return self.reply(409, {"error": str(exc)})
+                except Exception as exc:
+                    return self.reply(502, {"error": f"影子评估失败：{type(exc).__name__}"})
+                finally:
+                    MODEL_SHADOW_LOCK.release()
+                return self.reply(200, {"evaluation": result})
             if path == "/api/agent/settings":
                 api_key = str(data.get("api_key", "")).strip()
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()

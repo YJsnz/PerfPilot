@@ -185,6 +185,7 @@ export default function App() {
   const [settingsBusy, setSettingsBusy] = useState(false)
   const [settingsMessage, setSettingsMessage] = useState('')
   const [modelProbe, setModelProbe] = useState<ModelCapabilityProbe | null>(null)
+  const [shadowEvalBusy, setShadowEvalBusy] = useState(false)
   const [baselineCommand, setBaselineCommand] = useState('["python", "main.py"]')
   const [candidateCommand, setCandidateCommand] = useState('["python", "optimized.py"]')
   const [buildCommand, setBuildCommand] = useState('')
@@ -690,27 +691,28 @@ export default function App() {
     } catch (e) { setError(String(e)); setConfigSaved(false) } finally { setRunnerBusy(false) }
   }
 
-  async function saveAgentSettings() {
+  async function saveAgentSettings(): Promise<boolean> {
     setSettingsBusy(true); setSettingsMessage('')
     try {
       if (!settingsDraft) throw new Error('设置尚未加载完成。')
       const result = await api('/settings', { method: 'POST', body: JSON.stringify({
         api_key: apiKeyDraft, provider: settingsDraft.provider, model: settingsDraft.model, base_url: settingsDraft.base_url, agent_actions: settingsDraft.agent_actions,
         skills_enabled: settingsDraft.skills_enabled, skills_installed: settingsDraft.skills_installed,
-        rag: settingsDraft.rag, privacy: settingsDraft.privacy, memory: settingsDraft.memory
+        rag: settingsDraft.rag, privacy: settingsDraft.privacy, memory: settingsDraft.memory, local_shadow: settingsDraft.local_shadow
       }) })
-      setSettingsDraft({ ...result, memory: result.memory || settingsDraft.memory })
+      setSettingsDraft({ ...result, memory: result.memory || settingsDraft.memory, local_shadow: result.local_shadow || settingsDraft.local_shadow })
       setAgentStatus({ provider: result.provider, model: result.model, configured: result.configured })
       setSkills(result.skills || [])
       setApiKeyDraft(''); setSettingsMessage('设置已保存到本机，Agent 工具、Skills 与 RAG 已按新配置运行。')
-    } catch (e) { setSettingsMessage(String(e)) } finally { setSettingsBusy(false) }
+      return true
+    } catch (e) { setSettingsMessage(String(e)); return false } finally { setSettingsBusy(false) }
   }
 
   async function openSettings() {
     setShowSettings(true); setSettingsBusy(true); setSettingsMessage('')
     try {
       const result = await api('/settings')
-      setSettingsDraft({ ...result, provider: result.provider || 'deepseek', base_url: result.base_url || '', memory: result.memory || { enabled: true, top_k: 12 } })
+      setSettingsDraft({ ...result, provider: result.provider || 'deepseek', base_url: result.base_url || '', memory: result.memory || { enabled: true, top_k: 12 }, local_shadow: result.local_shadow || { enabled: false, base_url: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b' } })
       try {
         const memories = await api(`/memories${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)
         setAgentMemories(memories.memories || [])
@@ -773,6 +775,18 @@ export default function App() {
       setSettingsMessage(result.message)
       if (result.capabilities) setModelProbe({ provider: result.provider, model: result.model, capabilities: result.capabilities })
     } catch (e) { setSettingsMessage(String(e)) } finally { setSettingsBusy(false) }
+  }
+
+  async function runModelShadowEvaluation() {
+    if (shadowEvalBusy || settingsBusy) return
+    setShadowEvalBusy(true); setSettingsMessage('正在向当前模型和本机候选发送固定合成评测…')
+    try {
+      if (!await saveAgentSettings()) return
+      const result = await api('/settings/model/shadow-evaluate', { method: 'POST', body: JSON.stringify({}) })
+      setSettingsDraft(current => current ? { ...current, model_shadow_latest: result.evaluation } : current)
+      setSettingsMessage(result.evaluation.decision_note)
+    } catch (e) { setSettingsMessage(String(e)) }
+    finally { setShadowEvalBusy(false) }
   }
 
   async function importZipProject() {
@@ -1208,6 +1222,6 @@ export default function App() {
       {fileEditorOpen && <section className="file-editor-overlay" aria-label="项目文件预览"><header className="file-editor-toolbar"><button className="editor-back-agent" onClick={() => setFileEditorOpen(false)}><ArrowLeft size={16}/><span>返回 Agent</span></button><div className="editor-file-tab">{filePreview ? <ProjectFileIcon name={filePreview.path}/> : <FileCode2 size={14}/>}<span>{filePreview?.path || selectedFilePath.split(':').slice(1).join(':')}</span></div><span className="editor-readonly"><ShieldCheck size={13}/>只读快照</span></header><div className="file-editor-body">{filePreviewBusy ? <div className="file-editor-empty">正在读取文件…</div> : filePreviewError ? <div className="file-editor-empty error">{filePreviewError}</div> : filePreview ? <div className="file-code-view"><div className="file-line-numbers" aria-hidden="true">{filePreview.content.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}</div><pre><Suspense fallback={<code>{filePreview.content}</code>}><HighlightedCode content={filePreview.content} language={filePreview.language}/></Suspense></pre></div> : <div className="file-editor-empty">选择一个项目文件以查看内容。</div>}</div><footer className="file-editor-status"><span>{filePreview?.language || 'TEXT'}</span><span>{filePreview ? `${filePreview.content.split('\n').length.toLocaleString()} 行 · ${filePreview.bytes.toLocaleString()} 字节` : 'PerfPilot 项目快照'}</span></footer></section>}
     </main>
     {showImport && <div className="modal-backdrop" onClick={() => !importBusy && setShowImport(false)}><div ref={importDialogRef} tabIndex={-1} className="modal import-modal" role="dialog" aria-modal="true" aria-label="导入本地项目" onClick={e => e.stopPropagation()}><button className="modal-close" aria-label="关闭导入窗口" onClick={() => !importBusy && setShowImport(false)}><X size={16}/></button><div className="modal-icon"><FolderOpen size={20}/></div><h2>导入本地项目</h2><p>从资源管理器选择项目文件夹。PerfPilot 会复制文件到本地快照，并排除密钥文件和常见生成目录；导入时不会执行代码。</p><input ref={el => { folderInputRef.current = el; el?.setAttribute('webkitdirectory', '') }} className="folder-picker-input" type="file" multiple onChange={e => { const files = Array.from(e.currentTarget.files || []); setFolderFiles(files); const firstPath = files[0]?.webkitRelativePath || ''; if (firstPath) setFolderName(firstPath.split('/')[0]); e.currentTarget.value = '' }} /><button className="folder-picker-button" onClick={() => folderInputRef.current?.click()} disabled={importBusy}><FolderOpen size={16}/><span>{folderFiles.length ? '重新选择文件夹' : '在资源管理器中选择文件夹'}</span><ArrowRight size={14}/></button>{folderFiles.length > 0 && <div className="folder-selection"><span className="folder-selection-dot"/><b>{folderFiles.length.toLocaleString()} 个文件已选择</b><small>{folderFiles.reduce((total, file) => total + file.size, 0) > 1024 * 1024 ? `${(folderFiles.reduce((total, file) => total + file.size, 0) / (1024 * 1024)).toFixed(1)} MiB` : `${Math.ceil(folderFiles.reduce((total, file) => total + file.size, 0) / 1024)} KiB`}</small></div>}<label>项目显示名称<input value={folderName} onChange={e => setFolderName(e.target.value)} placeholder="默认使用所选文件夹名称"/></label><button className="primary wide" onClick={() => void importFolderProject()} disabled={!folderFiles.length || importBusy}><FolderOpen size={15}/>{importBusy ? '正在导入文件夹…' : '导入所选文件夹'}</button><div className="import-divider"><span>或上传 ZIP 压缩包</span></div><label>项目 ZIP<input type="file" accept=".zip,application/zip" onChange={e => setZipFile(e.target.files?.[0] || null)}/></label><button className="quiet-button wide" onClick={() => void importZipProject()} disabled={!zipFile || importBusy}>{importBusy ? '正在安全解压…' : '上传 ZIP 并导入'}<ArrowRight size={14}/></button></div></div>}
-    {showSettings && <SettingsCenter config={settingsDraft} apiKeyDraft={apiKeyDraft} setApiKeyDraft={setApiKeyDraft} settingsBusy={settingsBusy} settingsMessage={settingsMessage} modelProbe={modelProbe} onUpdate={setSettingsDraft} onSave={() => void saveAgentSettings()} onTest={() => void testAgentConnection()} memories={agentMemories} projectId={projectId} projectName={projects.find(project => project.id === projectId)?.name || ''} onCreateMemory={createAgentMemory} onUpdateMemory={updateAgentMemory} onDeleteMemory={deleteAgentMemory} onClose={() => setShowSettings(false)}/>}
+    {showSettings && <SettingsCenter config={settingsDraft} apiKeyDraft={apiKeyDraft} setApiKeyDraft={setApiKeyDraft} settingsBusy={settingsBusy} settingsMessage={settingsMessage} modelProbe={modelProbe} onUpdate={setSettingsDraft} onSave={() => void saveAgentSettings()} onTest={() => void testAgentConnection()} onRunShadow={() => void runModelShadowEvaluation()} shadowBusy={shadowEvalBusy} memories={agentMemories} projectId={projectId} projectName={projects.find(project => project.id === projectId)?.name || ''} onCreateMemory={createAgentMemory} onUpdateMemory={updateAgentMemory} onDeleteMemory={deleteAgentMemory} onClose={() => setShowSettings(false)}/>}
   </div>
 }

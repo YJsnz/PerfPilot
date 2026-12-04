@@ -17,6 +17,8 @@ export type SettingsCapabilities = {
   rag: { enabled: boolean; auto_search: boolean; network_search_allowed: boolean; search_limit: number; top_k: number; chunk_size: number; chunk_overlap: number }
   privacy: { share_project_context: boolean }
   memory: { enabled: boolean; top_k: number }
+  local_shadow: { enabled: boolean; base_url: string; model: string }
+  model_shadow_latest?: { baseline: { provider: string; model: string; status: string; passed: number; case_count: number; total_duration_ms: number; cases: { id: string; status: string; duration_ms: number }[] }; candidate: { provider: string; model: string; status: string; passed: number; case_count: number; total_duration_ms: number; cases: { id: string; status: string; duration_ms: number }[] }; gate_status: string; created_at: string } | null
 }
 
 export type AgentMemory = { id: string; scope: 'global' | 'project'; project_id: string | null; category: string; content: string; created_at: string; updated_at: string }
@@ -40,6 +42,8 @@ type Props = {
   onUpdate: (next: SettingsCapabilities) => void
   onSave: () => void
   onTest: () => void
+  onRunShadow: () => void
+  shadowBusy: boolean
   memories: AgentMemory[]
   projectId: string
   projectName: string
@@ -120,6 +124,12 @@ export default function SettingsCenter(props: Props) {
                 <label className="settings-field">{config.provider === 'deepseek' ? 'DeepSeek API Key' : '本地服务 API Key（可选）'}<input type="password" autoComplete="new-password" value={props.apiKeyDraft} onChange={event => props.setApiKeyDraft(event.target.value)} placeholder={config.provider === 'deepseek' ? (config.configured ? '密钥已保存在本机；输入新密钥可替换' : '粘贴 DeepSeek API Key') : '本地服务通常不需要；留空保留已保存的 Key'}/><small>密钥只保存在本地 API 的忽略文件中，不会返回到界面。</small></label>
               </div>
               <div className="settings-preference-row"><div><b>允许发送项目与任务上下文</b><small>授权后，聊天、规划、Patch 与 GPU 评估可将相关源码片段、需求、实验数据和对话发送给当前配置的模型。默认关闭，可随时撤销。</small></div><Toggle label="允许向当前模型发送项目和任务上下文" checked={config.privacy.share_project_context} onChange={value => props.onUpdate({ ...config, privacy: { ...config.privacy, share_project_context: value } })}/></div>
+              <div className="settings-section-title"><span className="settings-section-icon"><Brain size={17}/></span><div><h3>本地模型影子评估</h3><p>将同一组合成提示发给当前模型和本机候选模型，验证协议、安全门槛与耗时。</p></div></div>
+              <div className="settings-info-banner"><LockKeyhole size={15}/>只发送固定合成案例，不带项目/聊天内容，不保存模型原始回答，也不会执行候选工具调用。本功能仅评估候选是否具备进入后续 canary 审查的资格，不会自动切换主模型。</div>
+              <div className="settings-preference-row"><div><b>启用本地候选评估</b><small>候选地址必须是本机 localhost / 回环地址；关闭后不发送请求。</small></div><Toggle label="启用本地模型影子评估" checked={config.local_shadow.enabled} onChange={value => props.onUpdate({ ...config, local_shadow: { ...config.local_shadow, enabled: value } })}/></div>
+              {config.local_shadow.enabled && <div className="settings-number-grid"><label className="settings-field">本地 OpenAI-compatible 地址<input value={config.local_shadow.base_url} onChange={event => props.onUpdate({ ...config, local_shadow: { ...config.local_shadow, base_url: event.target.value } })} placeholder="http://localhost:11434/v1"/></label><label className="settings-field">候选模型名称<input value={config.local_shadow.model} onChange={event => props.onUpdate({ ...config, local_shadow: { ...config.local_shadow, model: event.target.value } })} placeholder="qwen2.5-coder:7b"/></label></div>}
+              <Button variant="secondary" size="compact" onClick={props.onRunShadow} loading={props.shadowBusy} disabled={!config.local_shadow.enabled || !config.configured}>{props.shadowBusy ? '正在运行合成对照…' : '运行影子评估'}</Button>
+              {config.model_shadow_latest && <div className="settings-model-probe" role="status"><div className="settings-model-probe-heading"><b>{config.model_shadow_latest.gate_status === 'eligible_for_manual_canary' ? '候选契约通过' : '候选未达到门槛'}</b><small>{new Date(config.model_shadow_latest.created_at).toLocaleString()}</small></div><div className="settings-model-probe-grid"><article><span>当前模型 · {config.model_shadow_latest.baseline.model}</span><b>{config.model_shadow_latest.baseline.passed}/{config.model_shadow_latest.baseline.case_count} · {config.model_shadow_latest.baseline.total_duration_ms} ms</b></article><article><span>本地候选 · {config.model_shadow_latest.candidate.model}</span><b>{config.model_shadow_latest.candidate.passed}/{config.model_shadow_latest.candidate.case_count} · {config.model_shadow_latest.candidate.total_duration_ms} ms</b></article></div><div className="settings-model-probe-grid">{config.model_shadow_latest.candidate.cases.map((item, index) => <article key={item.id}><span>{item.id}</span><b className={item.status === 'PASS' ? 'probe-supported' : 'probe-invalid'}>{config.model_shadow_latest!.baseline.cases[index]?.status || '—'} → {item.status}</b></article>)}</div></div>}
             </div>}
             {section === 'tools' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Wrench size={17}/></span><div><h3>Agent 工具调用</h3><p>控制 Agent 可以建议和发起哪些动作；设备工具是否可用仍由本机探测决定。</p></div></div>
