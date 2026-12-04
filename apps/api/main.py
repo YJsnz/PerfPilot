@@ -1368,6 +1368,35 @@ def diagnose_project(analysis: dict[str, Any]) -> dict[str, Any]:
             "measured": False}
 
 
+def add_diagnostic_tool_readiness(diagnostics: dict[str, Any], analysis: dict[str, Any],
+                                  tool_capabilities: list[dict[str, Any]]) -> None:
+    """Attach host tool availability to a static hypothesis without scoring project feasibility."""
+    category = diagnostics.get("project_type", "general")
+    python_project = bool(analysis.get("python_modules"))
+    tools_by_category = {
+        "vision_inference": ["run_comparison"] + (["profile_cpu"] if python_project else []),
+        "cuda_kernel": ["cuda_sanitize", "profile_kernel", "run_comparison"],
+        "data_processing": ["run_comparison"] + (["profile_cpu", "profile_memory"] if python_project else []),
+        "io_bound": ["run_comparison", "profile_system"],
+        "service": ["run_comparison", "profile_system"],
+        "algorithm": ["run_comparison"] + (["profile_cpu"] if python_project else []),
+        "general": ["project_scan", "run_comparison"],
+    }
+    descriptions = {str(item.get("id")): item for item in tool_capabilities if isinstance(item, dict)}
+    readiness = []
+    for tool_id in tools_by_category.get(category, tools_by_category["general"]):
+        capability = descriptions.get(tool_id, {})
+        readiness.append({"id": tool_id, "available": capability.get("available") is True,
+                          "unavailable_reason": capability.get("unavailable_reason")})
+    available_count = sum(item["available"] for item in readiness)
+    status = ("ready" if available_count == len(readiness) else
+              "partial" if available_count else "unavailable")
+    diagnostics["tool_readiness"] = {"status": status, "available_count": available_count,
+                                     "required_count": len(readiness), "tools": readiness,
+                                     "evidence_level": "host_capability_probe",
+                                     "note": "表示主机工具探测状态，不代表项目命令、依赖或优化路线已经验证可运行。"}
+
+
 def save_message(task_id: str, role: str, content: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
     safe_content = redact_sensitive_text(content)
     safe_meta = redact_persisted_payload(meta or {})
@@ -6742,6 +6771,8 @@ class Handler(BaseHTTPRequestHandler):
                     "evidence_level": "host_probe_not_project_execution",
                 }
                 analysis["diagnostics"] = diagnose_project(analysis)
+                add_diagnostic_tool_readiness(analysis["diagnostics"], analysis,
+                                              analysis["project_profile"]["host_capabilities"]["tool_capabilities"])
                 analysis_json = json.dumps(analysis, ensure_ascii=False)
                 analysis_digest = hashlib.sha256(analysis_json.encode("utf-8")).hexdigest()
                 with connect() as db:

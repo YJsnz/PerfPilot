@@ -7,6 +7,7 @@ type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: 
 type IterationMetric = { label: string; median: number | null; unit: string; status: string; sample_count?: number }
 type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; metric_results?: Record<string, IterationMetric>; changed_files: string[]; unified_diff?: string }
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
+type DiagnosticToolReadiness = { status: 'ready' | 'partial' | 'unavailable'; available_count: number; required_count: number; evidence_level: string; note: string; tools: { id: string; available: boolean; unavailable_reason?: string | null }[] }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
 type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
 type OptimizationState = { status: 'queued' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed' | 'cancelled'; stage: string; resume_stage?: string; pause_requested?: boolean; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
@@ -37,7 +38,7 @@ type Props = {
   primaryMetricLabel: string
   objectiveDirection: 'minimize' | 'maximize'
   hardConstraints: { preserve_functional_output: boolean; max_memory_mb: number | null; max_runtime_ms: number | null; accuracy_tolerance: number | null }
-  diagnostics?: { primary_hypothesis: DiagnosticHypothesis; hypotheses: DiagnosticHypothesis[]; project_type_confidence: string; recommended_next_step: string; measured: boolean } | null
+  diagnostics?: { primary_hypothesis: DiagnosticHypothesis; hypotheses: DiagnosticHypothesis[]; project_type_confidence: string; recommended_next_step: string; measured: boolean; tool_readiness?: DiagnosticToolReadiness } | null
   onSelectExecutionTarget: (target: string) => void
   knowledgeSources: KnowledgeSource[]
   knowledgeQuery: string
@@ -149,6 +150,11 @@ const taskActivityLabels: Record<string, string> = {
 const approvalLabels: Record<string, string> = {
   execution_approved: '项目运行', build_approved: '构建/测试', network_approved: '公网检索',
   patch_approved: '应用 Patch', rollback_confirmed: '回滚候选',
+}
+const diagnosticToolLabels: Record<string, string> = {
+  run_comparison: '隔离对照 Runner', project_scan: '项目扫描', profile_cpu: 'CPU 热点分析',
+  profile_memory: 'Python 内存分析', profile_system: 'Nsight Systems', cuda_sanitize: 'CUDA Sanitizer',
+  profile_kernel: 'Nsight Compute',
 }
 
 export default function OptimizationWorkbench(props: Props) {
@@ -291,6 +297,7 @@ export default function OptimizationWorkbench(props: Props) {
           <article className="optimizer-diagnosis-primary">
             <div className="optimizer-diagnosis-title"><h4>{props.diagnostics.primary_hypothesis.title}</h4><span>{props.diagnostics.primary_hypothesis.evidence_level || '待评估证据级别'}</span></div>
             <p>{props.diagnostics.recommended_next_step}</p>
+            {props.diagnostics.tool_readiness && <div className="optimizer-diagnosis-tools"><div><small>本机工具探测</small><span className={`readiness-${props.diagnostics.tool_readiness.status}`}>{props.diagnostics.tool_readiness.status === 'ready' ? '候选工具齐备' : props.diagnostics.tool_readiness.status === 'partial' ? '部分工具可用' : '工具尚不可用'} · {props.diagnostics.tool_readiness.available_count}/{props.diagnostics.tool_readiness.required_count}</span></div><ul>{props.diagnostics.tool_readiness.tools.map(tool => <li key={tool.id} className={tool.available ? 'available' : 'unavailable'}><b>{diagnosticToolLabels[tool.id] || tool.id}</b><span>{tool.available ? '本机已检测到' : tool.unavailable_reason || '本机未检测到'}</span></li>)}</ul><p>{props.diagnostics.tool_readiness.note}</p></div>}
             <div className="optimizer-diagnosis-facts">
               <div><small>证据</small><ul>{props.diagnostics.primary_hypothesis.evidence.slice(0, 4).map((item, index) => <li key={`e-${index}`}>{item}</li>)}</ul></div>
               <div><small>预期收益 · 待验证</small><p>{props.diagnostics.primary_hypothesis.expected_benefit}</p></div>
