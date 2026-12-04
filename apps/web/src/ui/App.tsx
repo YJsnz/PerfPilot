@@ -176,6 +176,7 @@ export default function App() {
   const [runTimeoutSeconds, setRunTimeoutSeconds] = useState(60)
   const [maxCpuSeconds, setMaxCpuSeconds] = useState(0)
   const [maxProcessRssMb, setMaxProcessRssMb] = useState(0)
+  const [maxWorkingTreeMb, setMaxWorkingTreeMb] = useState(0)
   const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>('total_runtime_ms')
   const [runMetricLabel, setRunMetricLabel] = useState('端到端运行时间')
   const [runObjective, setRunObjective] = useState<'minimize' | 'maximize'>('minimize')
@@ -466,6 +467,7 @@ export default function App() {
       setRunTimeoutSeconds(config.timeout_seconds || 60)
       setMaxCpuSeconds(config.resource_limits?.max_cpu_seconds || 0)
       setMaxProcessRssMb(config.resource_limits?.max_rss_mb || 0)
+      setMaxWorkingTreeMb(config.resource_limits?.max_working_tree_mb || 0)
       setMeasureRuns(config.measure_runs || 10); setConfigSaved(Boolean(config.baseline_command && config.candidate_command))
       setRunMetric(config.metric === 'stdout_numeric' ? 'stdout_numeric' : config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : config.metric === 'vision_fps' ? 'vision_fps' : 'total_runtime_ms')
       setRunMetricLabel(config.metric_label || (config.metric === 'stdout_numeric' ? '程序输出指标' : config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : config.metric === 'vision_fps' ? '视觉项目 FPS' : '端到端运行时间'))
@@ -611,6 +613,7 @@ export default function App() {
         setRunTimeoutSeconds(result.config.timeout_seconds || 300)
         setMaxCpuSeconds(result.config.resource_limits?.max_cpu_seconds || 0)
         setMaxProcessRssMb(result.config.resource_limits?.max_rss_mb || 0)
+        setMaxWorkingTreeMb(result.config.resource_limits?.max_working_tree_mb || 0)
         setRunMetric(result.config.metric === 'vision_fps' ? 'vision_fps' : result.config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : result.config.metric === 'stdout_numeric' ? 'stdout_numeric' : 'total_runtime_ms')
         setRunMetricLabel(result.config.metric_label || (result.config.metric === 'vision_fps' ? '视觉项目 FPS' : result.config.metric === 'peak_memory_mb' ? '进程峰值 RSS' : '端到端运行时间'))
         setRunObjective(result.config.objective === 'maximize' ? 'maximize' : 'minimize')
@@ -644,7 +647,8 @@ export default function App() {
         test_command: testCommand.trim() ? parseCommand(testCommand, '测试命令') : [],
         metric: runMetric, metric_label: runMetricLabel, objective: runObjective, timeout_seconds: runTimeoutSeconds,
         resource_limits: { max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
-          max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null },
+          max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null,
+          max_working_tree_mb: maxWorkingTreeMb > 0 ? maxWorkingTreeMb : null },
         warmup_runs: progress?.optimization_spec.experiment_budget.warmup_runs ?? 1,
         measure_runs: progress?.optimization_spec.experiment_budget.samples_per_candidate ?? measureRuns,
         adaptive_extra_runs: progress?.optimization_spec.experiment_budget.adaptive_extra_samples ?? 0,
@@ -1144,6 +1148,7 @@ export default function App() {
           runTimeoutSeconds={runTimeoutSeconds} setRunTimeoutSeconds={value => { setRunTimeoutSeconds(value); setConfigSaved(false) }}
           maxCpuSeconds={maxCpuSeconds} setMaxCpuSeconds={value => { setMaxCpuSeconds(value); setConfigSaved(false) }}
           maxProcessRssMb={maxProcessRssMb} setMaxProcessRssMb={value => { setMaxProcessRssMb(value); setConfigSaved(false) }}
+          maxWorkingTreeMb={maxWorkingTreeMb} setMaxWorkingTreeMb={value => { setMaxWorkingTreeMb(value); setConfigSaved(false) }}
           verificationType={verificationType} setVerificationType={value => { setVerificationType(value); setConfigSaved(false) }}
           baselineCommand={baselineCommand} setBaselineCommand={value => { setBaselineCommand(value); setConfigSaved(false); setExecutionApproved(false) }}
           candidateCommand={candidateCommand} setCandidateCommand={value => { setCandidateCommand(value); setConfigSaved(false); setExecutionApproved(false) }}

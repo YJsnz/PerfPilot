@@ -3825,9 +3825,10 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(resource_limits, dict):
         errors.append("resource_limits must be an object")
     else:
-        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb"}
+        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_working_tree_mb"}
         if unexpected_limits: errors.append("resource_limits contains unsupported keys: " + ", ".join(sorted(unexpected_limits)))
-        for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536)):
+        for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536),
+                                      ("max_working_tree_mb", 64, 262144)):
             value = resource_limits.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
                                       not math.isfinite(value) or not minimum <= value <= maximum):
@@ -4032,6 +4033,27 @@ class ProcessResourceSampler:
             self.handle = None
 
 
+def measure_working_tree_bytes(root: Path) -> int:
+    """Measure logical file sizes without following links outside the run copy."""
+    if not root.is_dir():
+        raise OSError("working tree is unavailable")
+    total = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                metadata = entry.stat(follow_symlinks=False)
+                reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+                is_reparse_point = stat.S_ISLNK(metadata.st_mode) or bool(
+                    getattr(metadata, "st_file_attributes", 0) & reparse_flag)
+                if stat.S_ISDIR(metadata.st_mode) and not is_reparse_point:
+                    pending.append(Path(entry.path))
+                else:
+                    total += max(0, metadata.st_size)
+    return total
+
+
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
@@ -4040,6 +4062,23 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
                 "duration_ms": 0.0, "stdout": "", "stderr": "", "process_resources": None}
+    limits = resource_limits if isinstance(resource_limits, dict) else {}
+    max_working_tree_mb = limits.get("max_working_tree_mb")
+    working_tree_peak_bytes: int | None = None
+    if max_working_tree_mb is not None:
+        try:
+            working_tree_peak_bytes = measure_working_tree_bytes(cwd)
+        except OSError:
+            return {"ok": False, "timed_out": False, "resource_limit_unavailable": "working_tree_bytes",
+                    "error": "resource_limit_unavailable:working_tree_bytes", "exit_code": None,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    "stdout": "", "stderr": "", "process_resources": {"working_tree_peak_bytes": None}}
+        if working_tree_peak_bytes > float(max_working_tree_mb) * 1024 * 1024:
+            return {"ok": False, "timed_out": False, "resource_limit_exceeded": "max_working_tree_mb",
+                    "error": "resource_limit_exceeded:max_working_tree_mb", "exit_code": None,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    "stdout": "", "stderr": "", "process_resources": {"working_tree_peak_bytes": working_tree_peak_bytes}}
+    next_working_tree_sample = time.monotonic() + 0.5
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_file,
@@ -4054,8 +4093,6 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         resource_limit_unavailable: str | None = None
         deadline = time.monotonic() + timeout
         resource_sampler.sample()
-        limits = resource_limits if isinstance(resource_limits, dict) else {}
-
         def check_resource_limits() -> None:
             nonlocal resource_limit_exceeded, resource_limit_unavailable
             if limits.get("max_cpu_seconds") is not None:
@@ -4068,6 +4105,21 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                     resource_limit_unavailable = "peak_rss"
                 elif resource_sampler.peak_rss_bytes > float(limits["max_rss_mb"]) * 1024 * 1024:
                     resource_limit_exceeded = "max_rss_mb"
+            if max_working_tree_mb is not None and time.monotonic() >= next_working_tree_sample:
+                sample_working_tree()
+
+        def sample_working_tree() -> None:
+            nonlocal working_tree_peak_bytes, next_working_tree_sample
+            nonlocal resource_limit_exceeded, resource_limit_unavailable
+            next_working_tree_sample = time.monotonic() + 0.5
+            try:
+                current_bytes = measure_working_tree_bytes(cwd)
+            except OSError:
+                resource_limit_unavailable = "working_tree_bytes"
+                return
+            working_tree_peak_bytes = max(working_tree_peak_bytes or 0, current_bytes)
+            if current_bytes > float(max_working_tree_mb) * 1024 * 1024:
+                resource_limit_exceeded = "max_working_tree_mb"
 
         check_resource_limits()
         while proc.poll() is None:
@@ -4102,7 +4154,10 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             proc.wait()
         resource_sampler.sample()
         check_resource_limits()
+        if max_working_tree_mb is not None:
+            sample_working_tree()
         process_resources = resource_sampler.result()
+        process_resources["working_tree_peak_bytes"] = working_tree_peak_bytes
         resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
         output_size = out_file.tell()
@@ -4400,6 +4455,17 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "unit": "MiB", "samples": rss_values,
                          "median": statistics.median(rss_values) if len(rss_values) == sample_count else None,
                          "peak": max(rss_values) if len(rss_values) == sample_count else None},
+        "working_tree_mb": {
+            "status": "not_configured" if config.get("resource_limits", {}).get("max_working_tree_mb") is None else
+                      "measured" if len([item for item in process_resource_samples if item.get("working_tree_peak_bytes") is not None]) == sample_count else "unavailable",
+            "unit": "MiB",
+            "samples": [item["working_tree_peak_bytes"] / (1024 * 1024) for item in process_resource_samples
+                        if item.get("working_tree_peak_bytes") is not None],
+            "median": statistics.median([item["working_tree_peak_bytes"] / (1024 * 1024) for item in process_resource_samples
+                                         if item.get("working_tree_peak_bytes") is not None]) if sample_count and all(item.get("working_tree_peak_bytes") is not None for item in process_resource_samples) else None,
+            "peak": max([item["working_tree_peak_bytes"] / (1024 * 1024) for item in process_resource_samples
+                         if item.get("working_tree_peak_bytes") is not None], default=None),
+        },
         "read_bytes": {"status": "measured" if len(io_read_values) == sample_count else "unavailable", "unit": "bytes",
                         "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == sample_count else None},
         "write_bytes": {"status": "measured" if len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
@@ -4443,7 +4509,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "benchmark_environment_signature": environment_signature,
               "comparison_status": comparison_status,
               "timeout_seconds": config["timeout_seconds"],
-              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None}),
+              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None}),
               "sample_plan": {"warmup_requested": config["warmup_runs"],
                               "warmup_attempted": warmup_attempted,
                               "warmup_completed": warmup_completed,
@@ -6301,7 +6367,7 @@ class Handler(BaseHTTPRequestHandler):
                               "build_command": [], "test_command": [], "metric": metric,
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
                               "objective": spec["objective"], "timeout_seconds": 300,
-                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None},
+                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None},
                               "warmup_runs": spec["experiment_budget"]["warmup_runs"],
                               "measure_runs": spec["experiment_budget"]["samples_per_candidate"],
                               "verification_type": spec["correctness"]["mode"],
@@ -6332,7 +6398,7 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("metric", "total_runtime_ms")
                 data.setdefault("objective", "minimize")
                 data.setdefault("timeout_seconds", 60)
-                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None})
+                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None})
                 data.setdefault("warmup_runs", 1)
                 data.setdefault("measure_runs", 10)
                 data.setdefault("verification_type", "match_baseline_output")

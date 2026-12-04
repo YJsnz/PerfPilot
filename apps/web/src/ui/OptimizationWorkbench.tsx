@@ -55,6 +55,8 @@ type Props = {
   setMaxCpuSeconds: Dispatch<SetStateAction<number>>
   maxProcessRssMb: number
   setMaxProcessRssMb: Dispatch<SetStateAction<number>>
+  maxWorkingTreeMb: number
+  setMaxWorkingTreeMb: Dispatch<SetStateAction<number>>
   verificationType: 'match_baseline_output' | 'exit_code'
   setVerificationType: Dispatch<SetStateAction<'match_baseline_output' | 'exit_code'>>
   baselineCommand: string
@@ -319,13 +321,14 @@ export default function OptimizationWorkbench(props: Props) {
               const cv = spread?.coefficient_variation_percent
               const cpu = item.secondary_metrics?.cpu_time_seconds?.median
               const rss = item.secondary_metrics?.peak_rss_mb
+              const workingTree = item.secondary_metrics?.working_tree_mb
               const stages = item.vision_stage_metrics?.stages
               const samples: number[] = item.metric_status === 'measured' && Array.isArray(item.samples) ? item.samples.filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)) : []
               const domain = sampleDomains.get(String(item.metric || '')) || { min: 0, span: 1 }
               const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}
               return <div className="optimizer-evidence-row" key={item.experiment_id || index}>
                 <span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b>
-                <small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>
+                <small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · 工作副本 {typeof workingTree?.peak === 'number' ? `${workingTree.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>
                 {samples.length > 0 && <div className="optimizer-sample-distribution">
                   <svg viewBox="0 0 240 32" role="img" aria-label={`${item.kind === 'baseline' ? '基线' : '候选'} ${samples.length} 次实测样本分布`}>
                     <line x1="8" y1="16" x2="232" y2="16"/>
@@ -395,7 +398,8 @@ export default function OptimizationWorkbench(props: Props) {
           <div className="optimizer-config-row"><label>构建命令<input value={props.buildCommand} onChange={e => props.setBuildCommand(e.target.value)}/></label><label>测试命令<input value={props.testCommand} onChange={e => props.setTestCommand(e.target.value)}/></label></div>
           <div className="optimizer-config-row"><label>单次运行时限（秒）<input type="number" min={1} max={300} value={props.runTimeoutSeconds} onChange={e => props.setRunTimeoutSeconds(Number(e.target.value))}/></label><label>直接进程 CPU 时间上限（秒，0 不限）<input type="number" min={0} max={3600} step={1} value={props.maxCpuSeconds} onChange={e => props.setMaxCpuSeconds(Number(e.target.value))}/></label></div>
           <label>直接进程峰值 RSS 上限（MiB，0 不限）<input type="number" min={0} max={65536} step={128} value={props.maxProcessRssMb} onChange={e => props.setMaxProcessRssMb(Number(e.target.value))}/></label>
-          <small className="optimizer-hint">CPU / RSS 上限由本机 Runner 采样并在超限时终止直接启动的进程；采样间隔可能造成少量越界。它不限制子进程、磁盘占用或网络，也不是操作系统沙箱。</small>
+          <label>工作副本文件总大小上限（MiB，0 不限）<input type="number" min={0} max={262144} step={64} value={props.maxWorkingTreeMb} onChange={e => props.setMaxWorkingTreeMb(Number(e.target.value))}/></label>
+          <small className="optimizer-hint">CPU / RSS 采样直接启动的进程；工作副本占用每 0.5 秒采样逻辑文件大小（含项目原文件、不跟随符号链接），超限会停止命令。采样期间可能少量越界，扫描开销也会影响本轮墙钟时间。它不限制物理磁盘块、子进程资源树或网络，也不是操作系统沙箱。</small>
           <label>每轮测量次数<input type="number" value={5} readOnly/></label>
           <button className="optimizer-secondary" onClick={props.onSaveConfig} disabled={props.runnerBusy}>{props.runnerBusy ? '保存中…' : '保存运行配置'}</button>
         </details>
