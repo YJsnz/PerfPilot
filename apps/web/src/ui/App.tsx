@@ -250,6 +250,7 @@ export default function App() {
   const restoredTaskRef = useRef(false)
   const knowledgeReloadedRef = useRef(false)
   const eventsPollAtRef = useRef(0)
+  const agentReplyStartedAtRef = useRef(0)
 
   async function loadProjectTree(id: string) {
     try {
@@ -370,6 +371,30 @@ export default function App() {
     void poll()
     return () => { active = false; window.clearInterval(timer) }
   }, [task?.id, optimization?.status])
+
+  useEffect(() => {
+    if (!task || !sending || !agentReplyStartedAtRef.current) return
+    let active = true
+    const pollAgentActivity = async () => {
+      try {
+        const result = await api(`/tasks/${task.id}/events`)
+        if (!active) return
+        const nextEvents = result.events || []
+        setEvents(nextEvents)
+        const started = [...nextEvents].reverse().find((event: EventItem) =>
+          event.type === 'agent_response_started' && new Date(event.created_at).getTime() >= agentReplyStartedAtRef.current)
+        if (!started) return
+        const operationId = started.payload?.operation_id
+        const finished = nextEvents.some((event: EventItem) =>
+          ['agent_response_completed', 'agent_response_failed'].includes(event.type) &&
+          event.payload?.operation_id === operationId)
+        setSendingLabel(finished ? '回复已生成，正在同步对话' : '已接收需求，正在整理项目证据并生成回复')
+      } catch { /* the original request owns its visible error state */ }
+    }
+    const timer = window.setInterval(() => void pollAgentActivity(), 900)
+    void pollAgentActivity()
+    return () => { active = false; window.clearInterval(timer) }
+  }, [task?.id, sending])
 
   function selectProject(id: string) {
     if (id === projectId) return
@@ -541,13 +566,14 @@ export default function App() {
       const request = slashCommand[2]?.trim() || '请根据当前项目直接执行此技能的分析流程。'
       messageText = `启用 Skill「${selectedSkill.name}」\n\n${selectedSkill.prompt}\n\n本次具体需求：${request}`
     }
+    agentReplyStartedAtRef.current = Date.now()
     setSending(true); setSendingLabel('Agent 正在分析需求与验证条件'); setError(''); setChatDraft(''); setSkillPickerOpen(false)
     try {
       const result = await api(`/tasks/${task.id}/messages`, { method: 'POST', body: JSON.stringify({ message: messageText, entrypoint }) })
       setMessages(current => [...current, { id: Date.now(), role: 'user', content: messageText, created_at: new Date().toISOString() }, result.assistant_message])
       setProgress(result.progress)
       setOptimizationSpecDirty(false)
-    } catch (e) { setError(String(e)); setChatDraft(rawText) } finally { setSending(false) }
+    } catch (e) { setError(String(e)); setChatDraft(rawText) } finally { agentReplyStartedAtRef.current = 0; setSending(false) }
   }
 
   const slashSkills = skills.filter(skill => skill.installed && skill.enabled && skill.available &&

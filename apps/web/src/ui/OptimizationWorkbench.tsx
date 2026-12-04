@@ -134,6 +134,7 @@ const techniqueLabels: Record<string, string> = { algorithm_change: '算法与�
 const agentActionLabels: Record<string, string> = { configure_run: '配置运行入口', run_comparison: '运行基线与候选', profile_cpu: '采集 CPU 热点', profile_memory: '采集内存快照', gpu_migration_assessment: '评估 GPU 迁移', cuda_correctness_debug: '运行 CUDA 正确性检查', cuda_kernel_profiling: '采集 Kernel 指标', pipeline_profiling: '采集系统时间线', generate_candidate_patch: '生成候选 Patch', review_results: '复核实验结果', request_more_evidence: '补充需求证据' }
 const taskActivityLabels: Record<string, string> = {
   project_analysis_started: 'Agent 开始分析项目', project_read: '项目内容已读取', requirement_received: '已进入需求分析', environment_probed: '本机环境探测完成',
+  agent_response_started: 'Agent 开始生成回复', agent_response_completed: 'Agent 回复已生成', agent_response_failed: 'Agent 回复生成失败',
   skills_routed: 'Skill 路由已完成', requirements_updated: '需求确认进度已更新', optimization_spec_confirmed: '优化目标与约束已确认', execution_target_selected: '本轮目标设备已选择',
   workspace_started: '已进入优化工作区', run_config_saved: '运行配置已保存', agent_plan_created: 'Agent 计划已生成',
   optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_pause_requested: '已请求在安全点暂停', optimization_paused: '自动优化已暂停',

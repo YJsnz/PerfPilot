@@ -6903,8 +6903,23 @@ class Handler(BaseHTTPRequestHandler):
                                "requested_execution_target": parsed_goal["requested_execution_target"],
                                "user_goal": parsed_goal["user_goal"]})
                 progress = requirement_progress(task_id)
-                assistant_text, provider = deepseek_reply(task_id, progress)
+                reply_operation_id = uuid.uuid4().hex
+                reply_started = time.perf_counter()
+                emit(task_id, "agent_response_started", {"operation_id": reply_operation_id,
+                                                          "stage": "context_and_response",
+                                                          "summary": "已接收需求；正在整理项目证据并生成 Agent 回复。"})
+                try:
+                    assistant_text, provider = deepseek_reply(task_id, progress)
+                except Exception as exc:
+                    emit(task_id, "agent_response_failed", {"operation_id": reply_operation_id,
+                                                             "error_type": type(exc).__name__,
+                                                             "summary": "Agent 回复生成失败；请查看错误提示后重试。"})
+                    raise
                 assistant = save_message(task_id, "assistant", assistant_text, {"kind": "requirement_followup", "provider": provider})
+                emit(task_id, "agent_response_completed", {"operation_id": reply_operation_id,
+                                                            "provider": provider,
+                                                            "duration_ms": round((time.perf_counter() - reply_started) * 1000, 1),
+                                                            "summary": "Agent 回复已生成并保存。"})
                 emit(task_id, "requirements_updated", {"completed": progress["completed"], "total": progress["total"],
                                                         "build_ready": progress["build_ready"]})
                 return self.reply(200, {"user_message": message, "assistant_message": assistant, "progress": progress})
