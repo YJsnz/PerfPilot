@@ -680,7 +680,7 @@ TOOL_CONTRACTS = {
     },
     "deepseek_gpu_advice": {
         "input_schema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string"}}, "additionalProperties": False},
-        "output_schema": {"type": "object", "properties": {"route": {"type": "string", "enum": ["cpu_first", "gpu_candidate", "need_more_evidence"]}, "recommendation": {"type": "string"}, "alternatives": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "array", "items": {"type": "string"}}}},
+        "output_schema": {"type": "object", "properties": {"route": {"type": "string", "enum": ["cpu_first", "gpu_candidate", "need_more_evidence"]}, "recommendation": {"type": "string"}, "alternatives": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "array", "items": {"type": "string"}}, "evidence_id": {"type": "string"}}},
         "preconditions": ["cpu_profile_available", "model_provider_configured"],
         "resource_budget": {"timeout_seconds": 60, "max_input_bytes": MAX_ANALYSIS_BYTES},
         "retryable": True, "audit_fields": ["task_id", "provider", "model", "evidence_ids", "created_at"],
@@ -3090,6 +3090,7 @@ def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
             "\ncProfile 热点：" + json.dumps(profile["hotspots"][:20], ensure_ascii=False) +
             "\n知识库技术资料：\n" + gpu_knowledge +
             "\n工程源码上下文：\n" + project_context_for_model(task["project_id"], [item["file"] for item in profile["hotspots"] if not item["file"].startswith("<")], task_id=task_id))
+    provider = model_provider_state()
     try:
         generated = None
         for attempt in range(2):
@@ -3113,10 +3114,19 @@ def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
                   "evidence": [str(x)[:500] for x in generated.get("evidence", [])[:8]] if isinstance(generated.get("evidence", []), list) else [], "created_at": now()}
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError) as exc:
         raise RuntimeError("当前模型未能完成 GPU 迁移评估，请稍后重试。") from exc
+    inference_record = save_evidence(
+        task_id, "model_inference", f"model:{provider.get('provider', 'configured_model')}", "inferred",
+        f"GPU 迁移建议为 {route}；这是模型推断，未执行 GPU 候选或测量。",
+        {"inference_kind": "gpu_migration_assessment", "provider": provider.get("provider"),
+         "model": provider.get("model"), "route": route,
+         "cpu_profile_observed_at": profile.get("created_at"),
+         "gpu_measurement_performed": False, "evidence_claims_unverified": result["evidence"],
+         "alternatives_count": len(result["alternatives"]), "risks_count": len(result["risks"])})
+    result["evidence_id"] = inference_record["id"]
     with connect() as db:
         db.execute("INSERT INTO gpu_diagnoses(task_id,result_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
                    (task_id, json.dumps(result, ensure_ascii=False), result["created_at"]))
-    emit(task_id, "gpu_migration_assessed", {"route": route, "summary": result["recommendation"][:500], "evidence_count": len(result["evidence"])})
+    emit(task_id, "gpu_migration_assessed", {"route": route, "evidence_id": inference_record["id"], "summary": result["recommendation"][:500], "evidence_count": len(result["evidence"])})
     return result
 
 
@@ -4169,10 +4179,22 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
     plan = {"id": str(uuid.uuid4()), "iteration": iteration, "action_id": action, "tool_call": tool_call, "hypothesis": hypothesis,
             "rationale": reason, "evidence_refs": evidence_refs, "expected_signal": expected,
             "confidence": confidence, "model_source": model_source, "evidence": evidence, "created_at": now()}
+    if model_source == provider_name or model_source == f"{provider_name}_validated_fallback":
+        proposed_action = generated.get("action_id") if isinstance(generated, dict) else None
+        model_output_accepted = model_source == provider_name and proposed_action == action
+        plan_evidence = save_evidence(
+            task_id, "model_inference", f"model:{provider_name}", "inferred" if model_output_accepted else "rejected",
+            f"模型为 Agent 规划提出 {proposed_action or '未知'}；本地前置条件复核{'通过' if model_output_accepted else '拒绝并回退'}。",
+            {"inference_kind": "agent_next_action", "provider": provider_name,
+             "model": provider_state.get("model"), "proposed_action": proposed_action,
+             "selected_action": action, "confidence": confidence,
+             "evidence_refs": evidence_refs, "validated_fallback": not model_output_accepted})
+        plan["evidence_id"] = plan_evidence["id"]
     with connect() as db:
         db.execute("INSERT INTO agent_plans(id,task_id,plan_json,created_at) VALUES(?,?,?,?)",
                    (plan["id"], task_id, json.dumps(plan, ensure_ascii=False), plan["created_at"]))
     emit(task_id, "agent_plan_created", {"plan_id": plan["id"], "iteration": iteration, "action_id": action,
+                                           "evidence_id": plan.get("evidence_id"),
                                            "summary": f"已结合本轮任务证据规划下一步：{action}。"})
     return plan
 
