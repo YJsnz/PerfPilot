@@ -87,6 +87,31 @@ button, input, textarea, select { font-size: inherit; }
 .agent-mode .agent-model-chip,
 .agent-mode .agent-local-chip,
 .agent-mode .agent-composer-footer button { font-size: 13px; }
+
+/* The first screen is an active Agent composer, so its affordances use the same readable scale. */
+.start-mode .chat-brand { font-size: 12px; }
+.start-mode .chat-intro { max-width: 58ch; font-size: 15px; line-height: 1.7; }
+.start-mode .chat-compose { padding: 20px 20px 14px; }
+.start-mode .chat-compose textarea { min-height: 96px; font-size: 15px; line-height: 1.65; }
+.start-mode .project-picker,
+.start-mode .no-project,
+.start-mode .local-note,
+.start-mode .attach-project,
+.start-mode .send-goal,
+.start-mode .chat-suggestions button { font-size: 13px; }
+.start-mode .project-picker,
+.start-mode .attach-project,
+.start-mode .send-goal { min-height: 40px; height: 40px; }
+.start-mode .chat-suggestions > span { font-size: 12px; }
+.start-mode .chat-suggestions button { min-height: 36px; padding-inline: 12px; }
+.start-mode .error-banner { font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  .start-mode .chat-home { animation: none; }
+  .start-mode .chat-compose,
+  .start-mode .chat-compose * { transition-duration: 0.01ms !important; }
+  .start-mode .chat-suggestions button:hover,
+  .start-mode .send-goal:hover:not(:disabled) { transform: none; }
+}
 @media (max-width: 1000px) {
   body { min-width: 0; }
 }
@@ -102,6 +127,13 @@ button, input, textarea, select { font-size: inherit; }
   .progress-checks { gap: 6px; }
 }
 @media (max-width: 600px) {
+  .start-mode .page-content { justify-content: flex-start; padding-top: max(20px, 8vh); }
+  .start-mode .chat-home { width: 100%; margin: 0 auto; }
+  .start-mode .chat-compose { padding-inline: 13px; }
+  .start-mode .chat-compose-footer { flex-wrap: wrap; }
+  .start-mode .chat-context { flex: 1 1 100%; flex-wrap: wrap; }
+  .start-mode .project-picker { flex: 1 1 100%; max-width: none; }
+  .start-mode .send-goal { flex: 1 1 100%; }
   .sidebar { width: clamp(112px, 30vw, 156px); flex-basis: clamp(112px, 30vw, 156px); padding-inline: 5px; }
   .main-area, .start-mode .main-area { margin-left: calc(46px + clamp(112px, 30vw, 156px)); min-width: 0; }
   .sidebar-brand { gap: 5px; padding-inline: 2px; }
