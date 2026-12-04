@@ -8,7 +8,7 @@ This matrix records the implemented user-facing flow and the environment limits 
 |---|---|---|
 | Patch whitespace (`git diff --check`) | Passed for the recent risk-tiered approval and Agent-evaluation commits before commit. | No CI workflow/check is configured in `.github/workflows/`. |
 | Evaluation fixture JSON parsing | `agent_eval_cases.json` parsed successfully via the local PowerShell JSON parser after adding nested schema cases (10 cases total). `rag_eval_cases.json` also parsed successfully (four suites and four grounded-response cases). | Not run. |
-| Evaluator input gates | Agent and RAG evaluation CLIs reject empty suites/corpora, duplicate or unknown IDs, malformed case objects and invalid JSON traces before reporting a passing result. | Not run; consolidated evaluation remains deferred. |
+| Evaluator input gates | Agent and RAG evaluation CLIs reject empty suites/corpora, duplicate or unknown IDs, malformed case objects and invalid JSON traces before reporting a passing result. Agent regression comparisons require exact case ID parity with the current corpus. | Not run; consolidated evaluation remains deferred. |
 | Python/API syntax | `py -3 -m py_compile` passed for the API/provider files, `evaluate_agent_trace.py`, and `evaluate_rag.py`. Consolidated API/evaluator behavior remains deferred. | Not run; no CI workflow is configured. |
 | Web production build | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
 | End-to-end API/Runner/CUDA flows | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |

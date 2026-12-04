@@ -260,6 +260,8 @@ def main() -> int:
             if not item["id"].strip() or item["id"] in previous:
                 raise SystemExit(f"comparison case {index} has a missing or duplicate id")
             previous[item["id"]] = item
+        if set(previous) != set(cases):
+            raise SystemExit("comparison report case IDs do not match the current evaluation corpus")
         current = {item["id"]: item for item in reports}
         regressions = sorted(case_id for case_id, prior in previous.items()
                              if prior.get("pass") is True
