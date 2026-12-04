@@ -131,7 +131,20 @@ function iterationMetricResults(item: Iteration, experiments: any[], secondaryOb
 }
 const techniqueLabels: Record<string, string> = { algorithm_change: '算法与复杂度', cpu_optimization: 'CPU 与并行', gpu_offloading: 'GPU 迁移', cuda_kernel: 'CUDA Kernel', memory_optimization: '内存与布局', io_optimization: 'I/O 与流水线' }
 const agentActionLabels: Record<string, string> = { configure_run: '配置运行入口', run_comparison: '运行基线与候选', profile_cpu: '采集 CPU 热点', profile_memory: '采集内存快照', gpu_migration_assessment: '评估 GPU 迁移', cuda_correctness_debug: '运行 CUDA 正确性检查', cuda_kernel_profiling: '采集 Kernel 指标', pipeline_profiling: '采集系统时间线', generate_candidate_patch: '生成候选 Patch', review_results: '复核实验结果', request_more_evidence: '补充需求证据' }
-const taskActivityLabels: Record<string, string> = { agent_plan_created: 'Agent 计划已生成', optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_pause_requested: '已请求在安全点暂停', optimization_paused: '自动优化已暂停', optimization_resume_requested: '已请求恢复优化', optimization_resumed: '自动优化已恢复', optimization_interrupted: '优化因 API 重启而中断', optimization_iteration_completed: '候选迭代已完成', optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过', memory_profile_completed: '内存快照采集完成', gpu_migration_assessed: 'GPU 路线评估完成', cuda_profile_completed: 'CUDA Kernel 采集完成', cuda_sanitizer_completed: 'CUDA 正确性检查完成', system_profile_completed: '系统时间线采集完成', knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', patch_proposed: '候选 Patch 已生成', patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: 'Patch 生成失败', preflight_completed: '构建/测试预检完成', preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准' }
+const taskActivityLabels: Record<string, string> = {
+  project_analysis_started: 'Agent 开始分析项目', project_read: '项目内容已读取', requirement_received: '已进入需求分析', environment_probed: '本机环境探测完成',
+  skills_routed: 'Skill 路由已完成', requirements_updated: '需求确认进度已更新', optimization_spec_confirmed: '优化目标与约束已确认', execution_target_selected: '本轮目标设备已选择',
+  workspace_started: '已进入优化工作区', run_config_saved: '运行配置已保存', agent_plan_created: 'Agent 计划已生成',
+  optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_pause_requested: '已请求在安全点暂停', optimization_paused: '自动优化已暂停',
+  optimization_resume_requested: '已请求恢复优化', optimization_resumed: '自动优化已恢复', optimization_interrupted: '优化因 API 重启而中断', optimization_iteration_completed: '候选迭代已完成',
+  optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化',
+  experiment_completed: '实验运行完成', experiment_cancelled: '实验已取消', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过',
+  cpu_profile_failed: 'CPU 热点采集失败', cpu_profile_cancelled: 'CPU 热点采集已取消', memory_profile_completed: '内存快照采集完成', memory_profile_failed: '内存快照采集失败',
+  gpu_migration_assessed: 'GPU 路线评估完成', cuda_profile_completed: 'CUDA Kernel 采集完成', cuda_sanitizer_completed: 'CUDA 正确性检查完成', system_profile_completed: '系统时间线采集完成',
+  knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', knowledge_search_skipped: '知识检索已跳过', patch_proposed: '候选 Patch 已生成',
+  patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: 'Patch 生成失败', preflight_completed: '构建/测试预检完成',
+  preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准',
+}
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
