@@ -529,6 +529,13 @@ TOOLS = [
          input_types=("imported project snapshot", "source and manifest files"),
          permissions=("read_project",), timeout_seconds=30,
          unavailable_reason=lambda: None, max_input_files=MAX_FILES, max_input_bytes=MAX_ANALYSIS_BYTES),
+    Tool("project_knowledge_search", "Project and public technical knowledge retrieval",
+         lambda: bool(app_settings()["rag"]["enabled"]),
+         supported_languages=("project documentation", "Python", "C", "C++", "CUDA", "JavaScript", "TypeScript"),
+         input_types=("task-scoped query",), permissions=("read_project", "internet_search"), timeout_seconds=45,
+         unavailable_reason=lambda: None if app_settings()["rag"]["enabled"] else "项目知识库已在全面设置中停用。",
+         side_effects=("may fetch and persist public technical documents when network permission is granted",),
+         max_input_bytes=MAX_ANALYSIS_BYTES),
     Tool("run_comparison", "Approved isolated benchmark runner", lambda: True,
          supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript", "other"),
          input_types=("saved RunConfig", "project-relative argv"), command_types=("configured baseline/candidate command",),
@@ -578,6 +585,18 @@ TOOL_CONTRACTS = {
         "output_schema": {"type": "object", "properties": {"id": {"type": "string"}, "profile": {"type": "object"}}},
         "preconditions": ["local_project_path_accessible"], "resource_budget": {"timeout_seconds": 30, "max_files": MAX_FILES, "max_bytes": MAX_ANALYSIS_BYTES},
         "retryable": True, "audit_fields": ["project_id", "source_file_count", "scan_timestamp"],
+    },
+    "project_knowledge_search": {
+        "input_schema": {"type": "object", "required": ["task_id", "query", "network_approved"],
+                          "properties": {"task_id": {"type": "string", "minLength": 1}, "query": {"type": "string", "minLength": 3, "maxLength": 240},
+                                         "network_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "properties": {"query": {"type": "string"}, "result_count": {"type": "integer"},
+                           "document_count": {"type": "integer"}, "errors": {"type": "array", "items": {"type": "string"}},
+                           "network_authorized": {"type": "boolean"}, "documents": {"type": "array", "items": {"type": "object"}},
+                           "project_matches": {"type": "array", "items": {"type": "object"}}}},
+        "preconditions": ["task_exists", "rag_enabled"],
+        "resource_budget": {"timeout_seconds": 45, "max_query_chars": 240, "max_saved_documents": 20},
+        "retryable": True, "audit_fields": ["task_id", "query", "network_approved", "result_count", "document_count"],
     },
     "run_comparison": {
         "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
@@ -655,6 +674,7 @@ def validate_json_schema(schema: Any, payload: Any) -> list[str]:
             errors.append(f"{key} must be {kind}")
             continue
         if kind == "string" and len(value) < spec.get("minLength", 0): errors.append(f"{key} is too short")
+        if kind == "string" and len(value) > spec.get("maxLength", float("inf")): errors.append(f"{key} is too long")
         if "enum" in spec and value not in spec["enum"]: errors.append(f"{key} is not an allowed value")
         item_type = spec.get("items", {}).get("type")
         if kind == "array" and item_type and any(not matches(item_type, item) for item in value):
@@ -6452,10 +6472,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"execution_target": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/knowledge/search", path)
             if match:
+                task_id = match.group(1)
                 network_approved = data.get("network_approved", False)
-                if not isinstance(network_approved, bool): return self.reply(400, {"error": "network_approved_must_be_boolean"})
-                try: result = run_task_operation(match.group(1), lambda: search_project_knowledge(match.group(1), str(data.get("query", "")),
-                                                                                                  network_approved=network_approved), "project_knowledge_search",
+                tool_errors = validate_tool_input("project_knowledge_search", {"task_id": task_id, "query": data.get("query"),
+                                                                                 "network_approved": network_approved})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "project_knowledge_search", "details": tool_errors})
+                try: result = run_task_operation(task_id, lambda: search_project_knowledge(task_id, data["query"],
+                                                                                          network_approved=network_approved), "project_knowledge_search",
                                                           {"network_approved": network_approved})
                 except ValueError as exc:
                     status = 409 if str(exc) == "task_already_running" else 400
@@ -6463,6 +6486,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, urllib.error.URLError, TimeoutError) as exc:
                     emit(match.group(1), "knowledge_search_failed", {"summary": str(exc)[:400]})
                     return self.reply(502, {"error": "web_search_unavailable", "detail": str(exc)[:300]})
+                output_errors = validate_tool_output("project_knowledge_search", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "project_knowledge_search", "details": output_errors})
                 return self.reply(200, result)
             match = re.fullmatch(r"/api/tasks/([\w-]+)/profile/cpu", path)
             if match:

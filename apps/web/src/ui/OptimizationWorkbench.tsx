@@ -159,7 +159,7 @@ const diagnosticToolLabels: Record<string, string> = {
 }
 const registeredToolLabels: Record<string, string> = {
   profile_cpu: 'CPU 热点分析', profile_memory: 'Python 内存分析', deepseek_gpu_advice: 'GPU 迁移评估',
-  cuda_sanitize: 'CUDA Sanitizer', profile_kernel: 'Nsight Compute', profile_system: 'Nsight Systems',
+  project_knowledge_search: '项目知识检索', cuda_sanitize: 'CUDA Sanitizer', profile_kernel: 'Nsight Compute', profile_system: 'Nsight Systems',
 }
 
 export default function OptimizationWorkbench(props: Props) {
