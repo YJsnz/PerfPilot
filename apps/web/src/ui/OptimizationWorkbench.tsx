@@ -1,11 +1,11 @@
-import type { Dispatch, SetStateAction } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Pause, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; technique?: string | null; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type IterationMetric = { label: string; median: number | null; unit: string; status: string; sample_count?: number }
-type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; tool_id?: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; metric_results?: Record<string, IterationMetric>; changed_files: string[]; unified_diff?: string }
+type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; tool_id?: string; operation_id?: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; metric_results?: Record<string, IterationMetric>; changed_files: string[]; unified_diff?: string }
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string; tool_readiness?: DiagnosticToolReadiness }
 type DiagnosticToolReadiness = { status: 'ready' | 'partial' | 'unavailable'; available_count: number; required_count: number; evidence_level: string; note: string; tools: { id: string; available: boolean; unavailable_reason?: string | null }[] }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
@@ -165,6 +165,7 @@ const registeredToolLabels: Record<string, string> = {
 }
 
 export default function OptimizationWorkbench(props: Props) {
+  const [focusedOperationId, setFocusedOperationId] = useState('')
   const { optimization, patchProposal, patchStatus } = props
   const active = ['queued', 'running', 'pausing', 'paused'].includes(optimization?.status || '')
   const terminal = optimization?.status === 'complete' || optimization?.status === 'failed' || optimization?.status === 'cancelled'
@@ -178,8 +179,12 @@ export default function OptimizationWorkbench(props: Props) {
   const adaptiveExtraBudget = props.experimentBudget?.adaptive_extra_samples ?? 0
   const recentActivities = props.events
     .filter(event => taskActivityLabels[event.type])
-    .slice(-5)
+    .filter((event, index, events) => index >= events.length - 5 || event.payload?.operation_id === focusedOperationId)
     .reverse()
+  useEffect(() => {
+    if (!focusedOperationId) return
+    document.getElementById(`tool-operation-${focusedOperationId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [focusedOperationId, recentActivities.length])
   const routeLabel = props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'
   const hasMeasuredRound = baseline != null || Boolean(optimization?.iterations.some(item => item.median != null))
   const hasCandidateDiff = Boolean(patchProposal?.unified_diff) || Boolean(optimization?.iterations.some(item => item.unified_diff))
@@ -306,10 +311,11 @@ export default function OptimizationWorkbench(props: Props) {
               {recentActivities.length ? <ol>{recentActivities.map((event, index) => {
                 const detail = event.payload?.summary || event.payload?.reason || event.payload?.note || event.payload?.action_id || event.payload?.status || ''
                 const toolId = typeof event.payload?.tool_id === 'string' ? event.payload.tool_id : ''
+                const operationId = typeof event.payload?.operation_id === 'string' ? event.payload.operation_id : ''
                 const duration = event.payload?.duration_ms
                 const approvalState = event.payload?.approvals || {}
                 const approvals = Object.entries(approvalState).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean' && !(entry[0] === 'build_approved' && approvalState.build_approval_required === false)).map(([key, allowed]) => key === 'build_approval_required' ? (allowed ? '需要构建授权' : '无需构建授权') : `${approvalLabels[key] || key}${allowed ? '已授权' : '未授权'}`).join(' · ')
-                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}{toolId && <code className="optimizer-activity-tool-id" title={`注册 Tool ID: ${toolId}`}>{registeredToolLabels[toolId] || toolId}</code>}</b>{(detail || approvals) && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}{approvals ? ` · ${approvals}` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
+                return <li id={operationId && event.type !== 'tool_operation_started' ? `tool-operation-${operationId}` : undefined} key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}{toolId && <code className="optimizer-activity-tool-id" title={`注册 Tool ID: ${toolId}`}>{registeredToolLabels[toolId] || toolId}</code>}</b>{(detail || approvals) && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}{approvals ? ` · ${approvals}` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
               })}</ol> : <div className="optimizer-agent-activity-empty">项目分析、工具调用、候选与实验状态会按实际事件记录在这里。</div>}
             </div>
           </div>
@@ -389,7 +395,7 @@ export default function OptimizationWorkbench(props: Props) {
                 <p>{item.summary}</p>
                 {(item.hypothesis || item.execution_trace?.length) && <div className="optimizer-iteration-trace">
                   {item.hypothesis && <p><b>待验证假设</b>{item.hypothesis}</p>}
-                  {item.execution_trace?.length ? <div><b>本轮执行记录</b>{item.execution_trace.map((step, stepIndex) => <span key={`${step.tool}-${stepIndex}`}><i className={step.status === 'completed' || step.status === 'PASS' ? 'complete' : ['inconclusive', 'cancelled', 'skipped', 'unavailable', 'NOT_RUN'].includes(step.status) ? 'pending' : 'failed'}/><strong>{step.step}</strong><small>{step.detail || step.status}{step.tool_id ? ` · ${registeredToolLabels[step.tool_id] || step.tool_id}` : ''}</small></span>)}</div> : null}
+                  {item.execution_trace?.length ? <div><b>本轮执行记录</b>{item.execution_trace.map((step, stepIndex) => <span key={`${step.operation_id || step.tool}-${stepIndex}`}><i className={step.status === 'completed' || step.status === 'PASS' ? 'complete' : ['inconclusive', 'cancelled', 'skipped', 'unavailable', 'NOT_RUN'].includes(step.status) ? 'pending' : 'failed'}/><strong>{step.step}</strong><small>{step.detail || step.status}{step.tool_id ? ` · ${registeredToolLabels[step.tool_id] || step.tool_id}` : ''}{step.operation_id && <a className="optimizer-operation-link" href={`#tool-operation-${step.operation_id}`} onClick={() => setFocusedOperationId(step.operation_id!)}>查看事件 {step.operation_id}</a>}</small></span>)}</div> : null}
                 </div>}
                 <div className="optimizer-iteration-meta"><span>{item.median == null ? '未运行' : `中位数 ${metric(item.median, optimization?.metric, optimization?.metric_label)}`}</span><span>{item.improvement_percent == null ? '—' : `${item.improvement_percent > 0 ? '+' : ''}${item.improvement_percent.toFixed(2)}%`}</span><span>正确性 {item.correctness_status}</span>{item.constraint_status && item.constraint_status !== 'not_configured' && <span>{item.constraint_status === 'passed' ? '硬约束 PASS' : item.constraint_status === 'violated' ? '违反硬约束' : '约束无法验证'}</span>}{item.pareto_status && <span>{item.pareto_status === 'nondominated' ? 'Pareto 非支配' : item.pareto_status === 'dominated' ? 'Pareto 被支配' : item.pareto_status === 'incomplete_secondary_metrics' ? '辅助指标缺失' : item.pareto_status === 'ineligible' ? '未达到前沿门槛' : ''}</span>}<span>{item.changed_files.join(', ') || '无文件改动'}</span></div>
                 {iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).length > 0 && <div className="optimizer-iteration-metrics"><b>本轮实测指标</b><div>{iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).map((value, metricIndex) => <span key={`${value.key}:${metricIndex}`}><small>{value.label} · {metricStatus(value.status)}{value.sample_count ? ` · ${value.sample_count} 样本` : ''}</small><strong>{value.median == null ? '—' : `${value.median.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${value.unit}`}</strong></span>)}</div></div>}

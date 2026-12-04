@@ -5318,9 +5318,12 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
 
 
 def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
-                      input_payload: dict[str, Any], approvals: dict[str, bool] | None = None) -> Any:
+                      input_payload: dict[str, Any], approvals: dict[str, bool] | None = None,
+                      operation_ref: dict[str, str] | None = None) -> Any:
     """Trace an allow-listed tool invoked inside the autonomous Worker."""
     operation_id = uuid.uuid4().hex[:12]
+    if operation_ref is not None:
+        operation_ref.update(operation_id=operation_id, tool_id=tool_id)
     started = time.monotonic()
     approval_state = {key: value for key, value in (approvals or {}).items()
                       if key in {"execution_approved", "build_approved", "network_approved"} and isinstance(value, bool)}
@@ -5506,13 +5509,15 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state.update(stage="measuring_candidate", iteration=current_iteration)
             write_optimization_state(task_id, state)
             candidate_build_approved = bool(requires_build_approval(config))
+            measurement_operation: dict[str, str] = {}
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
-                                          {"execution_approved": True, "build_approved": candidate_build_approved})
+                                          {"execution_approved": True, "build_approved": candidate_build_approved},
+                                          measurement_operation)
             if measured.get("cancelled"):
                 state["iterations"].append({"iteration": current_iteration, "title": "候选测量已取消",
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
@@ -5520,7 +5525,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                             "correctness_status": "NOT_RUN", "changed_files": (starting_proposal or {}).get("changed_files", []),
                                             "experiment_id": measured.get("experiment_id"),
                                             "execution_trace": [{"step": "Runner 测量", "tool": "optimization_measurement",
-                                                                 "tool_id": "optimization_measurement", "status": "cancelled",
+                                                                 "tool_id": "optimization_measurement",
+                                                                 "operation_id": measurement_operation.get("operation_id"), "status": "cancelled",
                                                                  "detail": "取消前已采集 " + str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"}]})
                 shutil.rmtree(best_root_path, ignore_errors=True)
                 with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
@@ -5553,6 +5559,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "experiment_id": measured.get("experiment_id"),
                     "execution_trace": [
                         {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
+                         "operation_id": measurement_operation.get("operation_id"),
                          "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive",
                          "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
                         {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"),
@@ -5613,11 +5620,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 emit(task_id, "optimization_iteration_completed", item)
                 break
             generation_trace = []
+            generation_operation: dict[str, str] = {}
+            patch_operation: dict[str, str] = {}
             try:
                 proposal = run_optimizer_tool(task_id, "generate_patch_proposal",
                                               lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target),
-                                              {"task_id": task_id}, {"execution_approved": True})
-                generation_trace.append({"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal", "status": "completed",
+                                              {"task_id": task_id}, {"execution_approved": True}, generation_operation)
+                generation_trace.append({"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal",
+                                         "operation_id": generation_operation.get("operation_id"), "status": "completed",
                                          "detail": model_provider_state().get("provider", "configured_model")})
                 if cancellation_requested():
                     item = {"iteration": current_iteration, "title": proposal.get("title", "候选生成已取消"),
@@ -5649,8 +5659,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 changed_files = run_optimizer_tool(task_id, "apply_trial_patch",
                                                    lambda: {"candidate_files": apply_trial_patch(best_root, trial_root, proposal["unified_diff"])},
                                                    {"task_id": task_id, "execution_approved": True, "patch_validated": True},
-                                                   {"execution_approved": True})["candidate_files"]
-                generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "tool_id": "apply_trial_patch", "status": "completed",
+                                                   {"execution_approved": True}, patch_operation)["candidate_files"]
+                generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "tool_id": "apply_trial_patch",
+                                         "operation_id": patch_operation.get("operation_id"), "status": "completed",
                                          "detail": ", ".join(changed_files)})
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 item = {"iteration": current_iteration, "title": "候选生成失败", "summary": str(exc)[:500],
@@ -5659,6 +5670,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                         "execution_trace": generation_trace + [{"step": "候选生成" if not generation_trace else "Patch 校验与应用",
                                                                  "tool": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
                                                                  "tool_id": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
+                                                                 "operation_id": generation_operation.get("operation_id") if not generation_trace else patch_operation.get("operation_id"),
                                                                  "status": "failed", "detail": type(exc).__name__}]}
                 state["iterations"].append(item)
                 state.update(stage="generating_candidate", generation_failures=int(state.get("generation_failures", 0)) + 1)
@@ -5669,13 +5681,15 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state.update(stage="measuring_candidate", changed_files=changed_files)
             write_optimization_state(task_id, state)
             candidate_build_approved = bool(requires_build_approval(config))
+            measurement_operation: dict[str, str] = {}
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], trial_root, config,
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
-                                          {"execution_approved": True, "build_approved": candidate_build_approved})
+                                          {"execution_approved": True, "build_approved": candidate_build_approved},
+                                          measurement_operation)
             if measured.get("cancelled"):
                 shutil.rmtree(trial_root, ignore_errors=True)
                 state["iterations"].append({"iteration": current_iteration, "title": proposal["title"],
@@ -5684,7 +5698,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                             "correctness_status": "NOT_RUN", "changed_files": changed_files,
                                             "unified_diff": proposal["unified_diff"],
                                             "execution_trace": generation_trace + [
-                                                {"step": "Runner 测量", "tool": "measure", "status": "cancelled", "detail": "测量已中断，未验证候选已丢弃。"},
+                                                {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
+                                                 "operation_id": measurement_operation.get("operation_id"), "status": "cancelled", "detail": "测量已中断，未验证候选已丢弃。"},
                                                 {"step": "正确性门槛", "tool": "verify_correctness", "status": "skipped", "detail": "未完成候选测量。"}]})
                 state["stop_reason"] = "user_cancelled"
                 write_optimization_state(task_id, state)
@@ -5710,7 +5725,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "hypothesis": proposal.get("hypothesis") or "Agent 未提供独立假设；请将方案摘要视为待验证说明。",
                     "execution_trace": [
                         *generation_trace,
-                        {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement", "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive", "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
+                        {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
+                         "operation_id": measurement_operation.get("operation_id"),
+                         "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive",
+                         "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
                         {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"), "detail": "候选输出与确认标准的比较结果"},
                     ],
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
