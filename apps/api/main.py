@@ -626,11 +626,12 @@ TOOL_CONTRACTS = {
                                          "network_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"query": {"type": "string"}, "result_count": {"type": "integer"},
                            "document_count": {"type": "integer"}, "errors": {"type": "array", "items": {"type": "string"}},
+                           "evidence_id": {"type": "string"},
                            "network_authorized": {"type": "boolean"}, "documents": {"type": "array", "items": {"type": "object"}},
                            "project_matches": {"type": "array", "items": {"type": "object"}}}},
         "preconditions": ["task_exists", "rag_enabled"],
         "resource_budget": {"timeout_seconds": 45, "max_query_chars": 240, "max_saved_documents": 20},
-        "retryable": True, "audit_fields": ["task_id", "query", "network_approved", "result_count", "document_count"],
+        "retryable": True, "audit_fields": ["task_id", "query", "network_approved", "result_count", "document_count", "evidence_id"],
     },
     "run_comparison": {
         "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
@@ -2271,7 +2272,7 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
             except (TypeError, json.JSONDecodeError): metadata = {}
             if analysis:
                 metadata["applicability"] = knowledge_version_applicability(metadata, analysis)
-            scored.append({"title": document["title"], "url": document["url"], "domain": document["domain"],
+            scored.append({"id": document["id"], "title": document["title"], "url": document["url"], "domain": document["domain"],
                            "snippet": document["snippet"], "excerpt": best_chunk[:2200], "score": round(best_score, 3),
                            "fetched_at": document["fetched_at"], "source_kind": "external", "metadata": metadata})
     source_chunks = ([] if source_kind == "external" or not analysis_hash else
@@ -2373,11 +2374,31 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None,
             except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
                 errors.append(f"{result['domain']}: {str(exc)[:160]}")
     project_matches = project_source_matches(task["project_id"], query, limit, task_id=task_id)
+    matched_sources = retrieve_knowledge(task["project_id"], query, limit, task_id=task_id)
+    source_refs = [{"source_id": (f"project:{item.get('path', item['title'])}:{item.get('line_start', 0)}"
+                                   if item.get("source_kind") == "project_file" else f"knowledge:{item.get('id', '')}"),
+                    "title": item.get("title", ""), "url": item.get("url", ""),
+                    "domain": item.get("domain", ""), "source_kind": item.get("source_kind", "external"),
+                    "path": item.get("path"), "line_start": item.get("line_start"),
+                    "line_end": item.get("line_end"), "fetched_at": item.get("fetched_at"),
+                    "score": item.get("score"),
+                    "metadata": {key: value for key, value in (item.get("metadata") or {}).items()
+                                  if key in {"published_at", "modified_at", "version_hint", "license_hint", "technology_versions", "verification"}}}
+                   for item in matched_sources]
+    evidence_status = "partial" if errors else "retrieved" if source_refs else "no_results"
+    evidence_record = save_evidence(
+        task_id, "knowledge_retrieval", "project_knowledge_search", evidence_status,
+        f"检索命中 {len(source_refs)} 个资料片段（项目文件 {sum(1 for item in source_refs if item['source_kind'] == 'project_file')} 个、外部文档 {sum(1 for item in source_refs if item['source_kind'] != 'project_file')} 个）；保存 {fetched} 份新文档；{len(errors)} 项检索提示。",
+        {"query": query, "network_authorized": network_allowed, "search_result_count": len(results),
+         "saved_document_count": fetched, "project_match_count": len(project_matches),
+         "matched_source_count": len(source_refs), "sources": source_refs, "errors": errors[:5]})
     emit(task_id, "knowledge_search_completed", {"query": query, "result_count": len(results), "document_count": fetched,
                                                    "project_match_count": len(project_matches),
                                                    "network_authorized": network_allowed,
+                                                   "evidence_id": evidence_record["id"],
                                                    "summary": f"项目文件匹配 {len(project_matches)} 段；联网检索 {len(results)} 条结果，读取并保存 {fetched} 份公开文档。"})
     return {"query": query, "result_count": len(results), "document_count": fetched, "errors": errors[:5],
+            "evidence_id": evidence_record["id"],
             "network_authorized": network_allowed,
             "documents": knowledge_sources_for_task(task_id), "project_matches": project_matches}
 
