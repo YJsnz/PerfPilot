@@ -44,8 +44,10 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlparse, urlunparse
 try:
     from .model_providers import configured_provider, probe_agent_capabilities
+    from .execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
     from model_providers import configured_provider, probe_agent_capabilities
+    from execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("PERFPILOT_DATA_DIR", ROOT / ".perfpilot"))
@@ -3822,6 +3824,11 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     errors.extend(validate_command(command))
     timeout = config.get("timeout_seconds", 60)
     resource_limits = config.get("resource_limits", {})
+    isolation_backend = config.get("isolation_backend", "process_copy")
+    if isolation_backend not in {"process_copy", "wsl_bubblewrap"}:
+        errors.append("isolation_backend must be process_copy or wsl_bubblewrap")
+    if isolation_backend == "wsl_bubblewrap" and os.name != "nt":
+        errors.append("WSL bubblewrap is only supported when the API runs on Windows")
     if not isinstance(resource_limits, dict):
         errors.append("resource_limits must be an object")
     else:
@@ -3833,6 +3840,10 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
                                       not math.isfinite(value) or not minimum <= value <= maximum):
                 errors.append(f"resource_limits.{key} must be between {minimum} and {maximum}")
+        if isolation_backend == "wsl_bubblewrap" and (resource_limits.get("max_cpu_seconds") is not None or resource_limits.get("max_rss_mb") is not None):
+            errors.append("WSL bubblewrap does not yet enforce guest CPU-time or peak-RSS quotas; clear those limits or use project-copy execution")
+    if isolation_backend == "wsl_bubblewrap" and config.get("metric", "total_runtime_ms") == "peak_memory_mb":
+        errors.append("WSL bubblewrap does not yet provide guest peak-RSS measurements")
     runs = config.get("measure_runs", 3)
     adaptive_extra_runs = config.get("adaptive_extra_runs", 0)
     warmups = config.get("warmup_runs", 1)
@@ -4057,7 +4068,8 @@ def measure_working_tree_bytes(root: Path) -> int:
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
-            resource_limits: dict[str, Any] | None = None) -> dict[str, Any]:
+            resource_limits: dict[str, Any] | None = None,
+            isolation_backend: str = "process_copy") -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -4081,27 +4093,34 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     next_working_tree_sample = time.monotonic() + 0.5
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        isolated = isolation_backend == "wsl_bubblewrap"
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_file,
                                 stderr=err_file, shell=False, creationflags=creation_flags,
                                 start_new_session=os.name != "nt",
-                                env={**os.environ, **(command_env or {}), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"})
-        resource_sampler = ProcessResourceSampler(proc.pid)
+                                env=({key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if key in os.environ}
+                                     if isolated else {**os.environ, **(command_env or {}), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}))
+        # The Windows sampler would measure wsl.exe, not the namespaced Linux process.
+        resource_sampler = None if isolated else ProcessResourceSampler(proc.pid)
         timed_out = False
         cancelled = False
         output_limit_exceeded = False
         resource_limit_exceeded: str | None = None
         resource_limit_unavailable: str | None = None
         deadline = time.monotonic() + timeout
-        resource_sampler.sample()
+        if resource_sampler: resource_sampler.sample()
         def check_resource_limits() -> None:
             nonlocal resource_limit_exceeded, resource_limit_unavailable
             if limits.get("max_cpu_seconds") is not None:
-                if resource_sampler.cpu_time_seconds is None:
+                if resource_sampler is None:
+                    resource_limit_unavailable = "cpu_time"
+                elif resource_sampler.cpu_time_seconds is None:
                     resource_limit_unavailable = "cpu_time"
                 elif resource_sampler.cpu_time_seconds > float(limits["max_cpu_seconds"]):
                     resource_limit_exceeded = "max_cpu_seconds"
             if limits.get("max_rss_mb") is not None:
-                if resource_sampler.peak_rss_bytes is None:
+                if resource_sampler is None:
+                    resource_limit_unavailable = "peak_rss"
+                elif resource_sampler.peak_rss_bytes is None:
                     resource_limit_unavailable = "peak_rss"
                 elif resource_sampler.peak_rss_bytes > float(limits["max_rss_mb"]) * 1024 * 1024:
                     resource_limit_exceeded = "max_rss_mb"
@@ -4136,7 +4155,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             try:
                 proc.wait(timeout=min(0.05, remaining))
             except subprocess.TimeoutExpired:
-                resource_sampler.sample()
+                if resource_sampler: resource_sampler.sample()
                 check_resource_limits()
                 if resource_limit_exceeded or resource_limit_unavailable:
                     break
@@ -4152,13 +4171,17 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except (OSError, ProcessLookupError): proc.kill()
             proc.wait()
-        resource_sampler.sample()
+        if resource_sampler: resource_sampler.sample()
         check_resource_limits()
         if max_working_tree_mb is not None:
             sample_working_tree()
-        process_resources = resource_sampler.result()
+        process_resources = resource_sampler.result() if resource_sampler else {
+            "status": "unavailable", "peak_rss_mb": None, "cpu_time_seconds": None,
+            "io_status": "unavailable", "read_bytes": None, "write_bytes": None,
+            "io_counter_kind": None, "scope": "guest process metrics unavailable for WSL sandbox",
+            "unavailable_reason": "WSL guest process telemetry is not collected by the host sampler."}
         process_resources["working_tree_peak_bytes"] = working_tree_peak_bytes
-        resource_sampler.close()
+        if resource_sampler: resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
         output_size = out_file.tell()
         err_file.seek(0, os.SEEK_END)
@@ -4341,9 +4364,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             for stage_key in ("build_command", "test_command"):
                 stage = config.get(stage_key) or []
                 if not stage: continue
-                stage_result = run_one(resolve_command(stage, worktree), worktree, config["timeout_seconds"], "total_runtime_ms",
-                                       command_env=cuda_host_toolchain()[1], cancel_event=cancel_event,
-                                       resource_limits=config.get("resource_limits"))
+                stage_command, stage_backend = prepare_configured_command(stage, worktree, config)
+                stage_result = run_one(stage_command, worktree, config["timeout_seconds"], "total_runtime_ms",
+                                       command_env=None if stage_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1], cancel_event=cancel_event,
+                                       resource_limits=config.get("resource_limits"), isolation_backend=stage_backend)
+                stage_result["isolation_backend"] = stage_backend
                 if not stage_result["ok"]:
                     stage_failure = {"stage": stage_key, "command": stage, **stage_result}
                     break
@@ -4359,10 +4384,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                           "cancelled": stage_failure.get("cancelled", False),
                           "stage_failure": stage_failure}
             else:
-                execution_command = resolve_command(command, worktree)
+                execution_command, execution_backend = prepare_configured_command(command, worktree, config)
                 result = run_one(execution_command, worktree, config["timeout_seconds"], config["metric"],
-                                 command_env=cuda_host_toolchain()[1], cancel_event=cancel_event,
-                                 resource_limits=config.get("resource_limits"))
+                                 command_env=None if execution_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1], cancel_event=cancel_event,
+                                 resource_limits=config.get("resource_limits"), isolation_backend=execution_backend)
+                result["isolation_backend"] = execution_backend
         if result.get("cancelled"):
             cancelled = True
             errors.append({"run": index, "cancelled": True, "error": "用户请求取消优化。"})
@@ -5253,6 +5279,15 @@ def resolve_command(raw_command: list[str], cwd: Path) -> list[str]:
     return list(raw_command)
 
 
+def prepare_configured_command(raw_command: list[str], cwd: Path, config: dict[str, Any]) -> tuple[list[str], str]:
+    backend = config.get("isolation_backend", "process_copy")
+    if backend == "wsl_bubblewrap":
+        command, _ = build_wsl_bubblewrap_command(
+            raw_command, cwd, str(config.get("execution_target", "cpu")))
+        return command, backend
+    return resolve_command(raw_command, cwd), "process_copy"
+
+
 def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
     stages = []
     for key, label in (("build_command", "build"), ("test_command", "test")):
@@ -5261,8 +5296,11 @@ def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix=f"{label}-preflight-", dir=RUNS) as run_dir:
             worktree = Path(run_dir) / "project"
             snapshot_directory(source_root, worktree)
-            result = run_one(resolve_command(command, worktree), worktree, config["timeout_seconds"], "total_runtime_ms",
-                             command_env=cuda_host_toolchain()[1], resource_limits=config.get("resource_limits"))
+            prepared_command, prepared_backend = prepare_configured_command(command, worktree, config)
+            result = run_one(prepared_command, worktree, config["timeout_seconds"], "total_runtime_ms",
+                             command_env=None if prepared_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1],
+                             resource_limits=config.get("resource_limits"), isolation_backend=prepared_backend)
+            result["isolation_backend"] = prepared_backend
         stages.append({"stage": label, "command": command, **result})
         if not result["ok"]: return {"status": "FAILED", "stages": stages}
     return {"status": "PASSED" if stages else "SKIPPED", "stages": stages}
@@ -5466,6 +5504,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health": return self.reply(200, {"ok": True, "version": "0.1.0"})
         if path == "/api/agent/status": return self.reply(200, model_provider_state())
         if path == "/api/environment": return self.reply(200, environment())
+        if path == "/api/runner/isolation": return self.reply(200, {"backends": isolation_backends()})
         if path == "/api/skills": return self.reply(200, {"skills": skill_catalog()})
         if path == "/api/settings": return self.reply(200, settings_payload())
         if path == "/api/memories":

@@ -53,6 +53,9 @@ type Props = {
   setRunObjective: Dispatch<SetStateAction<'minimize' | 'maximize'>>
   runTimeoutSeconds: number
   setRunTimeoutSeconds: Dispatch<SetStateAction<number>>
+  isolationBackend: 'process_copy' | 'wsl_bubblewrap'
+  setIsolationBackend: Dispatch<SetStateAction<'process_copy' | 'wsl_bubblewrap'>>
+  isolationBackends: { id: string; label: string; available: boolean; reason?: string }[]
   maxCpuSeconds: number
   setMaxCpuSeconds: Dispatch<SetStateAction<number>>
   maxProcessRssMb: number
@@ -426,6 +429,8 @@ export default function OptimizationWorkbench(props: Props) {
           <label>候选命令<input value={props.candidateCommand} onChange={e => props.setCandidateCommand(e.target.value)}/></label>
           <div className="optimizer-config-row"><label>构建命令<input value={props.buildCommand} onChange={e => props.setBuildCommand(e.target.value)}/></label><label>测试命令<input value={props.testCommand} onChange={e => props.setTestCommand(e.target.value)}/></label></div>
           <div className="optimizer-config-row"><label>单次运行时限（秒）<input type="number" min={1} max={300} value={props.runTimeoutSeconds} onChange={e => props.setRunTimeoutSeconds(Number(e.target.value))}/></label><label>直接进程 CPU 时间上限（秒，0 不限）<input type="number" min={0} max={3600} step={1} value={props.maxCpuSeconds} onChange={e => props.setMaxCpuSeconds(Number(e.target.value))}/></label></div>
+          <label>执行隔离方式<select value={props.isolationBackend} onChange={event => props.setIsolationBackend(event.target.value as typeof props.isolationBackend)}><option value="process_copy">项目副本（当前用户权限）</option><option value="wsl_bubblewrap" disabled={!props.isolationBackends.find(item => item.id === 'wsl_bubblewrap')?.available}>WSL2 bubblewrap（无网络，项目副本可写）</option></select></label>
+          <small className="optimizer-hint">{props.isolationBackend === 'wsl_bubblewrap' ? '应用于基线、候选及其构建/测试命令。禁用网络；只有项目副本可持久写入，临时目录使用隔离的内存盘；CUDA Lab、CPU/System Profile 与视觉预览暂不经过此后端。' : '项目副本只隔离工作目录，批准后的程序仍以当前用户权限运行。'} {props.isolationBackends.find(item => item.id === 'wsl_bubblewrap')?.available ? 'WSL bubblewrap 已检测到；命名空间权限仍会在运行时校验。' : props.isolationBackends.find(item => item.id === 'wsl_bubblewrap')?.reason || '正在检查 WSL 隔离能力。'}</small>
           <label>直接进程峰值 RSS 上限（MiB，0 不限）<input type="number" min={0} max={65536} step={128} value={props.maxProcessRssMb} onChange={e => props.setMaxProcessRssMb(Number(e.target.value))}/></label>
           <label>工作副本文件总大小上限（MiB，0 不限）<input type="number" min={0} max={262144} step={64} value={props.maxWorkingTreeMb} onChange={e => props.setMaxWorkingTreeMb(Number(e.target.value))}/></label>
           <small className="optimizer-hint">CPU / RSS 采样直接启动的进程；工作副本占用每 0.5 秒采样逻辑文件大小（含项目原文件、不跟随符号链接），超限会停止命令。采样期间可能少量越界，扫描开销也会影响本轮墙钟时间。它不限制物理磁盘块、子进程资源树或网络，也不是操作系统沙箱。</small>
