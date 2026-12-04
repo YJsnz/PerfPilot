@@ -5,48 +5,12 @@ import remarkGfm from 'remark-gfm'
 import OptimizationWorkbench from './OptimizationWorkbench'
 import SettingsCenter, { type AgentMemory, type SettingsCapabilities } from './SettingsCenter'
 const ExecutionTargetSelect = lazy(() => import('./ExecutionTargetSelect'))
-import hljs from 'highlight.js/lib/core'
-import python from 'highlight.js/lib/languages/python'
-import javascript from 'highlight.js/lib/languages/javascript'
-import typescript from 'highlight.js/lib/languages/typescript'
-import jsonLanguage from 'highlight.js/lib/languages/json'
-import markdownLanguage from 'highlight.js/lib/languages/markdown'
-import xml from 'highlight.js/lib/languages/xml'
-import cssLanguage from 'highlight.js/lib/languages/css'
-import bash from 'highlight.js/lib/languages/bash'
-import cpp from 'highlight.js/lib/languages/cpp'
-import yaml from 'highlight.js/lib/languages/yaml'
-import toml from 'highlight.js/lib/languages/ini'
+const HighlightedCode = lazy(() => import('./HighlightedCode'))
 
 const API = 'http://127.0.0.1:8765/api'
 type Project = { id: string; name: string; source: string; created_at: string }
 type ProjectFileNode = { name: string; path: string; directory: boolean; children: ProjectFileNode[] }
 type ProjectFilePreview = { path: string; content: string; language: string; bytes: number }
-
-hljs.registerLanguage('python', python)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('jsx', javascript)
-hljs.registerLanguage('typescript', typescript)
-hljs.registerLanguage('tsx', typescript)
-hljs.registerLanguage('json', jsonLanguage)
-hljs.registerLanguage('markdown', markdownLanguage)
-hljs.registerLanguage('html', xml)
-hljs.registerLanguage('xml', xml)
-hljs.registerLanguage('css', cssLanguage)
-hljs.registerLanguage('bash', bash)
-hljs.registerLanguage('cpp', cpp)
-hljs.registerLanguage('c', cpp)
-hljs.registerLanguage('cuda', cpp)
-hljs.registerLanguage('yaml', yaml)
-hljs.registerLanguage('toml', toml)
-
-function HighlightedCode({ content, language }: { content: string; language: string }) {
-  const html = useMemo(() => {
-    const supported = hljs.getLanguage(language) ? language : 'plaintext'
-    return hljs.highlight(content, { language: supported, ignoreIllegals: true }).value
-  }, [content, language])
-  return <code className={`hljs language-${language}`} dangerouslySetInnerHTML={{ __html: html }}/>
-}
 
 function SkillHubPanel({ skills, query, onQueryChange, onActivate, onInstall, onConfigure }: {
   skills: any[]
@@ -1185,7 +1149,7 @@ export default function App() {
         <section className="lower-grid"><article className="panel recent-panel"><div className="panel-heading"><div><h3>最近的优化任务</h3><p>任务进度与实验结论</p></div><button className="more-button">···</button></div>{task ? <div className="recent-task"><div className="recent-icon"><Activity size={17}/></div><div className="recent-copy"><b>{goal}</b><small>PerfPilot · {task.status}</small></div><span className="status-pill"><i/>需求确认</span><ArrowRight size={16}/></div> : <div className="empty-state"><div className="empty-icon"><Workflow size={22}/></div><b>还没有优化任务</b><span>创建一个任务，开始收集真实的性能证据。</span><button onClick={() => document.querySelector('textarea')?.focus()}>开始一个任务 <ArrowRight size={14}/></button></div>}</article><article className="panel activity-panel"><div className="panel-heading"><div><h3>Runner 能力</h3><p>当前设备可用工具</p></div><button className="more-button"><ArrowDownToLine size={15}/></button></div><div className="tool-list">{Object.entries(available).map(([name, value]) => <div className="tool-item" key={name}><span className={`tool-indicator ${value ? 'on' : ''}`}/><span>{name}</span><small>{value ? 'AVAILABLE' : 'NOT FOUND'}</small></div>)}</div><div className="runner-footnote"><TriangleAlert size={14}/>未检测到的 Profiling 工具不会产生模拟结果。</div></article></section>
         <footer>PERFPILOT <span>·</span> LOCAL-FIRST PERFORMANCE ENGINEERING <span className="footer-right">MVP 0.1.0</span></footer>
       </div>
-      {fileEditorOpen && <section className="file-editor-overlay" aria-label="项目文件预览"><header className="file-editor-toolbar"><button className="editor-back-agent" onClick={() => setFileEditorOpen(false)}><ArrowLeft size={16}/><span>返回 Agent</span></button><div className="editor-file-tab">{filePreview ? <ProjectFileIcon name={filePreview.path}/> : <FileCode2 size={14}/>}<span>{filePreview?.path || selectedFilePath.split(':').slice(1).join(':')}</span></div><span className="editor-readonly"><ShieldCheck size={13}/>只读快照</span></header><div className="file-editor-body">{filePreviewBusy ? <div className="file-editor-empty">正在读取文件…</div> : filePreviewError ? <div className="file-editor-empty error">{filePreviewError}</div> : filePreview ? <div className="file-code-view"><div className="file-line-numbers" aria-hidden="true">{filePreview.content.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}</div><pre><HighlightedCode content={filePreview.content} language={filePreview.language}/></pre></div> : <div className="file-editor-empty">选择一个项目文件以查看内容。</div>}</div><footer className="file-editor-status"><span>{filePreview?.language || 'TEXT'}</span><span>{filePreview ? `${filePreview.content.split('\n').length.toLocaleString()} 行 · ${filePreview.bytes.toLocaleString()} 字节` : 'PerfPilot 项目快照'}</span></footer></section>}
+      {fileEditorOpen && <section className="file-editor-overlay" aria-label="项目文件预览"><header className="file-editor-toolbar"><button className="editor-back-agent" onClick={() => setFileEditorOpen(false)}><ArrowLeft size={16}/><span>返回 Agent</span></button><div className="editor-file-tab">{filePreview ? <ProjectFileIcon name={filePreview.path}/> : <FileCode2 size={14}/>}<span>{filePreview?.path || selectedFilePath.split(':').slice(1).join(':')}</span></div><span className="editor-readonly"><ShieldCheck size={13}/>只读快照</span></header><div className="file-editor-body">{filePreviewBusy ? <div className="file-editor-empty">正在读取文件…</div> : filePreviewError ? <div className="file-editor-empty error">{filePreviewError}</div> : filePreview ? <div className="file-code-view"><div className="file-line-numbers" aria-hidden="true">{filePreview.content.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}</div><pre><Suspense fallback={<code>{filePreview.content}</code>}><HighlightedCode content={filePreview.content} language={filePreview.language}/></Suspense></pre></div> : <div className="file-editor-empty">选择一个项目文件以查看内容。</div>}</div><footer className="file-editor-status"><span>{filePreview?.language || 'TEXT'}</span><span>{filePreview ? `${filePreview.content.split('\n').length.toLocaleString()} 行 · ${filePreview.bytes.toLocaleString()} 字节` : 'PerfPilot 项目快照'}</span></footer></section>}
     </main>
     {showImport && <div className="modal-backdrop" onClick={() => !importBusy && setShowImport(false)}><div className="modal import-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => !importBusy && setShowImport(false)}><X size={16}/></button><div className="modal-icon"><FolderOpen size={20}/></div><h2>导入本地项目</h2><p>从资源管理器选择项目文件夹。PerfPilot 会复制文件到本地快照，并排除密钥文件和常见生成目录；导入时不会执行代码。</p><input ref={el => { folderInputRef.current = el; el?.setAttribute('webkitdirectory', '') }} className="folder-picker-input" type="file" multiple onChange={e => { const files = Array.from(e.currentTarget.files || []); setFolderFiles(files); const firstPath = files[0]?.webkitRelativePath || ''; if (firstPath) setFolderName(firstPath.split('/')[0]); e.currentTarget.value = '' }} /><button className="folder-picker-button" onClick={() => folderInputRef.current?.click()} disabled={importBusy}><FolderOpen size={16}/><span>{folderFiles.length ? '重新选择文件夹' : '在资源管理器中选择文件夹'}</span><ArrowRight size={14}/></button>{folderFiles.length > 0 && <div className="folder-selection"><span className="folder-selection-dot"/><b>{folderFiles.length.toLocaleString()} 个文件已选择</b><small>{folderFiles.reduce((total, file) => total + file.size, 0) > 1024 * 1024 ? `${(folderFiles.reduce((total, file) => total + file.size, 0) / (1024 * 1024)).toFixed(1)} MiB` : `${Math.ceil(folderFiles.reduce((total, file) => total + file.size, 0) / 1024)} KiB`}</small></div>}<label>项目显示名称<input value={folderName} onChange={e => setFolderName(e.target.value)} placeholder="默认使用所选文件夹名称"/></label><button className="primary wide" onClick={() => void importFolderProject()} disabled={!folderFiles.length || importBusy}><FolderOpen size={15}/>{importBusy ? '正在导入文件夹…' : '导入所选文件夹'}</button><div className="import-divider"><span>或上传 ZIP 压缩包</span></div><label>项目 ZIP<input type="file" accept=".zip,application/zip" onChange={e => setZipFile(e.target.files?.[0] || null)}/></label><button className="quiet-button wide" onClick={() => void importZipProject()} disabled={!zipFile || importBusy}>{importBusy ? '正在安全解压…' : '上传 ZIP 并导入'}<ArrowRight size={14}/></button></div></div>}
     {showSettings && <SettingsCenter config={settingsDraft} apiKeyDraft={apiKeyDraft} setApiKeyDraft={setApiKeyDraft} settingsBusy={settingsBusy} settingsMessage={settingsMessage} onUpdate={setSettingsDraft} onSave={() => void saveAgentSettings()} onTest={() => void testAgentConnection()} memories={agentMemories} projectId={projectId} projectName={projects.find(project => project.id === projectId)?.name || ''} onCreateMemory={createAgentMemory} onUpdateMemory={updateAgentMemory} onDeleteMemory={deleteAgentMemory} onClose={() => setShowSettings(false)}/>}
