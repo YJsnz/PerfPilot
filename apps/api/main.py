@@ -96,6 +96,7 @@ TASK_PREVIEWS.mkdir(parents=True, exist_ok=True)
 LOCK = threading.Lock()
 OPTIMIZER_LOCK = threading.Lock()
 ACTIVE_OPTIMIZERS: set[str] = set()
+ACTIVE_ANALYSES: set[str] = set()
 OPTIMIZER_CANCEL_EVENTS: dict[str, threading.Event] = {}
 OPTIMIZER_PAUSE_EVENTS: dict[str, threading.Event] = {}
 
@@ -5806,6 +5807,10 @@ class Handler(BaseHTTPRequestHandler):
                 if active_optimizations:
                     return self.reply(409, {"error": "project_has_active_optimization",
                                             "active_task_count": len(active_optimizations)})
+                active_analyses = set(task_ids) & ACTIVE_ANALYSES
+                if active_analyses:
+                    return self.reply(409, {"error": "project_has_active_analysis",
+                                            "active_task_count": len(active_analyses)})
                 if set(task_ids) & ACTIVE_RUNS:
                     return self.reply(409, {"error": "project_has_active_run"})
                 # Remove only data under PerfPilot-managed roots; never touch the original source directory.
@@ -6095,6 +6100,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        analysis_task_id: str | None = None
         try:
             if path == "/api/projects/upload-zip":
                 name, payload = self.zip_upload()
@@ -6617,13 +6623,16 @@ class Handler(BaseHTTPRequestHandler):
                 project_id = str(data.get("project_id", ""))
                 initial_text = redact_sensitive_text(str(data.get("text", "")).strip())
                 if len(initial_text) < 3: return self.reply(400, {"error": "Please describe a performance goal first."})
-                project = project_row(project_id)
-                if not project: return self.reply(404, {"error": "project_not_found"})
-                snapshot = Path(project["source"])
-                if not snapshot.is_dir(): return self.reply(409, {"error": "project_snapshot_unavailable"})
                 task_id = str(uuid.uuid4())
-                with connect() as db:
-                    db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", (task_id, project_id, "{}", "ANALYZING_PROJECT", now()))
+                with OPTIMIZER_LOCK, LOCK:
+                    project = project_row(project_id)
+                    if not project: return self.reply(404, {"error": "project_not_found"})
+                    snapshot = Path(project["source"])
+                    if not snapshot.is_dir(): return self.reply(409, {"error": "project_snapshot_unavailable"})
+                    with connect() as db:
+                        db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", (task_id, project_id, "{}", "ANALYZING_PROJECT", now()))
+                    ACTIVE_ANALYSES.add(task_id)
+                    analysis_task_id = task_id
                 emit(task_id, "project_analysis_started", {"summary": "Reading local project text, source files, manifests, and entrypoint candidates."})
                 analysis = analyze_snapshot(snapshot)
                 environment_info = environment()
@@ -7001,6 +7010,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": str(exc)})
         except Exception as exc:
             return self.reply(500, {"error": "internal_error", "detail": str(exc)})
+        finally:
+            if analysis_task_id:
+                with LOCK: ACTIVE_ANALYSES.discard(analysis_task_id)
 
 
 if __name__ == "__main__":
