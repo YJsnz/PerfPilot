@@ -696,10 +696,15 @@ TOOL_CONTRACTS = {
     },
     "apply_candidate_patch": {
         "input_schema": {"type": "object", "required": ["task_id", "patch_approved"], "properties": {"task_id": {"type": "string", "minLength": 1}, "patch_approved": {"type": "boolean"}}, "additionalProperties": False},
-        "output_schema": {"type": "object", "required": ["candidate_files"], "properties": {"candidate_files": {"type": "array", "items": {"type": "string"}}}},
+        "output_schema": {"type": "object", "required": ["candidate_files", "integrity"], "properties": {
+            "candidate_files": {"type": "array", "items": {"type": "string"}},
+            "integrity": {"type": "object", "required": ["status", "source_manifest_sha256", "candidate_manifest_sha256", "unchanged_file_count", "changed_files"], "properties": {
+                "status": {"type": "string", "enum": ["verified"]}, "source_manifest_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                "candidate_manifest_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                "unchanged_file_count": {"type": "integer", "minimum": 0}, "changed_files": {"type": "array", "items": {"type": "string"}}}}}},
         "preconditions": ["validated_patch_proposal", "isolated_candidate_not_exists", "explicit_patch_approval"],
         "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
-        "retryable": False, "audit_fields": ["task_id", "patch_approved", "candidate_files"],
+        "retryable": False, "audit_fields": ["task_id", "patch_approved", "candidate_files", "integrity"],
     },
     "rollback_candidate_patch": {
         "input_schema": {"type": "object", "required": ["task_id", "rollback_confirmed"], "properties": {"task_id": {"type": "string", "minLength": 1}, "rollback_confirmed": {"type": "boolean"}}, "additionalProperties": False},
@@ -723,10 +728,15 @@ TOOL_CONTRACTS = {
     "apply_trial_patch": {
         "input_schema": {"type": "object", "required": ["task_id", "execution_approved", "patch_validated"], "properties": {
             "task_id": {"type": "string", "minLength": 1}, "execution_approved": {"type": "boolean"}, "patch_validated": {"type": "boolean", "enum": [True]}}, "additionalProperties": False},
-        "output_schema": {"type": "object", "required": ["candidate_files"], "properties": {"candidate_files": {"type": "array", "items": {"type": "string"}}}},
+        "output_schema": {"type": "object", "required": ["candidate_files", "integrity"], "properties": {
+            "candidate_files": {"type": "array", "items": {"type": "string"}},
+            "integrity": {"type": "object", "required": ["status", "source_manifest_sha256", "candidate_manifest_sha256", "unchanged_file_count", "changed_files"], "properties": {
+                "status": {"type": "string", "enum": ["verified"]}, "source_manifest_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                "candidate_manifest_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                "unchanged_file_count": {"type": "integer", "minimum": 0}, "changed_files": {"type": "array", "items": {"type": "string"}}}}}},
         "preconditions": ["autonomous_run_execution_approved", "diff_validated_against_source", "isolated_trial_not_exists"],
         "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
-        "retryable": False, "audit_fields": ["task_id", "execution_approved", "candidate_files"],
+        "retryable": False, "audit_fields": ["task_id", "execution_approved", "candidate_files", "integrity"],
     },
     "optimization_measurement": {
         "input_schema": {"type": "object", "required": ["task_id", "kind", "execution_approved"], "properties": {
@@ -2492,13 +2502,13 @@ def validate_unified_diff(patch_text: str, snapshot: Path) -> list[str]:
 
 
 def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
-                                   changed_files: list[str]) -> None:
-    """Require a patch candidate to preserve the project file set and import budgets."""
+                                   changed_files: list[str]) -> dict[str, Any]:
+    """Enforce candidate scope and return a content-addressed project manifest receipt."""
     if len(changed_files) != 1 or len(set(changed_files)) != 1:
         raise ValueError("候选 Patch 必须且只能修改一个文件。")
 
-    def inventory(root: Path) -> tuple[set[str], int]:
-        files: set[str] = set()
+    def inventory(root: Path) -> tuple[dict[str, str], int]:
+        files: dict[str, str] = {}
         total_bytes = 0
         for current, directories, names in os.walk(root, followlinks=False):
             base = Path(current)
@@ -2512,13 +2522,22 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
                     raise ValueError("候选项目包含不允许的符号链接文件。")
                 if not path.is_file():
                     continue
-                files.add(path.relative_to(root).as_posix())
-                total_bytes += path.stat().st_size
+                relative = path.relative_to(root).as_posix()
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_PROJECT_BYTES:
+                            raise ValueError(f"候选项目超过 {MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
+                files[relative] = digest.hexdigest()
                 if len(files) > MAX_FILES:
                     raise ValueError(f"候选项目超过 {MAX_FILES} 个文件。")
-                if total_bytes > MAX_PROJECT_BYTES:
-                    raise ValueError(f"候选项目超过 {MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
         return files, total_bytes
+
+    def manifest_digest(files: dict[str, str]) -> str:
+        manifest = "".join(f"{path}\0{files[path]}\n" for path in sorted(files))
+        return hashlib.sha256(manifest.encode("utf-8")).hexdigest()
 
     source_files, _ = inventory(source_root)
     candidate_files, _ = inventory(candidate_root)
@@ -2526,9 +2545,18 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
         raise ValueError("候选 Patch 不得新增、删除或重命名项目文件。")
     if not set(changed_files).issubset(source_files):
         raise ValueError("Patch 修改路径不在项目文件清单中。")
+    changed_path = changed_files[0]
+    if candidate_files[changed_path] == source_files[changed_path]:
+        raise ValueError("候选 Patch 未改变目标文件内容。")
+    unchanged_paths = set(source_files) - {changed_path}
+    if any(source_files[path] != candidate_files[path] for path in unchanged_paths):
+        raise ValueError("候选 Patch 完整性校验失败：检测到目标文件以外的内容变化。")
     target = candidate_root.joinpath(*PurePosixPath(changed_files[0]).parts)
     if target.stat().st_size > MAX_PATCH_SOURCE_BYTES:
         raise ValueError(f"候选源码文件超过 {MAX_PATCH_SOURCE_BYTES // (1024 * 1024)} MiB。")
+    return {"status": "verified", "source_manifest_sha256": manifest_digest(source_files),
+            "candidate_manifest_sha256": manifest_digest(candidate_files),
+            "unchanged_file_count": len(unchanged_paths), "changed_files": list(changed_files)}
 
 
 def generate_patch_proposal(task_id: str, source_root: Path | None = None,
@@ -5291,7 +5319,7 @@ def promote_optimizer_candidate(task_id: str, trial_root: Path) -> Path:
     return destination
 
 
-def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) -> list[str]:
+def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) -> dict[str, Any]:
     patch_text = unified_diff.replace("\r\n", "\n").rstrip("\n") + "\n"
     changed_files = validate_unified_diff(patch_text, source_root)
     snapshot_directory(source_root, trial_root)
@@ -5310,11 +5338,11 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
         shutil.rmtree(trial_root, ignore_errors=True)
         raise ValueError("候选差异应用失败。" + (f" {detail}" if detail else ""))
     try:
-        validate_patch_candidate_scope(source_root, trial_root, changed_files)
+        integrity = validate_patch_candidate_scope(source_root, trial_root, changed_files)
     except ValueError:
         shutil.rmtree(trial_root, ignore_errors=True)
         raise
-    return changed_files
+    return {"candidate_files": changed_files, "integrity": integrity}
 
 
 def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
@@ -5656,13 +5684,15 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     emit(task_id, "optimization_iteration_completed", item)
                     break
                 trial_root = CANDIDATES / f"{task_id}-trial-{uuid.uuid4().hex}"
-                changed_files = run_optimizer_tool(task_id, "apply_trial_patch",
-                                                   lambda: {"candidate_files": apply_trial_patch(best_root, trial_root, proposal["unified_diff"])},
-                                                   {"task_id": task_id, "execution_approved": True, "patch_validated": True},
-                                                   {"execution_approved": True}, patch_operation)["candidate_files"]
+                patch_result = run_optimizer_tool(task_id, "apply_trial_patch",
+                                                  lambda: apply_trial_patch(best_root, trial_root, proposal["unified_diff"]),
+                                                  {"task_id": task_id, "execution_approved": True, "patch_validated": True},
+                                                  {"execution_approved": True}, patch_operation)
+                changed_files = patch_result["candidate_files"]
+                patch_integrity = patch_result["integrity"]
                 generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "tool_id": "apply_trial_patch",
                                          "operation_id": patch_operation.get("operation_id"), "status": "completed",
-                                         "detail": ", ".join(changed_files)})
+                                         "detail": f"{', '.join(changed_files)} · 整项目 SHA-256 清单已验证"})
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 item = {"iteration": current_iteration, "title": "候选生成失败", "summary": str(exc)[:500],
                         "status": "generation_failed", "median": None, "improvement_percent": None,
@@ -5696,6 +5726,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
                                             "status": "cancelled", "median": None, "improvement_percent": None,
                                             "correctness_status": "NOT_RUN", "changed_files": changed_files,
+                                            "patch_integrity": patch_integrity,
                                             "unified_diff": proposal["unified_diff"],
                                             "execution_trace": generation_trace + [
                                                 {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
@@ -5737,7 +5768,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "pareto_status": pareto_status,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
-                    "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
+                    "changed_files": changed_files, "unified_diff": proposal["unified_diff"],
+                    "patch_integrity": patch_integrity}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留当前最佳版本。"
             elif environment_drift:
@@ -6034,7 +6066,7 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
             ACTIVE_RUNS.discard(task_id)
 
 
-def apply_proposed_patch(task_id: str) -> list[str]:
+def apply_proposed_patch(task_id: str) -> dict[str, Any]:
     task = task_row(task_id)
     if not task:
         raise ValueError("task_not_found")
@@ -6067,7 +6099,7 @@ def apply_proposed_patch(task_id: str) -> list[str]:
                                  stderr=subprocess.PIPE, shell=False, timeout=15)
         if applied.returncode != 0:
             raise ValueError("Patch 应用失败，候选副本未创建。")
-        validate_patch_candidate_scope(source, temporary, changed_files)
+        integrity = validate_patch_candidate_scope(source, temporary, changed_files)
         temporary.replace(destination)
     except FileNotFoundError as exc:
         raise ValueError("应用 Patch 需要本机安装 Git。") from exc
@@ -6077,8 +6109,9 @@ def apply_proposed_patch(task_id: str) -> list[str]:
     with connect() as db:
         db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("applied", task_id))
     emit(task_id, "patch_applied", {"title": proposal["title"], "changed_files": changed_files,
+                                      "integrity": integrity,
                                       "summary": "Patch approved and applied only to the isolated candidate workspace."})
-    return changed_files
+    return {"candidate_files": changed_files, "integrity": integrity}
 
 
 def rollback_candidate_patch(task_id: str) -> dict[str, str]:
@@ -6843,7 +6876,7 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("apply_candidate_patch", {"task_id": task_id, "patch_approved": data.get("approve") is True})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "apply_candidate_patch", "details": tool_errors})
                 try:
-                    result = run_task_operation(task_id, lambda: {"candidate_files": apply_proposed_patch(task_id)}, "apply_candidate_patch",
+                    result = run_task_operation(task_id, lambda: apply_proposed_patch(task_id), "apply_candidate_patch",
                                                 {"patch_approved": data.get("approve") is True})
                 except ValueError as exc:
                     status = 404 if str(exc) == "task_not_found" else 409
