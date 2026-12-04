@@ -217,12 +217,12 @@
 
 - [~] 先定义统一模型 Provider 接口，确保云端和本地模型使用相同工具契约与权限边界。（已新增标准化文本/推理内容/工具调用完成结构、OpenAI-compatible 传输适配器和 DeepSeek Provider；设置页可选择 DeepSeek 或 localhost 上的 OpenAI-compatible 服务。API 路由仍负责上下文授权与工具/执行审批；本地模型的 JSON mode 与函数调用最小契约预检已实现，统一离线评测仍待实现。）
 - [ ] 先积累经人工审查、可追溯、许可清楚的成功/失败轨迹；排除密钥、私有源码和未授权数据。
-- [~] 评估本地模型的工具调用、Patch 格式、证据引用和领域分析基线，再决定 SFT 或 LoRA/QLoRA。（设置中的本地模型预检会分别请求结构化 JSON 与必选函数调用，验证最小响应契约，绝不执行工具且不发送项目上下文；Patch 格式、证据引用、领域分析基线和同集质量评测仍待完成，尚不能据此判断模型可替代 DeepSeek 或选择后训练方案。）
+- [~] 评估本地模型的工具调用、Patch 格式、证据引用和领域分析基线，再决定 SFT 或 LoRA/QLoRA。（`apps/api/evaluate_local_model.py` 提供仅限 localhost 模型的合成 smoke baseline，覆盖函数调用参数 Schema、Patch 形状与唯一源文本匹配、引用 ID 集合和目标/热点分析；工具调用永不执行，不读取项目内容，不保存原始模型输出。脚本尚未运行；评测规模、引用语义与 Patch 运行效果、资源/延迟比较和统计可靠性均未覆盖，因此不能据此宣称本地模型可替代 DeepSeek 或决定后训练方案。）
 - [ ] 训练集、验证集和保留测试集严格分离；训练前冻结评测集及基准结果。
 - [ ] 采用影子运行与小流量比较；不满足工具调用、正确性和安全指标时回滚。
 - [ ] RAG 继续承载可更新事实和技术文档；后训练主要改善稳定行为，不作为事实知识库替代品。
 
-**Provider 抽象进度（2026-12-04）：** 新增 `apps/api/model_providers.py`，定义共同的 `ModelProvider`、`Completion` 与规范化 `ToolCall` 契约，并提供 OpenAI-compatible HTTP adapter 和 DeepSeek 实现。需求对话、结构化 Patch、GPU 迁移评估、带工具调用的 Agent 规划及模型列表验证已通过 Provider 接口发送/读取响应。设置可选择 DeepSeek 或 localhost OpenAI-compatible 服务，地址仅允许不含凭证的本机 HTTP `/v1` endpoint；模型凭证保存在本地忽略的 `.env`。权限继续留在 API：Provider 只传输请求，不执行工具，也不能授予项目上下文、运行、构建或 Patch 审批。2026-12-04 新增用户主动触发的本地 JSON mode / function calling 最小契约预检：只发送两条短的合成提示，不含项目/任务内容，工具调用响应永不执行；界面分别显示支持、接口拒绝、契约无效或无法判定。它不验证 Patch、引用、领域回答质量、资源/延迟或完整 Schema 兼容，不等同于离线 Agent 评测。统一同集评测仍待实现；用户要求的统一测试尚未运行。
+**Provider 抽象进度（2026-12-04）：** 新增 `apps/api/model_providers.py`，定义共同的 `ModelProvider`、`Completion` 与规范化 `ToolCall` 契约，并提供 OpenAI-compatible HTTP adapter 和 DeepSeek 实现。需求对话、结构化 Patch、GPU 迁移评估、带工具调用的 Agent 规划及模型列表验证已通过 Provider 接口发送/读取响应。设置可选择 DeepSeek 或 localhost OpenAI-compatible 服务，地址仅允许不含凭证的本机 HTTP `/v1` endpoint；模型凭证保存在本地忽略的 `.env`。权限继续留在 API：Provider 只传输请求，不执行工具，也不能授予项目上下文、运行、构建或 Patch 审批。2026-12-04 新增用户主动触发的本地 JSON mode / function calling 最小契约预检：只发送两条短的合成提示，不含项目/任务内容，工具调用响应永不执行；界面分别显示支持、接口拒绝、契约无效或无法判定。另新增 `apps/api/evaluate_local_model.py`，通过同一 Provider 只对 localhost 模型运行四项合成能力 smoke baseline，逐项报告固定状态/耗时，不保留原始回答。该基线尚未运行，不能替代更大规模离线 Agent 评测，也不验证引用语义、Patch 执行正确性或生产性能；统一同集评测仍待实现，用户要求的统一测试尚未运行。
 
 **验收：** 本地模型只有在相同评测集上满足预设质量、安全、资源和延迟门槛后才可启用；可切回原模型。
 
