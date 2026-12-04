@@ -5392,7 +5392,7 @@ def optimizer_tool_evidence(task_id: str, tool_id: str, operation_id: str, statu
                             duration_ms: int, approvals: dict[str, bool],
                             input_fields: list[str], result: Any = None,
                             error_type: str | None = None) -> dict[str, Any] | None:
-    """Persist a bounded receipt for an autonomous registered-tool operation."""
+    """Persist a bounded receipt for a registered-tool operation."""
     output: dict[str, Any] = {}
     if isinstance(result, dict):
         allowed = {"status", "kind", "metric_status", "performance_status", "correctness_status",
@@ -6131,22 +6131,32 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
     try:
         result = operation()
     except Exception as exc:
+        evidence_record = (optimizer_tool_evidence(
+            task_id, tool_id, operation_id, "failed", round((time.monotonic() - started) * 1000),
+            approval_state, ["task_id", *sorted(approval_state)], error_type=type(exc).__name__)
+                           if tool_id else None)
         try:
             emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "operation": operation_name,
                                                        **({"tool_id": tool_id} if tool_id else {}),
                                                        "approvals": approval_state,
                                                        "error_type": type(exc).__name__,
                                                        "duration_ms": round((time.monotonic() - started) * 1000),
+                                                       **({"evidence_id": evidence_record["id"] if evidence_record else None} if tool_id else {}),
                                                        "summary": f"{operation_name} 失败；详情由对应工具响应提供。"})
         except Exception:
             pass
         raise
     else:
+        evidence_record = (optimizer_tool_evidence(
+            task_id, tool_id, operation_id, "completed", round((time.monotonic() - started) * 1000),
+            approval_state, ["task_id", *sorted(approval_state)], result=result)
+                           if tool_id else None)
         try:
             emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "operation": operation_name,
                                                           **({"tool_id": tool_id} if tool_id else {}),
                                                           "approvals": approval_state,
                                                           "duration_ms": round((time.monotonic() - started) * 1000),
+                                                          **({"evidence_id": evidence_record["id"] if evidence_record else None} if tool_id else {}),
                                                           "summary": f"{operation_name} 已完成。"})
         except Exception:
             # Do not turn a completed operation into an API failure if only the
