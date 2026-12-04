@@ -5323,7 +5323,7 @@ def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
     operation_id = uuid.uuid4().hex[:12]
     started = time.monotonic()
     approval_state = {key: value for key, value in (approvals or {}).items()
-                      if key in {"execution_approved", "build_approved"} and isinstance(value, bool)}
+                      if key in {"execution_approved", "build_approved", "network_approved"} and isinstance(value, bool)}
     try:
         if tool_id not in TOOL_MAP:
             raise ValueError("optimizer_tool_not_registered")
@@ -5440,7 +5440,11 @@ def autonomous_optimization_worker(task_id: str) -> None:
         rag_settings = app_settings()["rag"]
         if rag_settings["auto_search"] and rag_settings.get("network_search_allowed", False):
             try:
-                knowledge_result = search_project_knowledge(task_id, automatic_knowledge_query(task_id))
+                query = automatic_knowledge_query(task_id)
+                knowledge_result = run_optimizer_tool(task_id, "project_knowledge_search",
+                                                      lambda: search_project_knowledge(task_id, query, network_approved=True),
+                                                      {"task_id": task_id, "query": query, "network_approved": True},
+                                                      {"network_approved": True})
                 state["knowledge_document_count"] = knowledge_result["document_count"]
             except (ValueError, OSError, urllib.error.URLError, TimeoutError) as exc:
                 state["knowledge_document_count"] = 0
