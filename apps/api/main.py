@@ -272,6 +272,9 @@ def initialize() -> None:
                 "gate_status TEXT NOT NULL, created_at TEXT NOT NULL)",
                 "CREATE INDEX IF NOT EXISTS idx_model_shadow_created ON model_shadow_evaluations(created_at DESC)",
             ),
+            7: (
+                "ALTER TABLE model_shadow_evaluations ADD COLUMN decision_json TEXT NOT NULL DEFAULT '{}'",
+            ),
         }
         applied = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
         for version in sorted(migrations):
@@ -708,7 +711,7 @@ DEFAULT_APP_SETTINGS = {
             "network_search_allowed": False, "chunk_size": 1800, "chunk_overlap": 220},
     "privacy": {"share_project_context": False},
     "memory": {"enabled": True, "top_k": 12},
-    "local_shadow": {"enabled": False, "base_url": "http://localhost:11434/v1", "model": "qwen2.5-coder:7b"},
+    "local_shadow": {"enabled": False, "base_url": "http://localhost:11434/v1", "model": "qwen2.5-coder:7b", "max_latency_ratio": 1.5},
 }
 
 
@@ -790,18 +793,23 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("memory.top_k 必须在 1 到 30 之间。")
     current["memory"].update({key: value for key, value in memory.items() if key in current["memory"]})
     local_shadow = payload.get("local_shadow", {})
-    if not isinstance(local_shadow, dict) or any(key not in {"enabled", "base_url", "model"} for key in local_shadow):
+    if not isinstance(local_shadow, dict) or any(key not in {"enabled", "base_url", "model", "max_latency_ratio"} for key in local_shadow):
         raise ValueError("local_shadow 配置无效。")
     if "enabled" in local_shadow and not isinstance(local_shadow["enabled"], bool):
         raise ValueError("local_shadow.enabled 必须是布尔值。")
     shadow_enabled = local_shadow.get("enabled", current["local_shadow"]["enabled"])
     shadow_url = local_shadow.get("base_url", current["local_shadow"]["base_url"])
     shadow_model = local_shadow.get("model", current["local_shadow"]["model"])
+    max_latency_ratio = local_shadow.get("max_latency_ratio", current["local_shadow"]["max_latency_ratio"])
     if not isinstance(shadow_url, str) or len(shadow_url) > 512 or not isinstance(shadow_model, str) or not shadow_model.strip() or len(shadow_model) > 128:
         raise ValueError("本地影子模型地址或名称无效。")
+    if (isinstance(max_latency_ratio, bool) or not isinstance(max_latency_ratio, (int, float))
+            or max_latency_ratio < 1 or max_latency_ratio > 10 or not math.isfinite(max_latency_ratio)):
+        raise ValueError("本地候选最大延迟倍数必须在 1 到 10 之间。")
     if shadow_enabled or shadow_url or shadow_model:
         validate_model_provider_input("local_openai_compatible", shadow_model, shadow_url, "")
-    current["local_shadow"] = {"enabled": shadow_enabled, "base_url": shadow_url.strip(), "model": shadow_model.strip()}
+    current["local_shadow"] = {"enabled": shadow_enabled, "base_url": shadow_url.strip(),
+                               "model": shadow_model.strip(), "max_latency_ratio": float(max_latency_ratio)}
     if not any(current["agent_actions"].values()): raise ValueError("至少需要启用一个 Agent 工具调用能力。")
     if current["rag"]["chunk_overlap"] >= current["rag"]["chunk_size"]:
         raise ValueError("知识切片重叠长度必须小于切片长度。")
@@ -813,11 +821,18 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def latest_model_shadow_evaluation() -> dict[str, Any] | None:
-    latest = rows("SELECT baseline_json,candidate_json,gate_status,created_at FROM model_shadow_evaluations ORDER BY created_at DESC LIMIT 1")
+    latest = rows("SELECT baseline_json,candidate_json,gate_status,decision_json,created_at FROM model_shadow_evaluations ORDER BY created_at DESC LIMIT 1")
     if not latest: return None
     item = latest[0]
+    decision = json.loads(item["decision_json"])
+    gate_status = item["gate_status"]
+    if "latency_ratio" not in decision:
+        # Earlier evaluations predate the latency gate and must not qualify for canary.
+        gate_status = "blocked" if gate_status == "eligible_for_manual_canary" else gate_status
+        decision = {"latency_ratio": None, "max_latency_ratio": DEFAULT_APP_SETTINGS["local_shadow"]["max_latency_ratio"],
+                    "gate_reasons": ["历史评估未检查延迟，请重新运行。"]}
     return {"baseline": json.loads(item["baseline_json"]), "candidate": json.loads(item["candidate_json"]),
-            "gate_status": item["gate_status"], "created_at": item["created_at"]}
+            "gate_status": gate_status, **decision, "created_at": item["created_at"]}
 
 
 def compact_model_evaluation(report: dict[str, Any]) -> dict[str, Any]:
@@ -856,17 +871,31 @@ def run_model_shadow_evaluation() -> dict[str, Any]:
     candidate_raw = evaluate_model_contract(candidate_provider)
     baseline = compact_model_evaluation(baseline_raw)
     candidate = compact_model_evaluation(candidate_raw)
-    gate_status = "eligible_for_manual_canary" if candidate["status"] == "PASS" and candidate["passed"] == candidate["case_count"] else "blocked"
+    latency_ratio = (round(candidate["total_duration_ms"] / baseline["total_duration_ms"], 3)
+                     if baseline["total_duration_ms"] > 0 and candidate["total_duration_ms"] > 0 else None)
+    contracts_pass = candidate["status"] == "PASS" and candidate["passed"] == candidate["case_count"]
+    latency_pass = latency_ratio is not None and latency_ratio <= shadow["max_latency_ratio"]
+    gate_status = "eligible_for_manual_canary" if contracts_pass and latency_pass else "blocked"
+    gate_reasons = []
+    if not contracts_pass: gate_reasons.append("候选模型未通过全部合成契约 case")
+    if baseline["total_duration_ms"] <= 0: gate_reasons.append("主模型合计耗时为零或不可用，无法比较延迟")
+    if candidate["total_duration_ms"] <= 0: gate_reasons.append("候选模型合计耗时为零或不可用，无法比较延迟")
+    elif not latency_pass: gate_reasons.append("候选总耗时超过配置的最大延迟倍数")
     result = {"baseline": baseline, "candidate": candidate, "gate_status": gate_status,
+              "latency_ratio": latency_ratio, "max_latency_ratio": shadow["max_latency_ratio"],
+              "gate_reasons": gate_reasons,
               "created_at": now(),
               "data_scope": "四项固定合成提示；无项目源码、用户对话、密钥或工具执行。模型原始回答不保存。",
-              "decision_note": ("候选通过全部合成协议/安全契约，可进入后续人工小流量 canary 审查；本次未切换主模型。"
+              "decision_note": ("候选通过全部合成协议/安全契约与延迟门槛，可进入后续人工小流量 canary 审查；本次未切换主模型。"
                                if gate_status == "eligible_for_manual_canary" else
-                               "候选未通过全部必要合成契约，禁止进入 canary；当前主模型保持不变。")}
+                               "候选未通过评估门槛（" + "；".join(gate_reasons) + "），禁止进入 canary；当前主模型保持不变。")}
+    decision = {"latency_ratio": latency_ratio, "max_latency_ratio": shadow["max_latency_ratio"],
+                "gate_reasons": gate_reasons}
     with connect() as db:
-        db.execute("INSERT INTO model_shadow_evaluations(id,baseline_json,candidate_json,gate_status,created_at) VALUES(?,?,?,?,?)",
+        db.execute("INSERT INTO model_shadow_evaluations(id,baseline_json,candidate_json,gate_status,decision_json,created_at) VALUES(?,?,?,?,?,?)",
                    (str(uuid.uuid4()), json.dumps(baseline, ensure_ascii=False),
-                    json.dumps(candidate, ensure_ascii=False), gate_status, result["created_at"]))
+                    json.dumps(candidate, ensure_ascii=False), gate_status,
+                    json.dumps(decision, ensure_ascii=False), result["created_at"]))
     return result
 
 

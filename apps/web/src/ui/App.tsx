@@ -712,7 +712,7 @@ export default function App() {
     setShowSettings(true); setSettingsBusy(true); setSettingsMessage('')
     try {
       const result = await api('/settings')
-      setSettingsDraft({ ...result, provider: result.provider || 'deepseek', base_url: result.base_url || '', memory: result.memory || { enabled: true, top_k: 12 }, local_shadow: result.local_shadow || { enabled: false, base_url: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b' } })
+      setSettingsDraft({ ...result, provider: result.provider || 'deepseek', base_url: result.base_url || '', memory: result.memory || { enabled: true, top_k: 12 }, local_shadow: result.local_shadow || { enabled: false, base_url: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b', max_latency_ratio: 1.5 } })
       try {
         const memories = await api(`/memories${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)
         setAgentMemories(memories.memories || [])
