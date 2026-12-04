@@ -57,6 +57,9 @@
 .folder-selection{display:flex;align-items:center;gap:8px;margin-top:9px;padding:8px 10px;border:1px solid #33463a;border-radius:6px;background:#17211b;color:#c3d5c9;font-size:9px}
 .folder-selection-dot{width:6px;height:6px;border-radius:50%;background:#91e2b2;box-shadow:0 0 8px #91e2b277}.folder-selection b{font-weight:500}.folder-selection small{margin-left:auto;color:#829188;font:8px 'DM Mono'}
 .import-modal .primary.wide{display:flex;align-items:center;justify-content:center;gap:8px;height:36px}
+.rail-icon:active:not(:disabled),.tree-heading button:active:not(:disabled),.tree-section button:active:not(:disabled),.project-tree-row:active:not(:disabled),.project-file-row:active:not(:disabled),.task-tree-row:active:not(:disabled),.project-delete:active:not(:disabled){transform:translateY(1px)}
+.rail-icon[aria-current="page"],.task-tree-row[aria-current="page"],.project-file-row[aria-current="page"]{color:#e7f1eb}
+.project-tree-row[aria-pressed="true"]{color:#e7f1eb}
 @media(max-width:1200px){.sidebar{width:258px;flex-basis:258px}.main-area,.start-mode .main-area{margin-left:304px}}
 @media(max-width:1000px){body{min-width:0}.sidebar{left:46px;width:230px;flex-basis:230px;padding:0 8px}.main-area,.start-mode .main-area{margin-left:276px}.page-content{padding-left:18px;padding-right:18px}.top-telemetry{display:none}.topbar{padding-left:15px;padding-right:15px}.search{width:140px}}
 @media(max-width:780px){.sidebar{width:205px;flex-basis:205px}.main-area,.start-mode .main-area{margin-left:251px}.page-content{padding-left:12px;padding-right:12px}.top-actions .search{display:none}}
