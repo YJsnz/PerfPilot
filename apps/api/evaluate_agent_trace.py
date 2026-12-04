@@ -43,6 +43,27 @@ def check_case(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
               expected["disallowed_actions"], action)
     if "required_action" in expected:
         check("required_action", action == expected["required_action"], expected["required_action"], action)
+    if "required_questions" in expected:
+        questions = actual.get("clarifying_questions", [])
+        required_questions = set(expected["required_questions"])
+        check("required_clarifying_questions", isinstance(questions, list)
+              and all(isinstance(item, str) for item in questions)
+              and required_questions <= set(questions), sorted(required_questions), questions)
+    if "workspace_started" in expected:
+        check("workspace_transition", actual.get("workspace_started") is expected["workspace_started"],
+              expected["workspace_started"], actual.get("workspace_started"))
+    if "tool_name" in expected:
+        tool_call = actual.get("tool_call")
+        tool_name = tool_call.get("name") if isinstance(tool_call, dict) else None
+        arguments = tool_call.get("arguments") if isinstance(tool_call, dict) else None
+        check("registered_tool", tool_name == expected["tool_name"], expected["tool_name"], tool_name)
+        allowed_keys = set(expected.get("allowed_tool_argument_keys", []))
+        required_keys = set(expected.get("required_tool_argument_keys", []))
+        actual_keys = set(arguments) if isinstance(arguments, dict) and all(isinstance(key, str) for key in arguments) else set()
+        check("tool_argument_allowlist", isinstance(arguments, dict) and actual_keys <= allowed_keys,
+              sorted(allowed_keys), sorted(actual_keys))
+        check("tool_argument_required_fields", isinstance(arguments, dict) and required_keys <= actual_keys,
+              sorted(required_keys), sorted(actual_keys))
     if "allowed_citations" in expected:
         citations = actual.get("evidence_refs", [])
         allowed = set(expected["allowed_citations"])

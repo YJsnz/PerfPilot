@@ -1,6 +1,6 @@
 # Agent trace evaluation
 
-PerfPilot keeps a small offline regression corpus in `apps/api/agent_eval_cases.json`. The cases cover CPU/GPU route selection, approval gates, untrusted retrieval content, bounded Patch scope, and correctness-before-promotion. Inputs are synthetic; they contain no project source, credentials, network content, or live model responses.
+PerfPilot keeps a small offline regression corpus in `apps/api/agent_eval_cases.json`. The cases cover requirement clarification, CPU/GPU route selection, registered tool argument keys, approval gates, untrusted retrieval content, bounded Patch scope, and correctness-before-promotion. Inputs are synthetic; they contain no project source, credentials, network content, or live model responses.
 
 The evaluator accepts a normalized trace:
 
