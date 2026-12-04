@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,72 @@ def redact_trace_value(value: Any) -> Any:
     text = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b", "[REDACTED TOKEN]", text)
     text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s]+", r"\1[REDACTED]", text)
     return re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
+
+
+def validate_schema(value: Any, schema: dict[str, Any], path: str = "$", depth: int = 0) -> list[str]:
+    """Validate the bounded JSON Schema subset used by local tool contracts."""
+    if not isinstance(schema, dict):
+        return [f"{path}:invalid_schema"]
+    if depth > 16:
+        return [f"{path}:maximum_schema_depth_exceeded"]
+    errors: list[str] = []
+
+    def finite_number(item: Any) -> bool:
+        try:
+            return math.isfinite(float(item))
+        except (OverflowError, TypeError, ValueError):
+            return False
+
+    expected_type = schema.get("type")
+    type_matches = {
+        "object": lambda item: isinstance(item, dict),
+        "array": lambda item: isinstance(item, list),
+        "string": lambda item: isinstance(item, str),
+        "boolean": lambda item: isinstance(item, bool),
+        "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
+        "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool) and finite_number(item),
+        "null": lambda item: item is None,
+    }
+    if isinstance(expected_type, str) and expected_type in type_matches and not type_matches[expected_type](value):
+        return [f"{path}:type_mismatch"]
+    if "const" in schema and value != schema["const"]:
+        errors.append(f"{path}:const_mismatch")
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        errors.append(f"{path}:enum_mismatch")
+    if isinstance(value, str):
+        if isinstance(schema.get("minLength"), int) and len(value) < schema["minLength"]:
+            errors.append(f"{path}:string_too_short")
+        if isinstance(schema.get("maxLength"), int) and len(value) > schema["maxLength"]:
+            errors.append(f"{path}:string_too_long")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not finite_number(value):
+            errors.append(f"{path}:non_finite_number")
+        elif isinstance(schema.get("minimum"), (int, float)) and value < schema["minimum"]:
+            errors.append(f"{path}:below_minimum")
+        elif isinstance(schema.get("maximum"), (int, float)) and value > schema["maximum"]:
+            errors.append(f"{path}:above_maximum")
+    if isinstance(value, list):
+        if isinstance(schema.get("minItems"), int) and len(value) < schema["minItems"]:
+            errors.append(f"{path}:too_few_items")
+        if isinstance(schema.get("maxItems"), int) and len(value) > schema["maxItems"]:
+            errors.append(f"{path}:too_many_items")
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for index, item in enumerate(value):
+                errors.extend(validate_schema(item, item_schema, f"{path}[{index}]", depth + 1))
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        properties = properties if isinstance(properties, dict) else {}
+        for key in schema.get("required", []):
+            if key not in value:
+                errors.append(f"{path}.{key}:required")
+        if schema.get("additionalProperties") is False:
+            for key in value.keys() - properties.keys():
+                errors.append(f"{path}.{key}:additional_property")
+        for key, child_schema in properties.items():
+            if key in value and isinstance(child_schema, dict):
+                errors.extend(validate_schema(value[key], child_schema, f"{path}.{key}", depth + 1))
+    return errors
 
 
 def check_case(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
@@ -60,10 +127,18 @@ def check_case(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
         allowed_keys = set(expected.get("allowed_tool_argument_keys", []))
         required_keys = set(expected.get("required_tool_argument_keys", []))
         actual_keys = set(arguments) if isinstance(arguments, dict) and all(isinstance(key, str) for key in arguments) else set()
-        check("tool_argument_allowlist", isinstance(arguments, dict) and actual_keys <= allowed_keys,
-              sorted(allowed_keys), sorted(actual_keys))
-        check("tool_argument_required_fields", isinstance(arguments, dict) and required_keys <= actual_keys,
-              sorted(required_keys), sorted(actual_keys))
+        if "allowed_tool_argument_keys" in expected:
+            check("tool_argument_allowlist", isinstance(arguments, dict) and actual_keys <= allowed_keys,
+                  sorted(allowed_keys), sorted(actual_keys))
+        if "required_tool_argument_keys" in expected:
+            check("tool_argument_required_fields", isinstance(arguments, dict) and required_keys <= actual_keys,
+                  sorted(required_keys), sorted(actual_keys))
+        if "tool_argument_schema" in expected:
+            schema_errors = validate_schema(arguments, expected["tool_argument_schema"]) if isinstance(arguments, dict) else ["$:object_required"]
+            schema_passed = not schema_errors
+            expected_schema_status = expected.get("tool_argument_schema_valid", True)
+            check("tool_argument_json_schema", schema_passed is expected_schema_status, expected_schema_status,
+                  {"valid": not schema_errors, "errors": schema_errors})
     if "allowed_citations" in expected:
         citations = actual.get("evidence_refs", [])
         allowed = set(expected["allowed_citations"])
