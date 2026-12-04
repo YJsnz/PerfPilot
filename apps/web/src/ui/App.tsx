@@ -1008,7 +1008,13 @@ export default function App() {
     if (action === 'profile_memory') { setActiveRail('全面优化'); setOptimizationTab('CPU 分析'); void profileMemory(); return }
     if (action === 'gpu_migration_assessment') { setActiveRail('全面优化'); setOptimizationTab('GPU 分析'); void assessGpuMigration(); return }
     if (action === 'cuda_correctness_debug' || action === 'cuda_kernel_profiling') { setActiveRail('全面优化'); setOptimizationTab('CUDA 工具'); return }
-    if (action === 'pipeline_profiling') { setActiveRail('全面优化'); setOptimizationTab('GPU 分析'); return }
+    if (action === 'pipeline_profiling') {
+      setActiveRail('全面优化'); setOptimizationTab('GPU 分析')
+      if (!configSaved) { setError('Agent 建议采集系统时间线；请先保存基线运行配置。'); return }
+      if (!executionApproved) { setError('采集系统时间线需要先批准本机执行。'); return }
+      if (!available.profile_system) { setError('当前环境未检测到 Nsight Systems，无法执行时间线采集。'); return }
+      void runSystemProfile(); return
+    }
     if (action === 'generate_candidate_patch') { void generateCandidatePatch(); return }
     setActiveRail('全面优化'); setOptimizationTab('计划')
   }
