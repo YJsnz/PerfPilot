@@ -3006,11 +3006,23 @@ def build_task_report(task_id: str) -> str:
                           f"- 正确性：`{selection.get('correctness_status', '—')}`；约束：`{selection.get('constraint_status', '—')}`；可比性：`{selection.get('comparison_status', '—')}`",
                           f"- 选择理由：{selection.get('reason', '—')}",
                           f"- 修改文件：{', '.join(selection.get('changed_files', [])) or '基线版本'}", ""])
-        lines.extend(["| 轮次 | 方案 | 中位数 (ms) | 改善 | 正确性 | 结果 |", "|---:|---|---:|---:|---|---|"])
+        lines.extend(["| 轮次 | 方案 | 主指标中位数 | 改善 | 正确性 | 结果 | 本轮实测指标 |", "|---:|---|---:|---:|---|---|---|"])
         for item in optimization.get("iterations", []):
-            lines.append(f"| {item.get('iteration')} | {item.get('title', '候选')} | {item.get('median') or '—'} | "
+            iteration_metrics = item.get("metric_results")
+            if not isinstance(iteration_metrics, dict):
+                measurement = next((experiment for experiment in experiments
+                                    if experiment.get("experiment_id") == item.get("experiment_id")), None)
+                iteration_metrics = optimization_iteration_metric_results(measurement, normalize_optimization_spec(goal)) if measurement else {}
+            metrics_text = "; ".join(
+                f"{value.get('label', name)}={value.get('median') if value.get('median') is not None else '—'} {value.get('unit', '')} [{value.get('status', 'unavailable')}]"
+                for name, value in iteration_metrics.items()) or "—"
+            metrics_text = metrics_text.replace("|", "¦").replace("\n", " ")
+            primary_median = item.get("median")
+            primary_median_text = (f"{primary_median} {config.get('metric_unit') or ''}".strip()
+                                   if primary_median is not None else "—")
+            lines.append(f"| {item.get('iteration')} | {item.get('title', '候选')} | {primary_median_text} | "
                          f"{item.get('improvement_percent') if item.get('improvement_percent') is not None else '—'}% | "
-                         f"{item.get('correctness_status', '—')} | {item.get('status', '—')} |")
+                         f"{item.get('correctness_status', '—')} | {item.get('status', '—')} | {metrics_text} |")
         lines.append("")
         frontier = optimization.get("pareto_frontier") or []
         if frontier:
@@ -4559,6 +4571,38 @@ def current_best_selection(kind: str, experiment_id: str, value: float, baseline
             "reason": reason}
 
 
+def optimization_iteration_metric_results(measurement: dict[str, Any] | None,
+                                          spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Retain only the primary and user-selected secondary metrics for one candidate round."""
+    if not isinstance(measurement, dict):
+        return {}
+    results: dict[str, dict[str, Any]] = {}
+
+    def record(name: str, label: str, value: Any, unit: str, status: str,
+               samples: Any) -> None:
+        numeric_value = value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+        valid_samples = [item for item in samples if isinstance(item, (int, float))
+                         and not isinstance(item, bool) and math.isfinite(item)] if isinstance(samples, list) else []
+        results[name] = {"label": label, "median": numeric_value, "unit": unit,
+                         "status": status or "unavailable", "sample_count": len(valid_samples)}
+
+    primary = str(spec.get("primary_metric") or measurement.get("metric") or "primary_metric")
+    record(primary, measurement.get("metric_label") or primary, measurement.get("median"),
+           measurement.get("metric_unit") or "", measurement.get("metric_status", "unavailable"),
+           measurement.get("samples"))
+    resource_metrics = measurement.get("secondary_metrics") or {}
+    for objective in spec.get("secondary_objectives", []):
+        config = PARETO_SECONDARY_METRICS.get(objective)
+        if not config:
+            continue
+        resource = resource_metrics.get(config[0]) or {}
+        record(objective, {"cpu_time_seconds": "CPU 时间", "peak_memory_mb": "峰值 RSS",
+                           "read_bytes": "读取字节", "write_bytes": "写入字节"}.get(objective, objective),
+               resource.get("median"), config[2], resource.get("status", "unavailable"),
+               resource.get("samples"))
+    return results
+
+
 def update_pareto_frontier(state: dict[str, Any], measurement: dict[str, Any], spec: dict[str, Any],
                            title: str, source: str, iteration: int | None = None,
                            changed_files: list[str] | None = None,
@@ -4855,6 +4899,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "pareto_status": pareto_status,
+                    "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             if constraint_violation:
@@ -4977,6 +5022,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
                     "pareto_status": pareto_status,
+                    "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"]}
             if constraint_violation:

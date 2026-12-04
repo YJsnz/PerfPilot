@@ -4,7 +4,8 @@ import Button from './primitives/Button'
 
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; technique?: string | null; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
-type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
+type IterationMetric = { label: string; median: number | null; unit: string; status: string; sample_count?: number }
+type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; metric_results?: Record<string, IterationMetric>; changed_files: string[]; unified_diff?: string }
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
 type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
@@ -103,6 +104,19 @@ function diffCounts(diff = '') {
 }
 function iterationDiff(item: Iteration, proposal: PatchProposal | null) {
   return item.unified_diff || (item.status === 'best' && item.title === proposal?.title ? proposal.unified_diff : '')
+}
+function iterationMetricResults(item: Iteration, experiments: any[], secondaryObjectives: string[]) {
+  if (item.metric_results) return Object.entries(item.metric_results).map(([key, value]) => ({ key, ...value }))
+  const experiment = experiments.find(candidate => candidate.experiment_id === (item as any).experiment_id)
+  if (!experiment) return []
+  const metrics: IterationMetric[] = [{ label: experiment.metric_label || experiment.metric || '主指标', median: experiment.median ?? null, unit: experiment.metric_unit || '', status: experiment.metric_status || experiment.performance_status || 'unavailable', sample_count: experiment.samples?.length || 0 }]
+  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', read_bytes: '读取字节', write_bytes: '写入字节' }
+  secondaryObjectives.forEach(key => {
+    const sourceKey = key === 'peak_memory_mb' ? 'peak_rss_mb' : key
+    const value = experiment.secondary_metrics?.[sourceKey]
+    metrics.push({ label: names[key] || key, median: value?.median ?? null, unit: value?.unit || '', status: value?.status || 'unavailable', sample_count: value?.samples?.length || 0 })
+  })
+  return metrics.map((value, index) => ({ key: index === 0 ? experiment.metric || 'primary_metric' : secondaryObjectives[index - 1], ...value }))
 }
 const techniqueLabels: Record<string, string> = { algorithm_change: '算法与复杂度', cpu_optimization: 'CPU 与并行', gpu_offloading: 'GPU 迁移', cuda_kernel: 'CUDA Kernel', memory_optimization: '内存与布局', io_optimization: 'I/O 与流水线' }
 const agentActionLabels: Record<string, string> = { configure_run: '配置运行入口', run_comparison: '运行基线与候选', profile_cpu: '采集 CPU 热点', profile_memory: '采集内存快照', gpu_migration_assessment: '评估 GPU 迁移', cuda_correctness_debug: '运行 CUDA 正确性检查', cuda_kernel_profiling: '采集 Kernel 指标', pipeline_profiling: '采集系统时间线', generate_candidate_patch: '生成候选 Patch', review_results: '复核实验结果', request_more_evidence: '补充需求证据' }
@@ -290,6 +304,7 @@ export default function OptimizationWorkbench(props: Props) {
                   {item.execution_trace?.length ? <div><b>本轮执行记录</b>{item.execution_trace.map((step, stepIndex) => <span key={`${step.tool}-${stepIndex}`}><i className={step.status === 'completed' || step.status === 'PASS' ? 'complete' : step.status === 'inconclusive' ? 'pending' : 'failed'}/><strong>{step.step}</strong><small>{step.detail || step.status}</small></span>)}</div> : null}
                 </div>}
                 <div className="optimizer-iteration-meta"><span>{item.median == null ? '未运行' : `中位数 ${metric(item.median, optimization?.metric, optimization?.metric_label)}`}</span><span>{item.improvement_percent == null ? '—' : `${item.improvement_percent > 0 ? '+' : ''}${item.improvement_percent.toFixed(2)}%`}</span><span>正确性 {item.correctness_status}</span>{item.constraint_status && item.constraint_status !== 'not_configured' && <span>{item.constraint_status === 'passed' ? '硬约束 PASS' : item.constraint_status === 'violated' ? '违反硬约束' : '约束无法验证'}</span>}{item.pareto_status && <span>{item.pareto_status === 'nondominated' ? 'Pareto 非支配' : item.pareto_status === 'dominated' ? 'Pareto 被支配' : item.pareto_status === 'incomplete_secondary_metrics' ? '辅助指标缺失' : item.pareto_status === 'ineligible' ? '未达到前沿门槛' : ''}</span>}<span>{item.changed_files.join(', ') || '无文件改动'}</span></div>
+                {iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).length > 0 && <div className="optimizer-iteration-metrics"><b>本轮实测指标</b><div>{iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).map((value, metricIndex) => <span key={`${value.key}:${metricIndex}`}><small>{value.label} · {metricStatus(value.status)}{value.sample_count ? ` · ${value.sample_count} 样本` : ''}</small><strong>{value.median == null ? '—' : `${value.median.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${value.unit}`}</strong></span>)}</div></div>}
                 {iterationDiff(item, patchProposal) && <details className="optimizer-iteration-diff"><summary><span>{item.changed_files.map(file => <b key={file}><FileCode2 size={13}/>{file}</b>)}</span><span className="optimizer-diff-count"><i>+{diffCounts(iterationDiff(item, patchProposal)).added}</i><em>−{diffCounts(iterationDiff(item, patchProposal)).removed}</em><small>查看差异</small></span></summary><pre>{iterationDiff(item, patchProposal).split('\n').map((line, lineIndex) => <span className={line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : ''} key={`${lineIndex}-${line}`}>{line || ' '}{'\n'}</span>)}</pre></details>}
               </div>
             </article>)}
