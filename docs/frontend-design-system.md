@@ -33,7 +33,7 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | 品牌强调/成功 | `--pp-accent` / `--pp-success` | `#9bdabc` |
 | 警告/错误/信息 | `--pp-warning` / `--pp-danger` / `--pp-info` | `#e3bd72` / `#df9b8c` / `#91b9dc` |
 
-正文使用 DM Sans、Inter 与系统无衬线回退；界面标题使用 Manrope；路径、指标和代码标签使用 DM Mono/Cascadia Code/Consolas 等宽回退。基础字号 14px，次要文字不低于 12px；数据注释可以使用 11px，不能用小字承载关键操作或结论。
+正文使用 DM Sans、Inter 与系统无衬线回退；界面标题使用 Manrope；路径、指标和代码标签使用 DM Mono/Cascadia Code/Consolas 等宽回退。当前共享字号刻度为 12/13/15/19/26px（xs 到 xl），正文字号 15px，Token 化的次要文字不低于 12px。仍有历史页面使用硬编码小字号，需逐页迁移；任何关键操作或结论不能只用小字承载。
 
 统一间距基线为 4px，圆角分为 6/9/12px，标准反馈动效为 120/180ms。输入控件与可聚焦操作共用可见薄荷色焦点环。所有全局基础值可按窗口和组件情境扩展，但新组件应优先复用这些 Tokens。
 

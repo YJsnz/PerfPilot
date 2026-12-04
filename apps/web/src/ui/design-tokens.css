@@ -19,11 +19,11 @@
   --pp-font-display: 'Manrope', 'DM Sans', 'Segoe UI', sans-serif;
   --pp-font-body: 'DM Sans', Inter, 'Segoe UI', sans-serif;
   --pp-font-utility: 'DM Mono', 'Cascadia Code', Consolas, monospace;
-  --pp-text-xs: 11px;
-  --pp-text-sm: 12px;
-  --pp-text-base: 14px;
-  --pp-text-lg: 18px;
-  --pp-text-xl: 24px;
+  --pp-text-xs: 12px;
+  --pp-text-sm: 13px;
+  --pp-text-base: 15px;
+  --pp-text-lg: 19px;
+  --pp-text-xl: 26px;
   --pp-line-body: 1.55;
   --pp-space-1: 4px;
   --pp-space-2: 8px;
