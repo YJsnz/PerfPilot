@@ -66,7 +66,7 @@ MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
 MAX_PATCH_CHANGED_LINES = 400
 MAX_PATCH_SOURCE_BYTES = 2 * 1024 * 1024
 VISION_PREVIEW_SECONDS = 20
-PROJECT_SOURCE_CHUNKER_VERSION = 2
+PROJECT_SOURCE_CHUNKER_VERSION = 3
 
 
 def load_local_env() -> None:
@@ -1688,6 +1688,21 @@ def split_project_source_chunks(content: str, chunk_size: int, relative_path: st
     suffix = Path(relative_path).suffix.lower()
     starts = {0}
     python_symbol = re.compile(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*")
+    python_ast_boundaries: set[int] = set()
+    python_ast_parsed = False
+    if suffix in {".py", ".pyi"}:
+        try:
+            module = ast.parse(content)
+            python_ast_parsed = True
+            for node in module.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    declaration_line = min(
+                        [node.lineno, *(decorator.lineno for decorator in node.decorator_list)]
+                    )
+                    python_ast_boundaries.add(declaration_line - 1)
+        except (SyntaxError, ValueError, TypeError):
+            # Keep source indexing resilient for generated or partially edited Python files.
+            pass
     js_symbol = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum)\s+[A-Za-z_$][\w$]*\b")
     js_arrow = re.compile(r"^(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>")
     native_symbol = re.compile(r"^(?:(?:__global__|__device__|__host__|static|inline|constexpr|template\s*<[^>]+>)\s+)*(?:[\w:<>]+(?:\s*[*&])?\s+)+[*\s]*[A-Za-z_]\w*\s*\([^;]*\)\s*(?:const\s*)?\{\s*$")
@@ -1695,12 +1710,14 @@ def split_project_source_chunks(content: str, chunk_size: int, relative_path: st
     for index, line in enumerate(lines):
         stripped = line.strip()
         is_markdown_heading = suffix == ".md" and bool(re.match(r"^#{1,6}\s+", stripped))
-        is_python_symbol = suffix in {".py", ".pyi"} and not line[:1].isspace() and bool(python_symbol.match(line))
+        is_python_symbol = (suffix in {".py", ".pyi"} and
+                            (index in python_ast_boundaries if python_ast_parsed else
+                             not line[:1].isspace() and bool(python_symbol.match(line))))
         is_js_symbol = suffix in {".js", ".jsx", ".ts", ".tsx"} and not line[:1].isspace() and bool(js_symbol.match(line) or js_arrow.match(line))
         is_native_symbol = suffix in {".cu", ".cuh", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"} and not line[:1].isspace() and bool(native_symbol.match(line))
         if index and (is_markdown_heading or is_python_symbol or is_js_symbol or is_native_symbol):
             boundary = index
-            if is_python_symbol:
+            if is_python_symbol and not python_ast_parsed:
                 while boundary > 0 and lines[boundary - 1].lstrip().startswith("@"):
                     boundary -= 1
             boundaries.append(boundary)
