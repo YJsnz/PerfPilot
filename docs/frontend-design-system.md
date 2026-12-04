@@ -62,4 +62,23 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | 实验样本图 | Recharts | MIT；React + D3 图表组件，支持以组件组合定制。 | 当前先用轻量 SVG/表格；当 P7 展示分布图需求落地后，再比较按需加载 Recharts 与原生 SVG 的包体积/交互。 |
 | 大型文件树、历史记录 | TanStack Virtual | MIT；无头虚拟列表，提供 React 与多框架适配。 | 只有真实文件/事件列表达到导致滚动卡顿的规模，且经浏览器测量后才引入。 |
 
-当前只确认仓库公开许可证与官方能力描述；本轮没有锁定候选依赖版本，也未测包体积或跑安全公告扫描，因此不把上述项目标记为已集成。Radix 与 cmdk、图表和编辑器的组合仍需按真实页面原型检查键盘/屏幕阅读器行为。
+### 当前 Web 依赖锁定
+
+`apps/web/package.json` 中 12 个直接依赖均使用精确版本；pnpm lockfile 保存完整传递树和 integrity。当前直接依赖与许可证如下（以安装包 manifest 为准，升级后需重新检查）：
+
+| 依赖 | 版本 | 许可证 | 用途 |
+|---|---:|---|---|
+| `@radix-ui/react-select` | 2.4.1 | MIT | 可访问选择器 |
+| `@vitejs/plugin-react` | 6.1.2 | MIT | Vite React 集成 |
+| `highlight.js` | 11.12.0 | BSD-3-Clause | 按语言导入的语法高亮 |
+| `lucide-react` | 1.61.0 | ISC | 图标 |
+| `react` / `react-dom` | 19.3.1 | MIT | UI runtime |
+| `react-markdown` | 10.1.0 | MIT | Markdown 渲染 |
+| `remark-gfm` | 4.0.1 | MIT | GFM Markdown 扩展 |
+| `typescript` | 7.0.2 | Apache-2.0 | 类型检查/构建 |
+| `vite` | 8.3.5 | MIT | 开发服务器与打包 |
+| `@types/react` / `@types/react-dom` | 19.3.0 | MIT | React 类型定义 |
+
+`pnpm audit` 在 2026-12-04 对含开发依赖的树检查未报告已知漏洞；这只是该日的公告快照，不保证后续没有新公告。升级策略：一次升级一个依赖，先核对上游 release notes、API/React peer compatibility、许可证和安全公告，再审阅 lockfile 传递变化；在统一验证阶段运行构建与相应用例，记录回滚版本。删除依赖前须确认全仓导入、按需 chunk 和插件用途都已移除。当前没有自动定期扫描。
+
+当前只确认候选开源组件的公开许可证与官方能力描述；尚未锁定候选组件版本、测包体积或在应用原型中审查键盘/屏幕阅读器行为，因此不把这些候选项目标记为已集成。Radix 与 cmdk、图表和编辑器的组合仍需按真实页面原型检查。
