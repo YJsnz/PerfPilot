@@ -6,7 +6,7 @@ type PatchProposal = { title: string; summary: string; unified_diff: string; cha
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
 type IterationMetric = { label: string; median: number | null; unit: string; status: string; sample_count?: number }
 type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; metric_results?: Record<string, IterationMetric>; changed_files: string[]; unified_diff?: string }
-type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
+type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string; tool_readiness?: DiagnosticToolReadiness }
 type DiagnosticToolReadiness = { status: 'ready' | 'partial' | 'unavailable'; available_count: number; required_count: number; evidence_level: string; note: string; tools: { id: string; available: boolean; unavailable_reason?: string | null }[] }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
 type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
@@ -221,6 +221,7 @@ export default function OptimizationWorkbench(props: Props) {
   const backendProviders = Array.isArray(backendEvidence?.samples)
     ? [...new Set(backendEvidence.samples.flatMap((sample: any) => Array.isArray(sample.session_providers) ? sample.session_providers : []))].join(', ')
     : ''
+  const renderToolReadiness = (readiness?: DiagnosticToolReadiness) => readiness && <div className="optimizer-diagnosis-tools"><div><small>本机工具探测</small><span className={`readiness-${readiness.status}`}>{readiness.status === 'ready' ? '候选工具齐备' : readiness.status === 'partial' ? '部分工具可用' : '工具尚不可用'} · {readiness.available_count}/{readiness.required_count}</span></div><ul>{readiness.tools.map(tool => <li key={tool.id} className={tool.available ? 'available' : 'unavailable'}><b>{diagnosticToolLabels[tool.id] || tool.id}</b><span>{tool.available ? '本机已检测到' : tool.unavailable_reason || '本机未检测到'}</span></li>)}</ul><p>{readiness.note}</p></div>
   const sampleDomains = new Map<string, { min: number; max: number; span: number }>()
   samplesByMetric.forEach((values, metricKey) => {
     const rawMin = Math.min(...values)
@@ -311,7 +312,7 @@ export default function OptimizationWorkbench(props: Props) {
           <article className="optimizer-diagnosis-primary">
             <div className="optimizer-diagnosis-title"><h4>{props.diagnostics.primary_hypothesis.title}</h4><span>{props.diagnostics.primary_hypothesis.evidence_level || '待评估证据级别'}</span></div>
             <p>{props.diagnostics.recommended_next_step}</p>
-            {props.diagnostics.tool_readiness && <div className="optimizer-diagnosis-tools"><div><small>本机工具探测</small><span className={`readiness-${props.diagnostics.tool_readiness.status}`}>{props.diagnostics.tool_readiness.status === 'ready' ? '候选工具齐备' : props.diagnostics.tool_readiness.status === 'partial' ? '部分工具可用' : '工具尚不可用'} · {props.diagnostics.tool_readiness.available_count}/{props.diagnostics.tool_readiness.required_count}</span></div><ul>{props.diagnostics.tool_readiness.tools.map(tool => <li key={tool.id} className={tool.available ? 'available' : 'unavailable'}><b>{diagnosticToolLabels[tool.id] || tool.id}</b><span>{tool.available ? '本机已检测到' : tool.unavailable_reason || '本机未检测到'}</span></li>)}</ul><p>{props.diagnostics.tool_readiness.note}</p></div>}
+            {renderToolReadiness(props.diagnostics.primary_hypothesis.tool_readiness || props.diagnostics.tool_readiness)}
             <div className="optimizer-diagnosis-facts">
               <div><small>证据</small><ul>{props.diagnostics.primary_hypothesis.evidence.slice(0, 4).map((item, index) => <li key={`e-${index}`}>{item}</li>)}</ul></div>
               <div><small>预期收益 · 待验证</small><p>{props.diagnostics.primary_hypothesis.expected_benefit}</p></div>
@@ -320,7 +321,7 @@ export default function OptimizationWorkbench(props: Props) {
               <div><small>风险与反证信号</small><ul>{[...props.diagnostics.primary_hypothesis.risks, ...props.diagnostics.primary_hypothesis.falsifiers].slice(0, 4).map((item, index) => <li key={`r-${index}`}>{item}</li>)}</ul></div>
             </div>
           </article>
-          {props.diagnostics.hypotheses.length > 1 && <details className="optimizer-diagnosis-alternatives"><summary>查看其他待验证方向（{props.diagnostics.hypotheses.length - 1}）</summary><div>{props.diagnostics.hypotheses.slice(1).map(item => <article key={item.category}><b>{item.title}</b><span>{item.confidence} 置信度 · {item.evidence_level}</span><p>{item.evidence.slice(0, 2).join(' · ')}</p></article>)}</div></details>}
+          {props.diagnostics.hypotheses.length > 1 && <details className="optimizer-diagnosis-alternatives"><summary>查看其他待验证方向（{props.diagnostics.hypotheses.length - 1}）</summary><div>{props.diagnostics.hypotheses.slice(1).map(item => <article key={item.category}><b>{item.title}</b><span>{item.confidence} 置信度 · {item.evidence_level}</span><p>{item.evidence.slice(0, 2).join(' · ')}</p><details><summary>方向详情、验证与工具</summary><div className="optimizer-alternative-facts"><section><small>预期收益 · 待验证</small><p>{item.expected_benefit}</p></section><section><small>工程成本</small><p>{item.engineering_cost}</p></section><section><small>验证与前置条件</small><ul>{[...item.validation, ...item.prerequisites].slice(0, 5).map((value, index) => <li key={`alt-v-${index}`}>{value}</li>)}</ul></section><section><small>风险与反证</small><ul>{[...item.risks, ...item.falsifiers].slice(0, 5).map((value, index) => <li key={`alt-r-${index}`}>{value}</li>)}</ul></section></div>{renderToolReadiness(item.tool_readiness)}</details></article>)}</div></details>}
         </section>}
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">

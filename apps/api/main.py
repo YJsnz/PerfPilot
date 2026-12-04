@@ -1371,7 +1371,6 @@ def diagnose_project(analysis: dict[str, Any]) -> dict[str, Any]:
 def add_diagnostic_tool_readiness(diagnostics: dict[str, Any], analysis: dict[str, Any],
                                   tool_capabilities: list[dict[str, Any]]) -> None:
     """Attach host tool availability to a static hypothesis without scoring project feasibility."""
-    category = diagnostics.get("project_type", "general")
     python_project = bool(analysis.get("python_modules"))
     tools_by_category = {
         "vision_inference": ["run_comparison"] + (["profile_cpu"] if python_project else []),
@@ -1383,18 +1382,23 @@ def add_diagnostic_tool_readiness(diagnostics: dict[str, Any], analysis: dict[st
         "general": ["project_scan", "run_comparison"],
     }
     descriptions = {str(item.get("id")): item for item in tool_capabilities if isinstance(item, dict)}
-    readiness = []
-    for tool_id in tools_by_category.get(category, tools_by_category["general"]):
-        capability = descriptions.get(tool_id, {})
-        readiness.append({"id": tool_id, "available": capability.get("available") is True,
-                          "unavailable_reason": capability.get("unavailable_reason")})
-    available_count = sum(item["available"] for item in readiness)
-    status = ("ready" if available_count == len(readiness) else
-              "partial" if available_count else "unavailable")
-    diagnostics["tool_readiness"] = {"status": status, "available_count": available_count,
-                                     "required_count": len(readiness), "tools": readiness,
-                                     "evidence_level": "host_capability_probe",
-                                     "note": "表示主机工具探测状态，不代表项目命令、依赖或优化路线已经验证可运行。"}
+    def readiness_for(category: str) -> dict[str, Any]:
+        readiness = []
+        for tool_id in tools_by_category.get(category, tools_by_category["general"]):
+            capability = descriptions.get(tool_id, {})
+            readiness.append({"id": tool_id, "available": capability.get("available") is True,
+                              "unavailable_reason": capability.get("unavailable_reason")})
+        available_count = sum(item["available"] for item in readiness)
+        return {"status": "ready" if available_count == len(readiness) else "partial" if available_count else "unavailable",
+                "available_count": available_count, "required_count": len(readiness), "tools": readiness,
+                "evidence_level": "host_capability_probe",
+                "note": "表示主机工具探测状态，不代表主假设所需项目命令、依赖或优化路线已经验证可运行。"}
+
+    hypotheses = diagnostics.get("hypotheses", [])
+    for hypothesis in hypotheses:
+        hypothesis["tool_readiness"] = readiness_for(str(hypothesis.get("category", "general")))
+    primary = diagnostics.get("primary_hypothesis") or {}
+    diagnostics["tool_readiness"] = primary.get("tool_readiness") or readiness_for(str(diagnostics.get("project_type", "general")))
 
 
 def save_message(task_id: str, role: str, content: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
