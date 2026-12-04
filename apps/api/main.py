@@ -5366,6 +5366,46 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
     return {"candidate_files": changed_files, "integrity": integrity}
 
 
+def optimizer_tool_evidence(task_id: str, tool_id: str, operation_id: str, status: str,
+                            duration_ms: int, approvals: dict[str, bool],
+                            input_fields: list[str], result: Any = None,
+                            error_type: str | None = None) -> dict[str, Any] | None:
+    """Persist a bounded receipt for an autonomous registered-tool operation."""
+    output: dict[str, Any] = {}
+    if isinstance(result, dict):
+        allowed = {"status", "kind", "metric_status", "performance_status", "correctness_status",
+                   "cancelled", "experiment_id", "device", "cached", "result_count", "document_count",
+                   "evidence_id", "technique", "route"}
+        output = {key: (result[key][:160] if isinstance(result[key], str) else result[key])
+                  for key in allowed if key in result and isinstance(result[key], (str, int, float, bool, type(None)))}
+        if isinstance(result.get("candidate_files"), list):
+            output["candidate_file_count"] = len(result["candidate_files"])
+        sample_summary = result.get("sample_summary")
+        if isinstance(sample_summary, dict):
+            output["sample_count"] = sample_summary.get("count")
+        integrity = result.get("integrity")
+        if isinstance(integrity, dict):
+            output["patch_integrity"] = {key: integrity[key] for key in
+                                         ("status", "source_manifest_sha256", "candidate_manifest_sha256", "unchanged_file_count")
+                                         if key in integrity}
+        if isinstance(result.get("knowledge_sources"), list):
+            output["knowledge_source_count"] = len(result["knowledge_sources"])
+        if isinstance(result.get("project_matches"), list):
+            output["project_match_count"] = len(result["project_matches"])
+        if isinstance(result.get("hotspots"), list):
+            output["hotspot_count"] = len(result["hotspots"])
+    try:
+        return save_evidence(task_id, "tool_execution", f"registered_tool:{tool_id}", status,
+                             f"注册工具 {tool_id} {('完成' if status == 'completed' else '失败')}，耗时 {duration_ms} ms。",
+                             {"tool_id": tool_id, "operation_id": operation_id, "duration_ms": duration_ms,
+                              "approvals": approvals, "input_fields": input_fields, "output_summary": output,
+                              "error_type": error_type})
+    except Exception:
+        # The operation result remains authoritative; the lifecycle event still records
+        # completion but omits the evidence link when the database write fails.
+        return None
+
+
 def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
                       input_payload: dict[str, Any], approvals: dict[str, bool] | None = None,
                       operation_ref: dict[str, str] | None = None) -> Any:
@@ -5376,6 +5416,11 @@ def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
     started = time.monotonic()
     approval_state = {key: value for key, value in (approvals or {}).items()
                       if key in {"execution_approved", "build_approved", "network_approved"} and isinstance(value, bool)}
+    def persist(status: str, result: Any = None, error_type: str | None = None) -> dict[str, Any] | None:
+        return optimizer_tool_evidence(task_id, tool_id, operation_id,
+                                       status, round((time.monotonic() - started) * 1000),
+                                       approval_state, sorted(input_payload.keys()),
+                                       result=result, error_type=error_type)
     try:
         if tool_id not in TOOL_MAP:
             raise ValueError("optimizer_tool_not_registered")
@@ -5390,18 +5435,22 @@ def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
         if output_errors:
             raise ValueError("optimizer_tool_output_contract_violation: " + "; ".join(output_errors))
     except Exception as exc:
+        evidence_record = persist("failed", error_type=type(exc).__name__)
         try:
             emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "operation": tool_id,
                                                      "tool_id": tool_id, "approvals": approval_state,
                                                      "error_type": type(exc).__name__,
                                                      "duration_ms": round((time.monotonic() - started) * 1000),
+                                                     "evidence_id": evidence_record["id"] if evidence_record else None,
                                                      "summary": f"{tool_id} 失败；详情由任务迭代记录提供。"})
         except Exception:
             pass
         raise
+    evidence_record = persist("completed", result=result)
     emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "operation": tool_id,
                                                 "tool_id": tool_id, "approvals": approval_state,
                                                 "duration_ms": round((time.monotonic() - started) * 1000),
+                                                "evidence_id": evidence_record["id"] if evidence_record else None,
                                                 "summary": f"{tool_id} 已完成。"})
     return result
 
