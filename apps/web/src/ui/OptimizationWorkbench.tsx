@@ -25,6 +25,10 @@ type Props = {
   executionTargetInfo: ExecutionTargetInfo | null
   selectedExecutionTarget: string
   fixedExecutionTarget?: string
+  projectType: string
+  primaryMetricLabel: string
+  objectiveDirection: 'minimize' | 'maximize'
+  hardConstraints: { preserve_functional_output: boolean; max_memory_mb: number | null; max_runtime_ms: number | null; accuracy_tolerance: number | null }
   onSelectExecutionTarget: (target: string) => void
   knowledgeSources: KnowledgeSource[]
   knowledgeQuery: string
@@ -107,13 +111,19 @@ export default function OptimizationWorkbench(props: Props) {
   const sampleBudget = optimization?.samples_per_candidate ?? props.experimentBudget?.samples_per_candidate ?? 5
   const warmupBudget = optimization?.warmup_runs ?? props.experimentBudget?.warmup_runs ?? 1
   const adaptiveExtraBudget = props.experimentBudget?.adaptive_extra_samples ?? 0
+  const routeLabel = props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'
+  const activeConstraints = [
+    props.hardConstraints.preserve_functional_output ? '保持功能正确性' : '按退出码检查正确性',
+    props.hardConstraints.max_runtime_ms != null ? `运行时 ≤ ${props.hardConstraints.max_runtime_ms} ms` : '',
+    props.hardConstraints.max_memory_mb != null ? `内存 ≤ ${props.hardConstraints.max_memory_mb} MiB` : '',
+    props.hardConstraints.accuracy_tolerance != null ? `精度容差 ${props.hardConstraints.accuracy_tolerance}` : '',
+  ].filter(Boolean)
 
   return <section className="optimizer-workbench">
     <header className="optimizer-header">
       <div>
         <div className="optimizer-eyebrow"><span/> PERFORMANCE WORKBENCH · {props.taskId.slice(0, 8)}</div>
         <h2>自动优化工作台</h2>
-        <p>{props.goal}</p>
       </div>
       <div className="optimizer-header-actions">
         <span className={`optimizer-status ${active ? 'is-running' : terminal ? optimization?.status : ''}`}>
@@ -124,6 +134,15 @@ export default function OptimizationWorkbench(props: Props) {
       </div>
     </header>
     {props.exportProjectMessage && <div className="optimizer-export-message">{props.exportProjectMessage}</div>}
+
+    <div className="optimizer-context-strip" aria-label="固定任务上下文">
+      <div className="optimizer-context-field optimizer-context-goal"><span>当前目标</span><b title={props.goal}>{props.goal}</b></div>
+      <div className="optimizer-context-field"><span>项目类型</span><b title={props.projectType}>{props.projectType || '分析中'}</b></div>
+      <div className="optimizer-context-field"><span>主要指标</span><b>{props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</b></div>
+      <div className="optimizer-context-field optimizer-context-constraints"><span>硬约束</span><b>{activeConstraints.filter(Boolean).join(' · ')}</b></div>
+      <div className="optimizer-context-field"><span>目标设备</span><b>{routeLabel}</b></div>
+      <div className="optimizer-context-field optimizer-context-runtime"><span>实际运行后端</span><b>待本轮实验记录确认</b></div>
+    </div>
 
     <section className="optimizer-target-card">
       <div className="optimizer-target-main">
