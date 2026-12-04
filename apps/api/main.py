@@ -283,6 +283,37 @@ def initialize() -> None:
             for statement in migrations[version]: db.execute(statement)
             db.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)", (version, now()))
             db.execute(f"PRAGMA user_version={version}")
+    recover_interrupted_optimizations()
+
+
+def recover_interrupted_optimizations() -> int:
+    """Mark runs left by a previous API process as interrupted without replaying commands."""
+    recoverable_statuses = {"queued", "running", "pausing", "paused"}
+    recovered = 0
+    with connect() as db:
+        saved_states = db.execute("SELECT task_id,state_json FROM optimization_states").fetchall()
+        for saved in saved_states:
+            try:
+                state = json.loads(saved["state_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if state.get("status") not in recoverable_statuses:
+                continue
+            task_id = saved["task_id"]
+            updated_at = now()
+            state.update(status="failed", stage="failed", pause_requested=False,
+                         cancel_requested=False, stop_reason="api_restarted",
+                         error="本地 API 重启时自动优化进程已中断；已有实验记录和当前最佳版本已保留。当前版本不支持从中断点继续，请检查记录后重新启动。",
+                         updated_at=updated_at)
+            serialized = json.dumps(state, ensure_ascii=False)
+            db.execute("UPDATE optimization_states SET state_json=?,updated_at=? WHERE task_id=?",
+                       (serialized, updated_at, task_id))
+            db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
+            event_payload = {"reason": "api_restarted", "summary": state["error"]}
+            db.execute("INSERT INTO events(task_id,type,payload_json,created_at) VALUES(?,?,?,?)",
+                       (task_id, "optimization_interrupted", json.dumps(event_payload, ensure_ascii=False), updated_at))
+            recovered += 1
+    return recovered
 
 
 def emit(task_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -5462,7 +5493,7 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
         if task_id in ACTIVE_OPTIMIZERS:
             raise ValueError("自动优化任务已在运行。")
         existing = read_optimization_state(task_id)
-        if existing and existing.get("status") in {"running", "queued"}:
+        if existing and existing.get("status") in {"running", "queued", "pausing", "paused"}:
             existing.update(status="failed", stage="failed", error="本地 API 在自动优化完成前已关闭。", stop_reason="api_restarted")
             write_optimization_state(task_id, existing)
         state = {"status": "queued", "stage": "queued", "iteration": 0, "max_iterations": max_iterations,
