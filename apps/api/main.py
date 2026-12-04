@@ -5517,7 +5517,11 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 state["iterations"].append({"iteration": current_iteration, "title": "候选测量已取消",
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
                                             "status": "cancelled", "median": None, "improvement_percent": None,
-                                            "correctness_status": "NOT_RUN", "changed_files": (starting_proposal or {}).get("changed_files", [])})
+                                            "correctness_status": "NOT_RUN", "changed_files": (starting_proposal or {}).get("changed_files", []),
+                                            "experiment_id": measured.get("experiment_id"),
+                                            "execution_trace": [{"step": "Runner 测量", "tool": "optimization_measurement",
+                                                                 "tool_id": "optimization_measurement", "status": "cancelled",
+                                                                 "detail": "取消前已采集 " + str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"}]})
                 shutil.rmtree(best_root_path, ignore_errors=True)
                 with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
                 state["stop_reason"] = "user_cancelled"
@@ -5547,6 +5551,12 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "pareto_status": pareto_status,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
+                    "execution_trace": [
+                        {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
+                         "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive",
+                         "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
+                        {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"),
+                         "detail": "候选输出与确认标准的比较结果"}],
                     "changed_files": (starting_proposal or {}).get("changed_files", [])}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留基线版本。"
@@ -5700,7 +5710,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "hypothesis": proposal.get("hypothesis") or "Agent 未提供独立假设；请将方案摘要视为待验证说明。",
                     "execution_trace": [
                         *generation_trace,
-                        {"step": "Runner 测量", "tool": "measure", "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive", "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
+                        {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement", "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive", "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
                         {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"), "detail": "候选输出与确认标准的比较结果"},
                     ],
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
