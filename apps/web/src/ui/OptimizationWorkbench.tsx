@@ -2,9 +2,9 @@ import type { Dispatch, SetStateAction } from 'react'
 import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
-type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
+type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; technique?: string | null; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
 type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[]; tottime_hotspots?: { function: string; calls: number; self_seconds: number; file?: string; line?: number }[] }
-type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
+type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[] }
 type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
@@ -100,6 +100,7 @@ function diffCounts(diff = '') {
 function iterationDiff(item: Iteration, proposal: PatchProposal | null) {
   return item.unified_diff || (item.status === 'best' && item.title === proposal?.title ? proposal.unified_diff : '')
 }
+const techniqueLabels: Record<string, string> = { algorithm_change: '算法与复杂度', cpu_optimization: 'CPU 与并行', gpu_offloading: 'GPU 迁移', cuda_kernel: 'CUDA Kernel', memory_optimization: '内存与布局', io_optimization: 'I/O 与流水线' }
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
@@ -240,7 +241,7 @@ export default function OptimizationWorkbench(props: Props) {
             {optimization.iterations.map((item, index) => <article className={`optimizer-iteration ${item.status}`} key={`${item.iteration}-${index}`}>
               <div className="optimizer-iteration-marker">{item.status === 'best' ? <Trophy size={15}/> : item.correctness_status === 'PASS' ? <Check size={15}/> : <Circle size={13}/>}</div>
               <div className="optimizer-iteration-body">
-                <div className="optimizer-iteration-heading"><div><span>第 {item.iteration} 轮</span><h4>{item.title}</h4></div><span className={`optimizer-iteration-badge ${item.status}`}>{item.status === 'best' ? '当前最佳' : item.status === 'rejected' ? '未胜出' : item.status === 'constraint_violation' ? '违反硬约束' : item.status === 'environment_drift' ? '环境漂移' : item.status === 'insufficient_evidence' ? '证据不足' : item.status === 'no_safe_change' ? '无安全改动' : item.status === 'generation_failed' ? '生成失败' : item.status}</span></div>
+                <div className="optimizer-iteration-heading"><div><span>第 {item.iteration} 轮{item.technique && <i className="optimizer-technique-tag">{techniqueLabels[item.technique] || item.technique}</i>}</span><h4>{item.title}</h4></div><span className={`optimizer-iteration-badge ${item.status}`}>{item.status === 'best' ? '当前最佳' : item.status === 'rejected' ? '未胜出' : item.status === 'constraint_violation' ? '违反硬约束' : item.status === 'environment_drift' ? '环境漂移' : item.status === 'insufficient_evidence' ? '证据不足' : item.status === 'no_safe_change' ? '无安全改动' : item.status === 'generation_failed' ? '生成失败' : item.status}</span></div>
                 <p>{item.summary}</p>
                 {(item.hypothesis || item.execution_trace?.length) && <div className="optimizer-iteration-trace">
                   {item.hypothesis && <p><b>待验证假设</b>{item.hypothesis}</p>}
@@ -289,6 +290,7 @@ export default function OptimizationWorkbench(props: Props) {
           <span className="optimizer-kicker">BEST VERIFIED VERSION</span>
           <h3>{patchStatus === 'applied' ? patchTitle : '原始版本'}</h3>
           <p>{patchStatus === 'applied' ? '候选已保留在隔离工作区。原始项目不会被覆盖。' : '迭代找到通过正确性检查且更快的方案后，会保留在这里。'}</p>
+          {patchProposal?.technique && <span className="optimizer-technique-tag">候选方向 · {techniqueLabels[patchProposal.technique] || patchProposal.technique}</span>}
           {patchProposal?.changed_files?.length ? <div className="optimizer-file-list">{patchProposal.changed_files.map(file => <span key={file}><FileCode2 size={14}/>{file}</span>)}</div> : <div className="optimizer-no-candidate">尚无胜过基线的候选版本</div>}
           {patchProposal?.knowledge_sources?.length ? <div className="optimizer-patch-sources"><b>方案参考资料</b>{patchProposal.knowledge_sources.slice(0, 4).map((source,index) => source.source_kind === 'project_file' ? <span key={`${source.path}-${source.line_start}-${index}`}><FileCode2 size={13}/>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</span> : <a key={source.url || `${source.title}-${index}`} href={source.url} target="_blank" rel="noreferrer">{source.title}<ExternalLink size={12}/></a>)}</div> : null}
           {patchStatus === 'applied' && patchProposal?.summary && <details className="optimizer-best-summary"><summary>查看最佳方案说明</summary><p>{patchProposal.summary}</p><pre>{patchProposal.unified_diff}</pre></details>}
