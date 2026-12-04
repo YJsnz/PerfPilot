@@ -3715,19 +3715,24 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
     if metric not in OPTIMIZATION_METRIC_DIRECTIONS: raise ValueError("unsupported_optimization_metric")
     wall_clock = metric == "total_runtime_ms"
     vision_fps = metric == "fps" and profile_id == "vision_armor"
+    startup_marker = metric == "startup_time_ms"
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
-            "adapter_id": ("runner_wall_clock" if wall_clock else
+            "adapter_id": ("runner_startup_marker" if startup_marker else
+                           "runner_wall_clock" if wall_clock else
                            "runner_process_rss" if metric == "peak_memory_mb" else
                            "vision_armor_fps" if vision_fps else "stdout_numeric"),
-            "value_source": ("runner_duration_ms" if wall_clock else
+            "value_source": ("runner_first_configured_readiness_marker" if startup_marker else
+                             "runner_duration_ms" if wall_clock else
                              "runner_process_peak_working_set" if metric == "peak_memory_mb" else
                              "vision_armor_verified_fps_stdout" if vision_fps else "target_program_last_stdout_line"),
-            "semantic_validation": ("runner_measured_elapsed_time" if wall_clock else
+            "semantic_validation": ("elapsed_time_from_process_launch_to_user_configured_marker" if startup_marker else
+                                     "runner_measured_elapsed_time" if wall_clock else
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
                                      "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
-            "validity": ("all requested runs must yield a wall-clock sample" if wall_clock else
+            "validity": ("all requested runs must emit the configured readiness marker before exit" if startup_marker else
+                         "all requested runs must yield a wall-clock sample" if wall_clock else
                          "all requested runs must yield a process RSS sample" if metric == "peak_memory_mb" else
                          "all requested runs must emit verification=PASS with a positive frame count and FPS" if vision_fps else
                          "all requested runs must yield a numeric value; metric meaning remains inconclusive")}
@@ -4351,7 +4356,12 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, stdout_numeric, peak_memory_mb, or vision_fps")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, stdout_numeric, peak_memory_mb, or vision_fps")
+    readiness_marker = config.get("readiness_marker", "")
+    if not isinstance(readiness_marker, str) or len(readiness_marker) > 256 or "\x00" in readiness_marker:
+        errors.append("readiness_marker must be a string up to 256 characters without NUL")
+    elif metric == "startup_time_ms" and not readiness_marker.strip():
+        errors.append("startup_time_ms requires a non-empty readiness_marker printed to stdout")
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
@@ -4365,7 +4375,8 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             if metric_profile_id not in {None, "vision_armor"}: errors.append("metric_profile_id is unsupported")
             expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
             if config.get("metric_contract") != expected_contract: errors.append("metric_contract does not match the requested primary metric")
-            expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
+            expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_startup_marker": "startup_time_ms",
+                                      "runner_process_rss": "peak_memory_mb",
                                       "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
             if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
@@ -4626,7 +4637,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
             resource_limits: dict[str, Any] | None = None,
-            isolation_backend: str = "process_copy") -> dict[str, Any]:
+            isolation_backend: str = "process_copy",
+            readiness_marker: str | None = None) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -4649,14 +4661,41 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                     "stdout": "", "stderr": "", "process_resources": {"working_tree_peak_bytes": working_tree_peak_bytes}}
     next_working_tree_sample = time.monotonic() + 0.5
+    marker_bytes = readiness_marker.encode("utf-8") if readiness_marker else None
+    readiness_measurement: dict[str, float | None] = {"time_ms": None}
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         isolated = isolation_backend == "wsl_bubblewrap"
-        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out_file,
+        process_started = time.perf_counter()
+        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE if marker_bytes is not None else out_file,
                                 stderr=err_file, shell=False, creationflags=creation_flags,
                                 start_new_session=os.name != "nt",
                                 env=({key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if key in os.environ}
                                      if isolated else {**os.environ, **(command_env or {}), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}))
+        def capture_stdout() -> None:
+            marker_tail = b""
+            if proc.stdout is None:
+                return
+            try:
+                while True:
+                    chunk = proc.stdout.read1(65536)
+                    if not chunk:
+                        break
+                    out_file.write(chunk)
+                    out_file.flush()
+                    if marker_bytes is not None and readiness_measurement["time_ms"] is None:
+                        combined = marker_tail + chunk
+                        if marker_bytes in combined:
+                            readiness_measurement["time_ms"] = (time.perf_counter() - process_started) * 1000
+                        else:
+                            marker_tail = combined[-(len(marker_bytes) - 1):] if len(marker_bytes) > 1 else b""
+            except (OSError, ValueError):
+                return
+        stdout_capture: threading.Thread | None = None
+        if marker_bytes is not None:
+            stdout_capture = threading.Thread(target=capture_stdout, name="perfpilot-stdout-capture", daemon=True)
+            stdout_capture.start()
         # The Windows sampler would measure wsl.exe, not the namespaced Linux process.
         resource_sampler = None if isolated else ProcessResourceSampler(proc.pid)
         timed_out = False
@@ -4740,6 +4779,13 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except (OSError, ProcessLookupError): proc.kill()
             proc.wait()
+        stdout_capture_incomplete = False
+        if stdout_capture is not None:
+            stdout_capture.join(timeout=5)
+            stdout_capture_incomplete = stdout_capture.is_alive()
+            if stdout_capture_incomplete and proc.stdout:
+                proc.stdout.close()
+                stdout_capture.join(timeout=1)
         if resource_sampler: resource_sampler.sample()
         check_resource_limits()
         if max_working_tree_mb is not None:
@@ -4848,8 +4894,11 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 line = re.sub(r";cpu_parity_frames=\d+\s*$", ";cpu_parity=validated", line)
             stable_lines.append(line)
         verification_stdout = "\n".join(stable_lines).strip()
-    return {"ok": proc.returncode == 0, "timed_out": False, "exit_code": proc.returncode,
+    return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
+            "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
+            "startup_time_ms": round(readiness_measurement["time_ms"], 3) if readiness_measurement["time_ms"] is not None else None,
+            "startup_marker_status": "measured" if readiness_measurement["time_ms"] is not None else "not_seen" if marker_bytes is not None else "not_configured",
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "vision_stage_evidence": vision_stage_evidence,
@@ -4977,12 +5026,16 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 execution_command, execution_backend = prepare_configured_command(command, worktree, config)
                 result = run_one(execution_command, worktree, config["timeout_seconds"], config["metric"],
                                  command_env=None if execution_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1], cancel_event=cancel_event,
-                                 resource_limits=config.get("resource_limits"), isolation_backend=execution_backend)
+                                 resource_limits=config.get("resource_limits"), isolation_backend=execution_backend,
+                                 readiness_marker=config.get("readiness_marker"))
                 result["isolation_backend"] = execution_backend
         if result.get("cancelled"):
             cancelled = True
             errors.append({"run": index, "cancelled": True, "error": "用户请求取消优化。"})
             break
+        if (result.get("ok") and config.get("metric") == "startup_time_ms"
+                and result.get("startup_marker_status") != "measured"):
+            result = {**result, "ok": False, "error": "程序未在标准输出中写出就绪标记，请检查标记文本并确认程序已 flush。"}
         if not result["ok"]:
             errors.append({"run": index, **result})
             break
@@ -5005,7 +5058,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                     program_outputs.append({key: parsed_output[key] for key in ("output_sha256", "edge_pixels") if key in parsed_output})
             except (TypeError, json.JSONDecodeError):
                 pass
-            value = result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps"} else result["duration_ms"]
+            value = result.get("startup_time_ms") if config["metric"] == "startup_time_ms" else \
+                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
@@ -5033,7 +5087,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
     metric_status = ("unavailable" if not valid else
-                     "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_process_rss"} else
+                     "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_startup_marker", "runner_process_rss"} else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and len(output_metric_evidence) == len(samples) else
                      "inconclusive")
     sample_count = len(samples)
@@ -7514,12 +7568,13 @@ class Handler(BaseHTTPRequestHandler):
                     command = ["python", "src/main.py", "--device", "cpu", "--max-frames", "300"]
                     command_source = "ONNX 视频视觉项目配置"
                 if command:
-                    metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动时间（程序输出）",
+                    metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动至就绪时间（ms）",
                                      "latency_ms": "延迟（程序输出）", "fps": "处理速度 FPS", "throughput": "吞吐量（程序输出）",
                                      "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
                     metric_profile_id = "vision_armor" if vision_project else None
                     metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
+                              "startup_time_ms" if spec["primary_metric"] == "startup_time_ms" else
                               "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
                               "vision_fps" if vision_project and spec["primary_metric"] == "fps" else "stdout_numeric")
                     metric_contract = optimization_metric_contract(spec["primary_metric"], metric_profile_id)
@@ -7530,6 +7585,7 @@ class Handler(BaseHTTPRequestHandler):
                     config = {"baseline_command": command, "candidate_command": candidate_command,
                               "build_command": [], "test_command": [], "metric": metric,
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
+                              "readiness_marker": "",
                               "objective": spec["objective"], "timeout_seconds": 300,
                               "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None},
                               "warmup_runs": spec["experiment_budget"]["warmup_runs"],
@@ -7571,7 +7627,8 @@ class Handler(BaseHTTPRequestHandler):
                     requested_metric = spec["primary_metric"]
                     metric_profile_id = "vision_armor" if is_onnx_video_project(task["project_id"]) else None
                     expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
-                    expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_process_rss": "peak_memory_mb",
+                    expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_startup_marker": "startup_time_ms",
+                                              "runner_process_rss": "peak_memory_mb",
                                               "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
                     if data.get("metric") != expected_runner_metric:
                         return self.reply(400, {"error": "metric_adapter_does_not_match_confirmed_goal",
