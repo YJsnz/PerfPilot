@@ -1046,6 +1046,11 @@ export default function App() {
       window.requestAnimationFrame(() => document.getElementById('optimization-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
       return
     }
+    if (action === 'request_more_evidence') {
+      setActiveRail('总览')
+      window.requestAnimationFrame(() => document.getElementById('agent-conversation')?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+      return
+    }
     if (action === 'generate_candidate_patch') { void generateCandidatePatch(); return }
     setActiveRail('全面优化'); setOptimizationTab('计划')
   }
@@ -1164,7 +1169,7 @@ export default function App() {
           </div>
           <div className="chat-suggestions"><span>试试这样描述</span><button onClick={() => setGoal('找出这个工程中最耗时的函数，并给出有数据支持的优化建议')}>定位主要性能瓶颈</button><button onClick={() => setGoal('降低处理延迟，同时确保输出与基线保持一致')}>降低处理延迟</button><button onClick={() => setGoal('检查 CUDA Kernel 的正确性并分析可能的性能瓶颈')}>检查 CUDA Kernel</button></div>
         </section>
-        {task && <section className="agent-conversation">
+        {task && <section id="agent-conversation" className="agent-conversation">
           <div className="agent-heading"><div className="agent-heading-icon"><Sparkles size={17}/></div><div className="agent-heading-copy"><b>PerfPilot Agent</b><span>{progress?.build_ready ? '信息已齐备，可以开始构建' : '先读取项目，再确认需求与验证标准'}</span></div><span className="agent-session" title={agentStatus?.configured ? '已授权项目文本发送到所选模型服务' : '未配置模型服务，当前使用本地规则引导'}><i/>{agentStatus?.configured ? `${agentStatus.provider === 'deepseek' ? 'DEEPSEEK' : 'LOCAL MODEL'} · ${agentStatus.model}` : '本地引导 · 未配置模型服务'}</span></div>
           <div className="agent-pinned-context"><div><span>当前项目</span><b><Folder size={14}/>{projects.find(p => p.id === projectId)?.name || '未选择项目'}</b>{progress?.analysis_summary.project_profile && <small className="agent-project-tech">{[progress.analysis_summary.project_profile.languages.join(' / '), progress.analysis_summary.project_profile.frameworks.map(item => item.name).join(' · '), progress.analysis_summary.project_profile.build_systems.map(item => item.name).join(' · ')].filter(Boolean).join('  ·  ') || '正在生成项目画像'}</small>}</div><div className="agent-pinned-goal"><span>优化目标</span><p>{goal || '等待确认优化目标'}</p></div><div className="agent-pinned-stage"><span>流程</span><b>{workspaceStarted ? '优化工作台' : progress?.build_ready ? '需求已齐备' : '需求确认中'}</b></div></div>
           <div className="conversation-scroll"><div className="conversation-label">对话 · {projects.find(p => p.id === projectId)?.name || '当前项目'}</div>{messages.map(message => <article className={`chat-message ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={14}/> : '你'}</div><div className="message-content"><div className="message-author">{message.role === 'assistant' ? 'PERFPILOT AGENT' : '你'}<time>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="message-bubble">{message.role === 'assistant' ? <div className="agent-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.content}</div></div></article>)}{sending && <div className="agent-thinking" role="status" aria-live="polite" aria-atomic="true"><span/><span/><span/>{sendingLabel}</div>}<div className="conversation-end" ref={conversationEndRef}/></div>
