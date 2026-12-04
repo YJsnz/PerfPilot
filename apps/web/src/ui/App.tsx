@@ -1001,7 +1001,16 @@ export default function App() {
   }
 
   function runAgentPlanAction(action: string) {
-    if (action === 'configure_run') { setActiveRail('总览'); return }
+    if (action === 'configure_run') {
+      setActiveRail('全面优化')
+      setOptimizationTab('计划')
+      window.requestAnimationFrame(() => {
+        const config = document.getElementById('optimizer-run-config')
+        if (config instanceof HTMLDetailsElement) config.open = true
+        config?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+      return
+    }
     if (action === 'run_comparison') {
       if (!executionApproved) { setError('请先在试验台勾选“批准本机执行”，再运行项目命令。'); return }
       void runComparison(); return
