@@ -2,6 +2,18 @@
 
 This matrix records the implemented user-facing flow and the environment limits that affect acceptance. Tool availability is detected at runtime; unavailable profilers are shown as unavailable rather than simulated.
 
+## Current verification ledger · 2026-12-04
+
+| Check | Local workspace status | CI status |
+|---|---|---|
+| Patch whitespace (`git diff --check`) | Passed for the recent risk-tiered approval and Agent-evaluation commits before commit. | No CI workflow/check is configured in `.github/workflows/`. |
+| Evaluation fixture JSON parsing | `agent_eval_cases.json` parsed successfully with the local PowerShell JSON parser after the fixture expansion. | Not run. |
+| Python/API syntax and evaluation behavior | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
+| Web production build | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
+| End-to-end API/Runner/CUDA flows | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
+
+The dated sections below are historical evidence from their listed dates and do not imply that the current working tree has passed the deferred consolidated verification.
+
 | Requirement | V0.1 behavior | Acceptance evidence |
 |---|---|---|
 | F-01 Project import and scan | Import a local directory or ZIP into a local snapshot; exclude common generated directories, secret-like files and links; scan Python/C/C++/CUDA sources and read supported project text before requirement chat. Detect Python scripts and native `main` entrypoints. | Project appears in the explorer; task creation returns a project analysis summary and entrypoint candidates. |
