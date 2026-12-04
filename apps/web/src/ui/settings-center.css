@@ -75,6 +75,20 @@
 .settings-safety-list article > span { padding: 4px 7px; color: #9bd7b7; background: #2b3932; border-radius: 999px; font-size: 10px; white-space: nowrap; }
 .settings-safety-note { margin: 15px 0 0; color: #858e89; font-size: 11px; line-height: 1.6; }
 .settings-center-message { padding: 10px 12px; margin-top: 16px; color: #b9e6cc; background: #26362e; border: 1px solid #3d594a; border-radius: 7px; font-size: 12px; line-height: 1.5; }
+.settings-model-test-note { margin: -12px 0 17px; color: #939e98; font-size: 11px; line-height: 1.5; }
+.settings-model-probe { display: grid; gap: 10px; margin: -8px 0 20px; padding: 12px; background: #202522; border: 1px solid #39443e; border-radius: 8px; }
+.settings-model-probe-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.settings-model-probe-heading b { color: #dfe9e2; font-size: 12px; }
+.settings-model-probe-heading small { color: #8f9c94; font-size: 10px; }
+.settings-model-probe-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.settings-model-probe-grid article { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 9px; background: #191d1b; border: 1px solid #343d38; border-radius: 6px; }
+.settings-model-probe-grid article > span { color: #d1d9d4; font-size: 11px; }
+.settings-model-probe-grid article > b { font-size: 10px; }
+.settings-model-probe-grid article > small { grid-column: 1 / -1; color: #909c95; font-size: 10px; line-height: 1.45; }
+.probe-supported { color: #9ce0b9; }
+.probe-unsupported, .probe-invalid { color: #e5b286; }
+.probe-unavailable { color: #b0aaa0; }
+.settings-model-probe > p { margin: 0; color: #86928b; font-size: 10px; line-height: 1.45; }
 .memory-settings { max-width: 760px; }
 .memory-limit { display: grid; grid-template-columns: 1fr 92px; align-items: center; column-gap: 16px; margin: 14px 0 22px; }
 .memory-limit small { grid-column: 1 / -1; }
@@ -127,6 +141,8 @@
   .settings-center-nav button > i { display: none; }
   .settings-center-content { padding: 18px 14px; }
   .settings-number-grid { grid-template-columns: 1fr; }
+  .settings-model-probe-grid { grid-template-columns: 1fr; }
+  .settings-model-probe-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
   .settings-capability-row { grid-template-columns: 30px minmax(0, 1fr); }
   .settings-capability-meta { grid-column: 2; justify-content: space-between; }
   .memory-create-form { grid-template-columns: 1fr; }

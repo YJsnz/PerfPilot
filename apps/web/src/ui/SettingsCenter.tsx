@@ -20,12 +20,22 @@ export type SettingsCapabilities = {
 
 export type AgentMemory = { id: string; scope: 'global' | 'project'; project_id: string | null; category: string; content: string; created_at: string; updated_at: string }
 
+export type ModelCapabilityProbe = {
+  provider: string
+  model: string
+  capabilities: {
+    json_mode: { status: 'supported' | 'unsupported' | 'invalid' | 'unavailable'; detail: string }
+    function_calling: { status: 'supported' | 'unsupported' | 'invalid' | 'unavailable'; detail: string }
+  }
+}
+
 type Props = {
   config: SettingsCapabilities | null
   apiKeyDraft: string
   setApiKeyDraft: (value: string) => void
   settingsBusy: boolean
   settingsMessage: string
+  modelProbe: ModelCapabilityProbe | null
   onUpdate: (next: SettingsCapabilities) => void
   onSave: () => void
   onTest: () => void
@@ -46,6 +56,10 @@ const sections = [
   { id: 'memory', label: '记忆', icon: Brain },
   { id: 'safety', label: '执行与安全', icon: ShieldCheck },
 ] as const
+
+const probeStatusLabel: Record<ModelCapabilityProbe['capabilities']['json_mode']['status'], string> = {
+  supported: '支持', unsupported: '接口不支持', invalid: '响应不符合契约', unavailable: '无法判定',
+}
 
 function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean }) {
   return <label className="settings-toggle" aria-label={label}>
@@ -94,7 +108,9 @@ export default function SettingsCenter(props: Props) {
           {!config ? <div className="settings-center-loading"><span className="settings-spinner"/>正在读取本机设置…</div> : <>
             {section === 'model' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Sparkles size={17}/></span><div><h3>模型与 API</h3><p>配置用于对话、规划和候选方案生成的模型。</p></div></div>
-              <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? `${config.provider === 'deepseek' ? 'DeepSeek 云端' : '本地兼容模型'} · 已配置` : '模型服务尚未配置'}</b><small>{config.configured ? `当前模型：${config.model}` : config.provider_error || '选择服务并填写连接信息'}</small></div><Button variant="secondary" size="compact" className="settings-test-button" onClick={props.onTest} loading={props.settingsBusy} disabled={!config.configured}>{props.settingsBusy ? '验证中…' : '测试连接'}</Button></div>
+              <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? `${config.provider === 'deepseek' ? 'DeepSeek 云端' : '本地兼容模型'} · 已配置` : '模型服务尚未配置'}</b><small>{config.configured ? `当前模型：${config.model}` : config.provider_error || '选择服务并填写连接信息'}</small></div><Button variant="secondary" size="compact" className="settings-test-button" onClick={props.onTest} loading={props.settingsBusy} disabled={!config.configured}>{props.settingsBusy ? '验证中…' : config.provider === 'local_openai_compatible' ? '测试连接与 Agent 能力' : '测试连接'}</Button></div>
+              {config.provider === 'local_openai_compatible' && <p className="settings-model-test-note">能力预检会发送两条不含项目数据的短请求，验证 JSON 输出与函数调用；返回的函数不会执行。</p>}
+              {props.modelProbe && <div className="settings-model-probe" role="status" aria-live="polite"><div className="settings-model-probe-heading"><b>最近一次 Agent 能力预检</b><small>{props.modelProbe.provider} · {props.modelProbe.model}</small></div><div className="settings-model-probe-grid">{(['json_mode', 'function_calling'] as const).map(key => { const result = props.modelProbe!.capabilities[key]; return <article key={key}><span>{key === 'json_mode' ? '结构化 JSON' : '函数调用'}</span><b className={`probe-${result.status}`}>{probeStatusLabel[result.status]}</b><small>{result.detail}</small></article> })}</div><p>预检仅确认协议层响应，不代表 Patch 质量、引用可靠性或领域分析质量通过评测。</p></div>}
               <label className="settings-field">模型服务<select value={config.provider} onChange={event => props.onUpdate({ ...config, provider: event.target.value as SettingsCapabilities['provider'], model: event.target.value === 'deepseek' ? 'deepseek-flash' : 'qwen2.5-coder:7b', base_url: event.target.value === 'deepseek' ? '' : (config.base_url || 'http://localhost:11434/v1') })}><option value="deepseek">DeepSeek 云端 API</option><option value="local_openai_compatible">本地 OpenAI-compatible 服务（如 Ollama）</option></select></label>
               {config.provider === 'local_openai_compatible' && <label className="settings-field">本地服务地址<input value={config.base_url} onChange={event => props.onUpdate({ ...config, base_url: event.target.value })} placeholder="http://localhost:11434/v1"/><small>出于隐私保护，仅允许本机 localhost / 回环地址，不会访问公网主机。</small></label>}
               <div className="settings-number-grid">

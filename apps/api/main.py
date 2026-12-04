@@ -43,9 +43,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlparse, urlunparse
 try:
-    from .model_providers import configured_provider
+    from .model_providers import configured_provider, probe_agent_capabilities
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
-    from model_providers import configured_provider
+    from model_providers import configured_provider, probe_agent_capabilities
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("PERFPILOT_DATA_DIR", ROOT / ".perfpilot"))
@@ -5982,7 +5982,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, model_provider_state())
             if path == "/api/agent/test":
                 ok, message = validate_deepseek_key()
-                return self.reply(200, {"ok": ok, "message": message, "model": model_provider_state()["model"]})
+                provider_state = model_provider_state()
+                capabilities = None
+                if ok and provider_state["provider"] == "local_openai_compatible":
+                    capabilities = probe_agent_capabilities(configured_provider())
+                return self.reply(200, {"ok": ok, "message": message, "model": provider_state["model"],
+                                        "provider": provider_state["provider"], "capabilities": capabilities})
             if path == "/api/requirements/parse": return self.reply(200, {"goal": parse_goal(str(data.get("text", "")))})
             spec_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization-spec", path)
             if spec_match:
