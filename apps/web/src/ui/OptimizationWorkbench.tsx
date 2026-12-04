@@ -210,7 +210,8 @@ export default function OptimizationWorkbench(props: Props) {
   const latestBackendRecord = props.experimentHistory.at(-1)
   const backendEvidence = latestBackendRecord?.execution_backend_evidence
   const backendStatus = backendEvidence?.status
-  const backendLabel = backendStatus === 'cuda_provider_configured' ? 'CUDA Provider 已配置 · 算子落点未验证'
+  const backendLabel = backendStatus === 'cuda_provider_configured' && backendEvidence?.samples?.every((sample: any) => sample.cpu_ep_fallback === 'disabled') ? 'CUDA Session 严格模式 · CPU EP 回退禁用'
+    : backendStatus === 'cuda_provider_configured' ? 'CUDA Provider 已配置 · 算子落点未验证'
     : backendStatus === 'cpu_provider_configured' ? 'CPU Provider 已配置'
       : backendStatus === 'provider_configuration_mismatch' ? '设备与 Provider 信息不一致'
         : backendStatus === 'mixed' ? '样本间 Provider 配置不一致'
@@ -413,7 +414,7 @@ export default function OptimizationWorkbench(props: Props) {
                   <div><span>{metric(Math.min(...samples), item.metric, item.metric_label, item.metric_unit)} — {metric(Math.max(...samples), item.metric, item.metric_label, item.metric_unit)}</span><small>实测样本 · 同指标共享横轴范围</small></div>
                 </div>}
                 {stages && item.vision_stage_metrics?.status === 'measured' && <div className="optimizer-stage-metrics"><b>视觉阶段中位数 <span>程序自计时 · ms</span></b><div>{Object.entries(stageLabels).map(([key,label]) => <span key={key}><small>{label}</small><strong>{typeof stages[key]?.median === 'number' ? stages[key].median.toFixed(2) : '—'}</strong></span>)}</div></div>}
-                {item.execution_backend_evidence && <small>运行时 Provider：{item.execution_backend_evidence.status === 'cuda_provider_configured' ? 'CUDA Provider 已配置（算子落点未验证）' : item.execution_backend_evidence.status === 'cpu_provider_configured' ? 'CPU Provider 已配置' : item.execution_backend_evidence.status === 'mixed' ? '样本间配置不一致' : item.execution_backend_evidence.status === 'partial' ? '部分样本有回执' : item.execution_backend_evidence.status === 'provider_configuration_mismatch' ? '设备与 Provider 不一致' : '未报告'}{Array.isArray(item.execution_backend_evidence.samples) && item.execution_backend_evidence.samples.length > 0 ? ` · ${[...new Set(item.execution_backend_evidence.samples.flatMap((sample: any) => sample.session_providers || []))].join(', ')}` : ''}</small>}
+                {item.execution_backend_evidence && <small>运行时 Provider：{item.execution_backend_evidence.status === 'cuda_provider_configured' && item.execution_backend_evidence.samples?.every((sample: any) => sample.cpu_ep_fallback === 'disabled') ? 'CUDA Session 严格模式（CPU EP 回退禁用；未采集节点级 Profile）' : item.execution_backend_evidence.status === 'cuda_provider_configured' ? 'CUDA Provider 已配置（算子落点未验证）' : item.execution_backend_evidence.status === 'cpu_provider_configured' ? 'CPU Provider 已配置' : item.execution_backend_evidence.status === 'mixed' ? '样本间配置不一致' : item.execution_backend_evidence.status === 'partial' ? '部分样本有回执' : item.execution_backend_evidence.status === 'provider_configuration_mismatch' ? '设备与 Provider 不一致' : '未报告'}{Array.isArray(item.execution_backend_evidence.samples) && item.execution_backend_evidence.samples.length > 0 ? ` · ${[...new Set(item.execution_backend_evidence.samples.flatMap((sample: any) => sample.session_providers || []))].join(', ')}` : ''}</small>}
               </div>
             })}</div>
             <div><h4>CPU 热点（自身耗时）</h4>{(props.cpuProfile?.tottime_hotspots || props.cpuProfile?.hotspots || []).slice(0, 6).map((row, index) => <div className="optimizer-evidence-row" key={`${row.file}-${row.line}-${index}`}><span>{row.function}</span><b>{row.self_seconds.toFixed(6)} s</b><small>{row.calls.toLocaleString()} 次</small></div>)}</div>

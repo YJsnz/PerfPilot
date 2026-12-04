@@ -3365,7 +3365,7 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
-        lines.extend(["", "### 运行时 Provider 配置", "", "该记录来自视觉程序回执中的 ONNX Runtime Session Provider 列表；CUDA Provider 配置不证明每个算子实际运行在 GPU。", "", "| 类型 | 状态 | 选中设备 | Session Providers | 算子设备落点 |", "|---|---|---|---|---|"])
+        lines.extend(["", "### 运行时 Provider 配置", "", "该记录来自视觉程序回执中的 ONNX Runtime Session 配置。严格 GPU 模式会禁用 CPU EP 节点回退和 session.run 失败后的 Provider 回退；仍未采集逐节点 Profile。", "", "| 类型 | 状态 | 选中设备 | Session Providers | CPU EP 回退 | 算子设备落点 |", "|---|---|---|---|---|---|"])
         backend_labels = {"cuda_provider_configured": "CUDA Provider 已配置", "cpu_provider_configured": "CPU Provider 已配置",
                           "provider_configuration_mismatch": "设备与 Provider 不一致", "mixed": "样本间配置不一致",
                           "partial": "部分样本有回执", "unreported": "未报告"}
@@ -3374,7 +3374,8 @@ def build_task_report(task_id: str) -> str:
             backend_samples = backend.get("samples") or []
             devices = ", ".join(sorted({str(sample.get("selected_device")) for sample in backend_samples if sample.get("selected_device")})) or "—"
             providers = ", ".join(sorted({provider for sample in backend_samples for provider in sample.get("session_providers", []) if isinstance(provider, str)})) or "—"
-            lines.append(f"| {item.get('kind')} | {backend_labels.get(backend.get('status'), '未报告')} | {devices} | {providers} | 未验证 |")
+            fallback_modes = ", ".join(sorted({str(sample.get("cpu_ep_fallback")) for sample in backend_samples if sample.get("cpu_ep_fallback")})) or "未报告"
+            lines.append(f"| {item.get('kind')} | {backend_labels.get(backend.get('status'), '未报告')} | {devices} | {providers} | {fallback_modes} | 未采集节点级 Profile |")
         lines.extend(["", "### 视觉推理阶段耗时（目标程序计时）", "", "阶段值为程序自身计时并按有效运行取中位数，不等同于设备端独占耗时。", "", "| 类型 | 模型初始化 | 视频读取/解码 | 预处理 | 推理 | 后处理 | 预览绘制/编码 | CPU 正确性校验 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---:|---|"])
         for item in experiments:
             stage_metrics = item.get("vision_stage_metrics") or {}
@@ -4517,7 +4518,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = reported_fps
             vision_fps_evidence = {"status": "measured", "frames": int(frame_match.group(1)),
                                    "cpu_parity_frames": int(frame_match.group(2)), "reported_fps": reported_fps}
-            backend_match = re.search(r"(?m)^device=(cpu|cuda); providers=([A-Za-z0-9_,]+)\s*$", stderr)
+            backend_match = re.search(r"(?m)^device=(cpu|cuda); providers=([A-Za-z0-9_,]+); cpu_ep_fallback=(enabled|disabled)\s*$", stderr)
             if backend_match:
                 selected_device = backend_match.group(1)
                 session_providers = backend_match.group(2).split(",")
@@ -4528,6 +4529,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                               "provider_configuration_mismatch",
                     "selected_device": selected_device,
                     "session_providers": session_providers,
+                    "cpu_ep_fallback": backend_match.group(3),
                     "evidence_level": "session_provider_configuration",
                     "per_node_execution_confirmed": False,
                 }

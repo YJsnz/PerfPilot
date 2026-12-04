@@ -47,13 +47,18 @@ def create_session(model_path: Path, device: str) -> tuple[ort.InferenceSession,
     if device == "cuda" and "CUDAExecutionProvider" not in available:
         raise RuntimeError("CUDAExecutionProvider is unavailable. Install the CUDA-enabled onnxruntime-gpu package and matching CUDA/cuDNN runtime.")
     selected = "cuda" if device == "cuda" or (device == "auto" and "CUDAExecutionProvider" in available) else "cpu"
-    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if selected == "cuda" else ["CPUExecutionProvider"]
+    # A GPU route must fail closed instead of silently assigning unsupported graph nodes to CPU.
+    providers = ["CUDAExecutionProvider"] if selected == "cuda" else ["CPUExecutionProvider"]
     if selected == "cuda" and hasattr(ort, "preload_dlls"):
         ort.preload_dlls()
     options = ort.SessionOptions()
+    if selected == "cuda":
+        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     session = ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    if selected == "cuda":
+        session.disable_fallback()
     input_meta = session.get_inputs()[0]
     shape = input_meta.shape
     batch = int(shape[0]) if isinstance(shape[0], int) and shape[0] > 0 else 1
@@ -326,7 +331,8 @@ def main() -> int:
                                        "frames": inference_count, "timing_scope": "target_program_instrumentation"},
                                       separators=(",", ":")))
     print(f"{inference_count / elapsed:.6f}")
-    print(f"device={selected_device}; providers={','.join(session.get_providers())}", file=sys.stderr)
+    fallback_state = "disabled" if selected_device == "cuda" else "enabled"
+    print(f"device={selected_device}; providers={','.join(session.get_providers())}; cpu_ep_fallback={fallback_state}", file=sys.stderr)
     if args.mode == "preview":
         print(f"preview={args.output.as_posix()}", file=sys.stderr)
     return 0
