@@ -15,6 +15,54 @@ The plugin-oriented boundaries take inspiration from DeepSeek Harness (DSH), wit
 
 `project snapshot -> project analysis -> DeepSeek requirement dialogue -> environment probe -> RunConfig -> optional build/test preflight -> DeepSeek diff proposal -> diff review -> explicit patch approval -> isolated candidate copy -> explicit execution approval -> baseline/candidate runs -> correctness comparison -> CPU/GPU/CUDA evidence -> evidence-driven next-step plan -> Markdown report`
 
+## Data flow and trust boundaries
+
+The diagram maps the implemented local data and control paths. Dotted arrows are optional provider or public-search requests. Project files, retrieved pages, process output and model responses are data inputs, never policy instructions. Model output cannot grant consent, approve a Patch, or execute a command.
+
+```mermaid
+flowchart LR
+    User[User]
+    Web[Web console]
+    API[Local API and deterministic policy gates]
+    Snapshot[Immutable project snapshot]
+    Scanner[Project analyzer]
+    Index[Task-scoped project text index]
+    Provider[DeepSeek or local OpenAI-compatible provider]
+    Search[Public web search]
+    Planner[Local Skill and Tool planner]
+    Runner[Runner on disposable copies]
+    Verifier[Correctness and metric verifier]
+    DB[(SQLite: tasks, specs, events, evidence, experiments)]
+    Report[Workbench and Markdown report]
+    Candidate[Isolated candidate snapshot]
+
+    User -->|folder / goal / explicit approvals| Web
+    Web -->|validated API request| API
+    API -->|filtered import| Snapshot
+    Snapshot --> Scanner
+    Scanner -->|profile + source file hashes| DB
+    Scanner -->|bounded chunks with paths and lines| Index
+    Index -->|task-scoped retrieval| API
+    API -.->|only after context-sharing authorization| Provider
+    Provider -.->|untrusted completion / proposed tool action| API
+    API -.->|only after search authorization| Search
+    Search -.->|untrusted pages + provenance| API
+    API -->|allowlisted action + schema + preconditions| Planner
+    Planner -->|action request, never arbitrary shell text| API
+    API -->|Patch only after review and approval| Candidate
+    API -->|argv only after execution approval| Runner
+    Snapshot -->|fresh baseline copy| Runner
+    Candidate -->|fresh candidate copy| Runner
+    Runner -->|redacted output + measured metadata| Verifier
+    Verifier -->|correctness, constraints, eligible metrics| DB
+    API -->|task/spec state and events| DB
+    DB -->|persisted facts and evidence| Report
+    Report --> Web
+    User -->|review / approve / cancel| Web
+```
+
+The snapshot is read-only from the Agent workflow; a proposed change is applied to a separate candidate copy after review. Project-source and web retrieval retain provenance but remain untrusted. Provider calls are optional and respect the context-sharing setting; network search has its own authorization. Registered action schemas, local permissions and execution approvals are checked by the API after model responses. Runner output is redacted before persistence, while correctness fingerprints are derived from raw output in memory. The diagram describes application-level boundaries, not an OS sandbox: approved commands still run with the current user's operating-system permissions.
+
 Patch application is limited to one existing source file, at most 400 added/deleted lines, and a 2 MiB target file. After application, the candidate must retain the source file set, contain no symlinks, remain within 20,000 files and 250 MiB, and is written only to the isolated candidate directory. New/deleted/renamed files are rejected.
 
 Import copies regular files to a local snapshot, excluding symlinks, secret-like files, generated folders, and projects above the configured size/file limits. DeepSeek can propose a bounded unified diff; the API validates that it only changes existing text files inside the imported snapshot. The user reviews and explicitly approves it before it is applied to a separate `.perfpilot/candidates/<task-id>` copy. The original snapshot is never edited. Every measured run gets a fresh copy of the selected baseline or candidate root. The Runner accepts validated argv arrays for Python scripts, PATH executables, and project-relative native binaries. It uses `shell=False`, terminates the command process tree at its timeout or if stdout/stderr exceed a combined 2 MiB output budget, and redacts common credential patterns before output persistence or API return. A RunConfig may also set CPU-time and direct-process peak RSS monitoring limits; the Runner stops the command if a sampled value exceeds them, and fails closed when a requested telemetry source is unavailable. These are sampled stop limits, not kernel-enforced quotas, and do not aggregate child-process resources. The correctness fingerprint is computed from the in-memory raw output and stores only a SHA-256 digest. Redaction covers common token forms, not arbitrary private formats; remaining non-Runner output paths still need audit. Optional build/test commands run in the same disposable copy as their corresponding measured sample. Running project code requires a separate explicit approval. This working-directory isolation is not an OS sandbox: approved code runs with the user's account permissions and can use the network. No dependency installation is enabled.
