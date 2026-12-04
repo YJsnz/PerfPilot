@@ -69,3 +69,11 @@
 @media(max-width:1050px){.skill-store-content{grid-template-columns:1fr}.skill-store-detail{position:relative;top:auto;min-height:0}.skill-store-orbit-core{margin-right:35px}}
 @media(max-width:700px){.skill-store{padding:4px 0 24px}.skill-store-hero{min-height:190px;padding:23px 20px}.skill-store-hero h1{font-size:25px}.skill-store-hero p{max-width:420px;font-size:12px}.skill-store-orbit-core{display:none}.skill-store-toolbar{align-items:stretch;flex-direction:column-reverse;gap:8px;padding-bottom:10px}.skill-store-search{min-width:0;width:100%}.skill-store-tabs button{padding:10px}.skill-featured-grid,.skill-store-grid{grid-template-columns:1fr}.skill-store-categories{flex-wrap:nowrap;overflow:auto;padding-bottom:5px}.skill-store-categories button{flex:0 0 auto}.skill-store-card{min-height:215px}}
 @media(prefers-reduced-motion:reduce){.skill-store-hero:after{animation:none}.skill-featured-card,.skill-store-card{transition:none}}
+
+/* Keep card selection keyboard-accessible without nesting the install action. */
+.skill-store-card{cursor:default}
+.skill-card-select{display:flex;flex:1;flex-direction:column;align-items:stretch;width:100%;min-width:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer;transition:transform var(--pp-motion-fast) ease}
+.skill-card-select:focus-visible{outline:2px solid var(--pp-focus);outline-offset:4px}
+.skill-card-select:active{transform:translateY(1px)}
+.skill-card-title [role="heading"]{display:block;min-width:0;overflow:hidden;color:#e4ede7;font-size:15px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.skill-store-card .skill-card-description{flex:1;margin:7px 0 12px;color:#a4b0a8;font-size:12px;line-height:1.65}
