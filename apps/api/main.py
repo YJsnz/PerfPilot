@@ -605,6 +605,12 @@ TOOLS = [
          input_types=("validated model diff", "isolated trial snapshot"), permissions=("execution_approved", "isolated_candidate_write"),
          timeout_seconds=30, side_effects=("writes only a disposable optimization trial copy",),
          max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("optimization_measurement", "Run approved baseline or candidate measurements", lambda: True,
+         supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript", "other"),
+         input_types=("saved RunConfig", "isolated project snapshot"), command_types=("configured build/test/benchmark commands",),
+         permissions=("execution_approved", "build_approved_when_required"), timeout_seconds=MAX_RUN_SECONDS,
+         side_effects=("executes configured commands only in disposable project copies and persists measurement evidence",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 TOOL_CONTRACTS = {
@@ -721,6 +727,22 @@ TOOL_CONTRACTS = {
         "preconditions": ["autonomous_run_execution_approved", "diff_validated_against_source", "isolated_trial_not_exists"],
         "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "execution_approved", "candidate_files"],
+    },
+    "optimization_measurement": {
+        "input_schema": {"type": "object", "required": ["task_id", "kind", "execution_approved"], "properties": {
+            "task_id": {"type": "string", "minLength": 1}, "kind": {"type": "string", "enum": ["baseline", "candidate"]},
+            "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["experiment_id", "kind", "metric_status", "performance_status", "correctness_status", "cancelled", "samples"], "properties": {
+            "experiment_id": {"type": "string", "minLength": 1}, "kind": {"type": "string", "enum": ["baseline", "candidate"]},
+            "metric_status": {"type": "string", "enum": ["measured", "inconclusive", "unavailable"]},
+            "performance_status": {"type": "string", "enum": ["MEASURED", "INCONCLUSIVE", "FAILED", "CANCELLED"]},
+            "correctness_status": {"type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE"]}, "cancelled": {"type": "boolean"},
+            "samples": {"type": "array", "items": {"type": "number"}}, "median": {"type": ["number", "null"]},
+            "p95": {"type": ["number", "null"]}, "comparison_status": {"type": "string"},
+            "constraint_status": {"type": "string"}}},
+        "preconditions": ["saved_run_config", "explicit_execution_approval", "build_approval_if_required", "isolated_project_snapshot"],
+        "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_measurements": MAX_MEASURE_RUNS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "kind", "execution_approved", "build_approved", "experiment_id", "result_status"],
     },
 }
 
@@ -5432,8 +5454,13 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if not pause_at_checkpoint("baseline"):
             finish_cancelled()
             return
-        baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config,
-                           cancel_event=cancel_event)
+        baseline_build_approved = bool(requires_build_approval(config))
+        baseline = run_optimizer_tool(task_id, "optimization_measurement",
+                                      lambda: measure(task_id, "baseline", config["baseline_command"], source_root, config,
+                                                      cancel_event=cancel_event),
+                                      {"task_id": task_id, "kind": "baseline", "execution_approved": True,
+                                       "build_approved": baseline_build_approved},
+                                      {"execution_approved": True, "build_approved": baseline_build_approved})
         if baseline.get("cancelled"):
             finish_cancelled()
             return
@@ -5474,9 +5501,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
             current_iteration = 1
             state.update(stage="measuring_candidate", iteration=current_iteration)
             write_optimization_state(task_id, state)
-            measured = measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
-                               best_fingerprints, cancel_event=cancel_event,
-                               reference_environment_signature=baseline_environment_signature)
+            candidate_build_approved = bool(requires_build_approval(config))
+            measured = run_optimizer_tool(task_id, "optimization_measurement",
+                                          lambda: measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
+                                                          best_fingerprints, cancel_event=cancel_event,
+                                                          reference_environment_signature=baseline_environment_signature),
+                                          {"task_id": task_id, "kind": "candidate", "execution_approved": True,
+                                           "build_approved": candidate_build_approved},
+                                          {"execution_approved": True, "build_approved": candidate_build_approved})
             if measured.get("cancelled"):
                 state["iterations"].append({"iteration": current_iteration, "title": "候选测量已取消",
                                             "summary": "用户取消了候选测量；未验证候选已丢弃。",
@@ -5622,9 +5654,14 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state["generation_failures"] = 0
             state.update(stage="measuring_candidate", changed_files=changed_files)
             write_optimization_state(task_id, state)
-            measured = measure(task_id, "candidate", config["candidate_command"], trial_root, config,
-                               best_fingerprints, cancel_event=cancel_event,
-                               reference_environment_signature=baseline_environment_signature)
+            candidate_build_approved = bool(requires_build_approval(config))
+            measured = run_optimizer_tool(task_id, "optimization_measurement",
+                                          lambda: measure(task_id, "candidate", config["candidate_command"], trial_root, config,
+                                                          best_fingerprints, cancel_event=cancel_event,
+                                                          reference_environment_signature=baseline_environment_signature),
+                                          {"task_id": task_id, "kind": "candidate", "execution_approved": True,
+                                           "build_approved": candidate_build_approved},
+                                          {"execution_approved": True, "build_approved": candidate_build_approved})
             if measured.get("cancelled"):
                 shutil.rmtree(trial_root, ignore_errors=True)
                 state["iterations"].append({"iteration": current_iteration, "title": proposal["title"],

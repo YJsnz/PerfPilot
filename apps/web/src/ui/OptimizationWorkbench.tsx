@@ -161,7 +161,7 @@ const registeredToolLabels: Record<string, string> = {
   run_comparison: '基线与候选 Runner', profile_cpu: 'CPU 热点分析', profile_memory: 'Python 内存分析', deepseek_gpu_advice: 'GPU 迁移评估',
   project_knowledge_search: '项目知识检索', cuda_sanitize: 'CUDA Sanitizer', profile_kernel: 'Nsight Compute', profile_system: 'Nsight Systems',
   generate_patch_proposal: '生成 Patch 提案', apply_candidate_patch: '应用候选 Patch', rollback_candidate_patch: '回滚候选 Patch',
-  vision_preview: 'ONNX 视觉预览', apply_trial_patch: '临时候选 Patch 应用',
+  vision_preview: 'ONNX 视觉预览', apply_trial_patch: '临时候选 Patch 应用', optimization_measurement: '优化实验测量',
 }
 
 export default function OptimizationWorkbench(props: Props) {
