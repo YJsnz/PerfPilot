@@ -55,6 +55,10 @@ type Props = {
   testCommand: string
   setTestCommand: Dispatch<SetStateAction<string>>
   configSaved: boolean
+  projectContextShareAllowed: boolean
+  buildApprovalRequired: boolean
+  buildApproved: boolean
+  setBuildApproved: Dispatch<SetStateAction<boolean>>
   executionApproved: boolean
   setExecutionApproved: Dispatch<SetStateAction<boolean>>
   runnerBusy: boolean
@@ -216,11 +220,14 @@ export default function OptimizationWorkbench(props: Props) {
         <section className="optimizer-control-card">
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
           <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、至少 {sampleBudget} 次测量，CV 高于 {props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 {adaptiveExtraBudget} 次。你不需要提供测量结果。</p>
-          <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机执行</b><small>一次批准本轮自动迭代。代码在隔离副本内运行。</small></span></label>
-          {active ? <Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</Button> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || props.runnerBusy}>
+          {props.buildApprovalRequired && <label className="optimizer-approval"><input type="checkbox" checked={props.buildApproved} onChange={e => props.setBuildApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机构建与测试</b><small>允许执行上方配置的构建/测试命令；CUDA Lab 还会编译选定的 .cu 文件。</small></span></label>}
+          <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准运行项目代码</b><small>允许本轮在临时项目副本中执行基线、候选或分析命令；这不是操作系统安全沙箱。</small></span></label>
+          {active ? <Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</Button> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed || props.runnerBusy}>
             {terminal ? '重新开始自动优化' : '批准并开始自动优化'}<ArrowRight size={16}/>
           </Button>}
           {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
+          {props.buildApprovalRequired && !props.buildApproved && <small className="optimizer-hint">此任务会执行构建或测试；请单独批准后继续。</small>}
+          {!props.projectContextShareAllowed && <small className="optimizer-hint">自动候选生成需要发送项目上下文；请先在设置 → 模型与 API 中授权。</small>}
         </section>
 
         {props.visionPreviewAvailable && <section className="optimizer-vision-card">

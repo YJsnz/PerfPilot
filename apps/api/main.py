@@ -439,7 +439,7 @@ TOOLS = [
     Tool("run_comparison", "Approved isolated benchmark runner", lambda: True,
          supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript", "other"),
          input_types=("saved RunConfig", "project-relative argv"), command_types=("configured baseline/candidate command",),
-         permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         permissions=("build_project", "execute_benchmark"), timeout_seconds=MAX_RUN_SECONDS,
          unavailable_reason=lambda: None, side_effects=("executes the approved command in an isolated project copy",),
          max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
     Tool("profile_cpu", "Python cProfile adapter", lambda: has_tool("python") or has_tool("py"),
@@ -455,7 +455,7 @@ TOOLS = [
          lambda: bool(executable_path("nvcc") and executable_path("compute-sanitizer") and cuda_host_toolchain()[0]),
          supported_languages=("CUDA C++",), input_types=(".cu source files", "project-relative compiler arguments"),
          command_types=("nvcc compile", "Compute Sanitizer run"), platforms=("windows", "linux"),
-         permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         permissions=("build_project", "execute_benchmark"), timeout_seconds=MAX_RUN_SECONDS,
          unavailable_reason=lambda: ("未检测到 nvcc。" if not executable_path("nvcc") else
                                      "未检测到 Compute Sanitizer。" if not executable_path("compute-sanitizer") else
                                      "未检测到 CUDA 主机编译器。"), side_effects=("builds in a disposable project copy",),
@@ -463,13 +463,13 @@ TOOLS = [
     Tool("profile_system", "NVIDIA Nsight Systems", lambda: has_tool("nsys"),
          supported_languages=("native executable", "Python", "CUDA"), input_types=("project-relative argv",),
          command_types=("configured baseline command",), platforms=("windows", "linux"),
-         permissions=("execute_benchmark",), timeout_seconds=MAX_RUN_SECONDS,
+         permissions=("build_project", "execute_benchmark"), timeout_seconds=MAX_RUN_SECONDS,
          unavailable_reason=lambda: "未检测到 Nsight Systems (`nsys`)。", side_effects=("writes a profiler report in a temporary directory",),
          max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
     Tool("profile_kernel", "NVIDIA Nsight Compute", lambda: has_tool("ncu"),
          supported_languages=("CUDA C++",), input_types=("compiled CUDA executable",),
          command_types=("ncu profile command",), platforms=("windows", "linux"),
-         permissions=("execute_benchmark", "gpu_performance_counters"), timeout_seconds=MAX_RUN_SECONDS,
+         permissions=("build_project", "execute_benchmark", "gpu_performance_counters"), timeout_seconds=MAX_RUN_SECONDS,
          unavailable_reason=lambda: "未检测到 Nsight Compute (`ncu`)。", side_effects=("writes profiler output in a temporary directory",),
          max_input_files=33, max_input_bytes=MAX_PROJECT_BYTES),
     Tool("deepseek_gpu_advice", "DeepSeek GPU migration assessment",
@@ -487,14 +487,14 @@ TOOL_CONTRACTS = {
         "retryable": True, "audit_fields": ["project_id", "source_file_count", "scan_timestamp"],
     },
     "run_comparison": {
-        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "performance_status": {"type": "string"}, "correctness_status": {"type": "string"}}},
         "preconditions": ["project_imported", "run_config_saved", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "redacted_command", "execution_approved", "measurement_timestamp"],
     },
     "profile_cpu": {
-        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "hotspots": {"type": "array", "items": {"type": "object"}}}},
         "preconditions": ["project_imported", "run_config_saved", "python_baseline", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
@@ -508,21 +508,21 @@ TOOL_CONTRACTS = {
         "retryable": False, "audit_fields": ["task_id", "redacted_command", "execution_approved", "profile_timestamp"],
     },
     "cuda_sanitize": {
-        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "tool": {"type": "string", "enum": ["memcheck", "racecheck", "initcheck", "synccheck"]}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "tool": {"type": "string", "enum": ["memcheck", "racecheck", "initcheck", "synccheck"]}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "tool": {"type": "string"}, "summary": {"type": "string"}}},
         "preconditions": ["cuda_source_configured", "nvcc_available", "compute_sanitizer_available", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": 33, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "source", "extra_sources", "sanitizer", "execution_approved", "result_status"],
     },
     "profile_kernel": {
-        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "kernel_filter": {"type": "string"}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "input_schema": {"type": "object", "required": ["task_id", "source", "execution_approved"], "properties": {"task_id": {"type": "string"}, "source": {"type": "string", "minLength": 1}, "kernel_filter": {"type": "string"}, "extra_sources": {"type": "array", "items": {"type": "string"}}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "metrics": {"type": "array", "items": {"type": "object"}}, "raw_output": {"type": "string"}}},
         "preconditions": ["cuda_executable_available", "nsight_compute_available", "gpu_performance_counter_permission", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": 33, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "source", "kernel_filter", "execution_approved", "profiler_status"],
     },
     "profile_system": {
-        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "artifact": {"type": ["string", "null"]}, "summary": {"type": "string"}}},
         "preconditions": ["run_config_saved", "nsight_systems_available", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
@@ -668,7 +668,8 @@ DEFAULT_APP_SETTINGS = {
     "skills_installed": {skill.id: skill.kind == "tool" for skill in SKILLS},
     "skills_enabled": {skill.id: skill.kind == "tool" for skill in SKILLS},
     "rag": {"enabled": True, "auto_search": True, "search_limit": 5, "top_k": 4,
-            "chunk_size": 1800, "chunk_overlap": 220},
+            "network_search_allowed": False, "chunk_size": 1800, "chunk_overlap": 220},
+    "privacy": {"share_project_context": False},
     "memory": {"enabled": True, "top_k": 12},
 }
 
@@ -683,6 +684,7 @@ def app_settings() -> dict[str, Any]:
     skills = raw.get("skills_enabled", {}) if isinstance(raw, dict) else {}
     installed = raw.get("skills_installed", {}) if isinstance(raw, dict) else {}
     rag = raw.get("rag", {}) if isinstance(raw, dict) else {}
+    privacy = raw.get("privacy", {}) if isinstance(raw, dict) else {}
     memory = raw.get("memory", {}) if isinstance(raw, dict) else {}
     defaults["agent_actions"].update({key: value for key, value in actions.items() if key in AGENT_ACTIONS and isinstance(value, bool)})
     defaults["skills_enabled"].update({key: value for key, value in skills.items() if key in {skill.id for skill in SKILLS} and isinstance(value, bool)})
@@ -690,6 +692,9 @@ def app_settings() -> dict[str, Any]:
     defaults["skills_enabled"] = {key: value and defaults["skills_installed"][key] for key, value in defaults["skills_enabled"].items()}
     for key, value in rag.items():
         if key in defaults["rag"] and isinstance(value, type(defaults["rag"][key])): defaults["rag"][key] = value
+    if not defaults["rag"]["network_search_allowed"]: defaults["rag"]["auto_search"] = False
+    for key, value in privacy.items():
+        if key in defaults["privacy"] and isinstance(value, bool): defaults["privacy"][key] = value
     for key, value in memory.items():
         if key in defaults["memory"] and isinstance(value, type(defaults["memory"][key])): defaults["memory"][key] = value
     return defaults
@@ -706,15 +711,21 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{field} 配置无效。")
         current[field].update(value)
     current["skills_enabled"] = {key: enabled and current["skills_installed"].get(key, False) for key, enabled in current["skills_enabled"].items()}
+    privacy = payload.get("privacy", {})
+    if not isinstance(privacy, dict) or any(key != "share_project_context" or not isinstance(value, bool)
+                                            for key, value in privacy.items()):
+        raise ValueError("privacy 配置无效；share_project_context 必须是布尔值。")
+    current["privacy"].update(privacy)
     rag = payload.get("rag", {})
     if not isinstance(rag, dict): raise ValueError("rag 配置必须是对象。")
-    for key in ("enabled", "auto_search"):
+    for key in ("enabled", "auto_search", "network_search_allowed"):
         if key in rag and not isinstance(rag[key], bool): raise ValueError(f"rag.{key} 必须是布尔值。")
     bounds = {"search_limit": (1, 10), "top_k": (1, 8), "chunk_size": (500, 8000), "chunk_overlap": (0, 1200)}
     for key, (minimum, maximum) in bounds.items():
         if key in rag and (not isinstance(rag[key], int) or isinstance(rag[key], bool) or not minimum <= rag[key] <= maximum):
             raise ValueError(f"rag.{key} 必须在 {minimum} 到 {maximum} 之间。")
     current["rag"].update({key: value for key, value in rag.items() if key in current["rag"]})
+    if not current["rag"]["network_search_allowed"]: current["rag"]["auto_search"] = False
     memory = payload.get("memory", {})
     if not isinstance(memory, dict): raise ValueError("memory 配置必须是对象。")
     if "enabled" in memory and not isinstance(memory["enabled"], bool): raise ValueError("memory.enabled 必须是布尔值。")
@@ -738,7 +749,7 @@ def settings_payload() -> dict[str, Any]:
                for action in sorted(AGENT_ACTIONS)]
     return {"model": settings["model"], "configured": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
             "agent_actions": settings["agent_actions"], "tools": actions,
-            "skills": skill_catalog(), "skills_enabled": settings["skills_enabled"], "skills_installed": settings["skills_installed"], "rag": settings["rag"], "memory": settings["memory"]}
+            "skills": skill_catalog(), "skills_enabled": settings["skills_enabled"], "skills_installed": settings["skills_installed"], "rag": settings["rag"], "privacy": settings["privacy"], "memory": settings["memory"]}
 
 
 def skill_catalog() -> list[dict[str, Any]]:
@@ -1828,7 +1839,8 @@ def knowledge_sources_for_task(task_id: str) -> list[dict[str, Any]]:
     return sources
 
 
-def search_project_knowledge(task_id: str, query: str, limit: int | None = None) -> dict[str, Any]:
+def search_project_knowledge(task_id: str, query: str, limit: int | None = None,
+                             network_approved: bool = False) -> dict[str, Any]:
     rag = app_settings()["rag"]
     if not rag["enabled"]: raise ValueError("项目知识库已在全面设置中停用。")
     task = task_row(task_id)
@@ -1837,11 +1849,16 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None)
     if len(query) < 3: raise ValueError("请输入至少 3 个字符的检索主题。")
     limit = rag["search_limit"] if limit is None else max(1, min(limit, rag["search_limit"]))
     errors: list[str] = []
-    try:
-        results = search_public_web(query, limit=limit)
-    except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+    network_allowed = rag.get("network_search_allowed", False) or network_approved
+    if network_allowed:
+        try:
+            results = search_public_web(query, limit=limit)
+        except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+            results = []
+            errors.append(f"公网检索不可用：{str(exc)[:160]}")
+    else:
         results = []
-        errors.append(f"公网检索不可用：{str(exc)[:160]}")
+        errors.append("公网检索未授权；本次只检索本地项目与已收录资料。")
     fetched = 0
     def fetch_one(result: dict[str, str]) -> tuple[dict[str, str], str, dict[str, Any]]:
         content, metadata = fetch_public_document(result["url"])
@@ -1864,8 +1881,10 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None)
     project_matches = project_source_matches(task["project_id"], query, limit, task_id=task_id)
     emit(task_id, "knowledge_search_completed", {"query": query, "result_count": len(results), "document_count": fetched,
                                                    "project_match_count": len(project_matches),
+                                                   "network_authorized": network_allowed,
                                                    "summary": f"项目文件匹配 {len(project_matches)} 段；联网检索 {len(results)} 条结果，读取并保存 {fetched} 份公开文档。"})
     return {"query": query, "result_count": len(results), "document_count": fetched, "errors": errors[:5],
+            "network_authorized": network_allowed,
             "documents": knowledge_sources_for_task(task_id), "project_matches": project_matches}
 
 
@@ -1885,6 +1904,8 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
     """Return assistant text and provider label; local guidance remains available without a key."""
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key: return agent_followup(progress), "local_fallback"
+    if not app_settings()["privacy"]["share_project_context"]:
+        return ("本地项目和任务内容尚未获准发送给 DeepSeek。我先按本机已收集的信息继续；如需模型分析，请在设置 → 模型与 API 中开启“允许发送项目与任务上下文”。", "local_fallback")
     task = task_row(task_id)
     if not task: return agent_followup(progress), "local_fallback"
     history = rows("SELECT role,content FROM messages WHERE task_id=? ORDER BY id DESC LIMIT 12", (task_id,))
@@ -2034,6 +2055,8 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                             execution_target: str | None = None) -> dict[str, Any]:
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key: raise ValueError("请先在设置中配置 DeepSeek API Key。")
+    if not app_settings()["privacy"]["share_project_context"]:
+        raise ValueError("候选方案需要把项目源码片段和实验信息发送给 DeepSeek；请先在设置 → 模型与 API 中明确授权。")
     task = task_row(task_id)
     if not task: raise KeyError("task_not_found")
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
@@ -2517,6 +2540,8 @@ finally:
 def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key: raise ValueError("请先在设置中配置 DeepSeek API Key。")
+    if not app_settings()["privacy"]["share_project_context"]:
+        raise ValueError("GPU 迁移评估需要把项目上下文和热点信息发送给 DeepSeek；请先在设置 → 模型与 API 中明确授权。")
     task = task_row(task_id)
     profiles = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
     if not task or not profiles: raise ValueError("请先完成 CPU 热点分析，再评估 GPU 迁移。")
@@ -3508,7 +3533,7 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
     evidence_refs: list[str] = []
     model_source = "local_evidence_router"
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if api_key:
+    if api_key and app_settings()["privacy"]["share_project_context"]:
         evidence_selected_strategy_patch = (local_action == "generate_candidate_patch"
                                             and local_reason.startswith(("I/O 策略有实测辅助指标：", "视觉阶段实测：")))
         actions = ([local_action] if evidence_selected_strategy_patch else
@@ -3544,6 +3569,8 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
             model_source = "deepseek"
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError):
             model_source = "local_evidence_router_fallback"
+    elif api_key:
+        model_source = "local_evidence_router_context_sharing_disabled"
     # Re-evaluate settings and evidence after the model call before persisting its action.
     current_enabled = {item for item, enabled in app_settings()["agent_actions"].items() if enabled}
     current_available = current_enabled & eligible_agent_actions(evidence)
@@ -3687,6 +3714,10 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
         if stage_command:
             errors.extend(f"{stage}: {message}" for message in validate_command(stage_command))
     return errors
+
+
+def requires_build_approval(config: dict[str, Any]) -> bool:
+    return bool(config.get("build_command") or config.get("test_command"))
 
 
 def validate_command(command: Any) -> list[str]:
@@ -4533,7 +4564,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         state.update(execution_target=selected_target, execution_target_recommendation=target["recommended"])
         state.update(stage="knowledge_search")
         write_optimization_state(task_id, state)
-        if app_settings()["rag"]["auto_search"]:
+        rag_settings = app_settings()["rag"]
+        if rag_settings["auto_search"] and rag_settings.get("network_search_allowed", False):
             try:
                 knowledge_result = search_project_knowledge(task_id, automatic_knowledge_query(task_id))
                 state["knowledge_document_count"] = knowledge_result["document_count"]
@@ -4541,7 +4573,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 state["knowledge_document_count"] = 0
                 emit(task_id, "knowledge_search_failed", {"summary": f"外部文档检索未完成，优化流程继续：{str(exc)[:240]}"})
         else:
-            state["knowledge_document_count"] = len(knowledge_sources_for_task(task_id)) if app_settings()["rag"]["enabled"] else 0
+            state["knowledge_document_count"] = len(knowledge_sources_for_task(task_id)) if rag_settings["enabled"] else 0
+            if rag_settings["auto_search"] and not rag_settings.get("network_search_allowed", False):
+                emit(task_id, "knowledge_search_skipped", {"summary": "自动联网搜索未获授权；本轮仅使用本地项目和已收录知识。可在设置 → 知识库与 RAG 中开启。"})
         state.update(stage="baseline")
         write_optimization_state(task_id, state)
         baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config,
@@ -5478,7 +5512,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"execution_target": result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/knowledge/search", path)
             if match:
-                try: result = search_project_knowledge(match.group(1), str(data.get("query", "")))
+                network_approved = data.get("network_approved", False)
+                if not isinstance(network_approved, bool): return self.reply(400, {"error": "network_approved_must_be_boolean"})
+                try: result = search_project_knowledge(match.group(1), str(data.get("query", "")),
+                                                       network_approved=network_approved)
                 except ValueError as exc: return self.reply(400, {"error": str(exc)})
                 except (OSError, urllib.error.URLError, TimeoutError) as exc:
                     emit(match.group(1), "knowledge_search_failed", {"summary": str(exc)[:400]})
@@ -5527,9 +5564,12 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("cuda_sanitize", {"task_id": task_id, "source": data.get("source"),
                                                                     "tool": data.get("tool", "memcheck"),
                                                                     "extra_sources": data.get("extra_sources", []),
-                                                                    "execution_approved": data.get("execution_approved")})
+                                                                    "execution_approved": data.get("execution_approved"),
+                                                                    "build_approved": data.get("build_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "cuda_sanitize", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
+                if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
+                emit(task_id, "build_approved", {"operation": "cuda_sanitize", "summary": "用户单独批准了 CUDA 临时编译；运行 Sanitizer 另需项目运行授权。"})
                 try: result = run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", []))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
@@ -5543,9 +5583,12 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("profile_kernel", {"task_id": task_id, "source": data.get("source"),
                                                                      "kernel_filter": data.get("kernel_filter", ""),
                                                                      "extra_sources": data.get("extra_sources", []),
-                                                                     "execution_approved": data.get("execution_approved")})
+                                                                     "execution_approved": data.get("execution_approved"),
+                                                                     "build_approved": data.get("build_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_kernel", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
+                if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
+                emit(task_id, "build_approved", {"operation": "profile_kernel", "summary": "用户单独批准了 CUDA 临时编译；运行 Kernel Profiler 另需项目运行授权。"})
                 try: result = run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", []))
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
@@ -5556,9 +5599,16 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 task_id = match.group(1)
                 if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
-                tool_errors = validate_tool_input("profile_system", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
+                tool_errors = validate_tool_input("profile_system", {"task_id": task_id, "execution_approved": data.get("execution_approved"),
+                                                                     "build_approved": data.get("build_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_system", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
+                run_config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
+                run_config = json.loads(run_config_rows[0]["config_json"]) if run_config_rows else {}
+                if requires_build_approval(run_config) and data.get("build_approved") is not True:
+                    return self.reply(400, {"error": "explicit_build_approval_required"})
+                if requires_build_approval(run_config):
+                    emit(task_id, "build_approved", {"operation": "profile_system", "summary": "用户单独批准了配置的构建/测试步骤。"})
                 try: result = run_system_profile(task_id)
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
@@ -6036,6 +6086,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not task: return self.reply(404, {"error": "task_not_found"})
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
+                saved_config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
+                saved_config = json.loads(saved_config_rows[0]["config_json"]) if saved_config_rows else {}
+                if requires_build_approval(saved_config) and data.get("build_approved") is not True:
+                    return self.reply(400, {"error": "explicit_build_approval_required"})
+                if requires_build_approval(saved_config):
+                    emit(task_id, "build_approved", {"operation": "run_comparison", "summary": "用户单独批准了配置的构建/测试步骤。"})
                 with LOCK:
                     if task_id in ACTIVE_RUNS: return self.reply(409, {"error": "task_already_running"})
                     ACTIVE_RUNS.add(task_id)
@@ -6043,6 +6099,8 @@ class Handler(BaseHTTPRequestHandler):
                     saved = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
                     if not saved: return self.reply(409, {"error": "run_config_required"})
                     config = json.loads(saved[0]["config_json"])
+                    if requires_build_approval(config) and data.get("build_approved") is not True:
+                        return self.reply(400, {"error": "explicit_build_approval_required"})
                     baseline_command, candidate_command = config["baseline_command"], config["candidate_command"]
                     base_errors = validate_run_config({**config, "command": baseline_command})
                     candidate_errors = validate_run_config({**config, "command": candidate_command})
@@ -6139,11 +6197,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not task: return self.reply(404, {"error": "task_not_found"})
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
+                if not app_settings()["privacy"]["share_project_context"]:
+                    return self.reply(409, {"error": "project_context_sharing_not_authorized",
+                                            "detail": "自动候选生成需要向 DeepSeek 发送项目与实验上下文；请在设置中单独授权。"})
                 if task["status"] not in {"PLAN_REVIEW", "FINAL_REVIEW"}:
                     return self.reply(409, {"error": "start_build_before_optimizing"})
                 config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
                 if not config_rows: return self.reply(409, {"error": "run_config_required"})
                 config = json.loads(config_rows[0]["config_json"])
+                if requires_build_approval(config) and data.get("build_approved") is not True:
+                    return self.reply(400, {"error": "explicit_build_approval_required"})
+                if requires_build_approval(config):
+                    emit(task_id, "build_approved", {"operation": "optimization", "summary": "用户单独批准了本轮自动优化中的构建/测试步骤。"})
                 errors = validate_run_config({**config, "command": config.get("baseline_command")})
                 if errors: return self.reply(400, {"error": "invalid_run_config", "details": errors})
                 try:

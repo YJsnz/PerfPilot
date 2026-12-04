@@ -10,7 +10,8 @@ export type SettingsCapabilities = {
   skills: { id: string; name: string; description: string; tools: string[]; preconditions: string[]; enabled: boolean; installed: boolean; available: boolean; missing_tools: string[]; category?: string; kind?: string }[]
   skills_enabled: Record<string, boolean>
   skills_installed: Record<string, boolean>
-  rag: { enabled: boolean; auto_search: boolean; search_limit: number; top_k: number; chunk_size: number; chunk_overlap: number }
+  rag: { enabled: boolean; auto_search: boolean; network_search_allowed: boolean; search_limit: number; top_k: number; chunk_size: number; chunk_overlap: number }
+  privacy: { share_project_context: boolean }
   memory: { enabled: boolean; top_k: number }
 }
 
@@ -43,9 +44,9 @@ const sections = [
   { id: 'safety', label: '执行与安全', icon: ShieldCheck },
 ] as const
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean }) {
   return <label className="settings-toggle" aria-label={label}>
-    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)}/>
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} disabled={disabled}/>
     <span className="settings-toggle-track"><i/></span>
   </label>
 }
@@ -91,12 +92,13 @@ export default function SettingsCenter(props: Props) {
             {section === 'model' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Sparkles size={17}/></span><div><h3>模型与 API</h3><p>配置用于对话、规划和候选方案生成的模型。</p></div></div>
               <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? 'DeepSeek 已连接配置' : '尚未配置模型 API'}</b><small>{config.configured ? `当前模型：${config.model}` : '填写 API Key 后可启用模型规划'}</small></div><Button variant="secondary" size="compact" className="settings-test-button" onClick={props.onTest} disabled={props.settingsBusy || !config.configured}>{props.settingsBusy ? '验证中…' : '测试连接'}</Button></div>
+              <div className="settings-preference-row"><div><b>允许发送项目与任务上下文</b><small>授权后，聊天、规划、Patch 与 GPU 评估可将相关源码片段、需求、实验数据和对话发送给 DeepSeek。默认关闭，可随时撤销。</small></div><Toggle label="允许向 DeepSeek 发送项目和任务上下文" checked={config.privacy.share_project_context} onChange={value => props.onUpdate({ ...config, privacy: { ...config.privacy, share_project_context: value } })}/></div>
               <label className="settings-field">API Key<input type="password" autoComplete="new-password" value={props.apiKeyDraft} onChange={event => props.setApiKeyDraft(event.target.value)} placeholder={config.configured ? '密钥已保存在本机；输入新密钥可替换' : '粘贴 DeepSeek API Key'}/><small>密钥写入本地 API 的忽略文件，不会返回到界面。</small></label>
               <label className="settings-field">模型<select value={config.model} onChange={event => props.onUpdate({ ...config, model: event.target.value })}><option value="deepseek-flash">DeepSeek Flash · 快速任务规划</option><option value="deepseek-v4-pro">DeepSeek V4 Pro · 复杂分析</option></select></label>
             </div>}
             {section === 'tools' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Wrench size={17}/></span><div><h3>Agent 工具调用</h3><p>控制 Agent 可以建议和发起哪些动作；设备工具是否可用仍由本机探测决定。</p></div></div>
-              <div className="settings-info-banner"><LockKeyhole size={15}/>所有会执行项目代码的工具仍需要运行授权，并在隔离副本内执行。</div>
+              <div className="settings-info-banner"><LockKeyhole size={15}/>构建/测试与运行项目代码由工作台分开授权；启用工具只允许 Agent 提议动作，不会自动授予权限。</div>
               <div className="settings-capability-list">{config.tools.map(tool => <article className="settings-capability-row" key={tool.id}><div className="settings-capability-icon"><Cpu size={15}/></div><div className="settings-capability-copy"><b>{tool.name}</b><small>{tool.description}</small><code>{tool.id}</code></div><div className="settings-capability-meta">{tool.approval_required && <span>需运行授权</span>}<Toggle label={`启用${tool.name}`} checked={config.agent_actions[tool.id] ?? tool.enabled} onChange={enabled => props.onUpdate({ ...config, agent_actions: { ...config.agent_actions, [tool.id]: enabled } })}/></div></article>)}</div>
             </div>}
             {section === 'skills' && <div className="settings-section">
@@ -107,7 +109,8 @@ export default function SettingsCenter(props: Props) {
             {section === 'rag' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><BookOpen size={17}/></span><div><h3>知识库与 RAG</h3><p>设定联网检索、项目资料切片和 Agent 取回上下文的范围。</p></div></div>
               <div className="settings-preference-row"><div><b>启用项目知识库</b><small>让对话、规划与候选生成检索已保存资料。</small></div><Toggle label="启用项目知识库" checked={config.rag.enabled} onChange={value => updateRag('enabled', value)}/></div>
-              <div className="settings-preference-row"><div><b>优化时自动联网搜索</b><small>开始自动优化时搜索并保存公开技术资料。</small></div><Toggle label="优化时自动联网搜索" checked={config.rag.auto_search} onChange={value => updateRag('auto_search', value)}/></div>
+              <div className="settings-preference-row"><div><b>允许自动公网搜索</b><small>授权 PerfPilot 在自动优化期间发送检索主题并读取公开网页；默认关闭。</small></div><Toggle label="允许自动公网搜索" checked={config.rag.network_search_allowed} onChange={value => updateRag('network_search_allowed', value)}/></div>
+              <div className="settings-preference-row"><div><b>优化时自动联网搜索</b><small>{config.rag.network_search_allowed ? '开始自动优化时搜索并保存公开技术资料。' : '需先开启上方的公网搜索授权。手动点击联网搜索会单独授权该次请求。'}</small></div><Toggle label="优化时自动联网搜索" checked={config.rag.auto_search} onChange={value => updateRag('auto_search', value)} disabled={!config.rag.network_search_allowed}/></div>
               <div className="settings-number-grid">
                 <label className="settings-field">每次联网搜索结果<input type="number" min={1} max={10} value={config.rag.search_limit} onChange={event => updateRag('search_limit', Number(event.target.value))}/><small>范围：1–10</small></label>
                 <label className="settings-field">每次取回资料数<input type="number" min={1} max={8} value={config.rag.top_k} onChange={event => updateRag('top_k', Number(event.target.value))}/><small>范围：1–8</small></label>
@@ -117,8 +120,8 @@ export default function SettingsCenter(props: Props) {
             </div>}
             {section === 'safety' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><ShieldCheck size={17}/></span><div><h3>执行与安全</h3><p>本地代码运行和项目数据处理的固定保护规则。</p></div></div>
-              <div className="settings-safety-list"><article><Check size={16}/><div><b>运行项目命令前需授权</b><small>Agent 的工具建议不能绕过界面授权。</small></div><span>始终启用</span></article><article><Check size={16}/><div><b>在隔离项目副本中实验</b><small>候选修改不会覆盖导入的原始项目。</small></div><span>始终启用</span></article><article><Check size={16}/><div><b>排除密钥和敏感文件</b><small>导入快照与文件上下文过滤常见凭据文件。</small></div><span>始终启用</span></article></div>
-              <p className="settings-safety-note">这些保护项不可在设置中关闭。工具调用和 Skill 的开关不会授予额外的本机权限。</p>
+              <div className="settings-safety-list"><article><Check size={16}/><div><b>只读项目分析</b><small>仅在用户导入项目后读取受限快照；扫描不会执行代码。</small></div><span>导入时触发</span></article><article><Check size={16}/><div><b>发送给云端模型</b><small>源码/任务上下文由“模型与 API”中的独立授权控制，默认关闭。</small></div><span>单独授权</span></article><article><Check size={16}/><div><b>公网搜索</b><small>手动搜索按次授权；自动搜索必须在 RAG 设置中启用公网许可。</small></div><span>单独授权</span></article><article><Check size={16}/><div><b>构建/测试与运行</b><small>工作台分别请求批准；配置变化会撤销相关授权。</small></div><span>逐项批准</span></article><article><Check size={16}/><div><b>写入候选代码</b><small>每个 Patch 都需要独立审查和明确应用确认，原始导入快照保持不变。</small></div><span>逐次批准</span></article></div>
+              <p className="settings-safety-note">工作目录隔离用于保护原始快照，不是操作系统安全沙箱；获批的代码仍以当前用户权限运行。启用 Tool 或 Skill 不会授予额外权限。</p>
             </div>}
             {section === 'memory' && <div className="settings-section memory-settings">
               <div className="settings-section-title"><span className="settings-section-icon"><Brain size={17}/></span><div><h3>长期记忆</h3><p>只保存你明确指定的偏好与项目决策，并在后续相关对话中带入上下文。</p></div></div>
