@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Activity, ArrowLeft, Check, CircleHelp, LoaderCircle, Plus, Search, TriangleAlert, X } from 'lucide-react'
 import Button, { IconButton } from './primitives/Button'
+import GlobalSearch from './GlobalSearch'
 
 const variants = ['primary', 'secondary', 'quiet', 'danger'] as const
 
@@ -8,6 +9,7 @@ export default function ComponentGallery() {
   const [notice, setNotice] = useState('')
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
 
   return <main className="component-gallery">
     <header className="component-gallery-header">
@@ -55,6 +57,12 @@ export default function ComponentGallery() {
       <div className="component-gallery-card component-gallery-loading"><LoaderCircle size={17} className="component-gallery-spin"/><span>加载预览状态</span><Button size="compact" loading={busy} onClick={() => { setBusy(true); window.setTimeout(() => setBusy(false), 900) }}>{busy ? '正在加载…' : '演示加载状态'}</Button></div>
     </section>
 
+    <section className="component-gallery-section">
+      <div className="component-gallery-title"><div><span>04 · COMMAND PALETTE</span><h2>项目与任务搜索</h2></div><p>复用应用内命令面板，预览输入筛选、键盘选中、焦点管理与无结果状态。以下均为演示记录。</p></div>
+      <div className="component-gallery-card component-gallery-loading"><Search size={17}/><span>示例数据：两个本地项目与两个任务</span><Button size="compact" leadingIcon={<Search size={14}/>} onClick={() => setSearchOpen(true)}>打开搜索面板</Button></div>
+    </section>
+
     <footer className="component-gallery-footer">预览路由 <code>/component-preview</code> · 设计 Token 来源 <code>design-tokens.css</code></footer>
+    <GlobalSearch open={searchOpen} projects={[{ id: 'demo-sobel', name: 'vision-sobel' }, { id: 'demo-armor', name: 'vision-armor' }]} tasks={[{ id: 'demo-task-1', project_id: 'demo-sobel', status: 'FINAL_REVIEW', created_at: '', goal_json: JSON.stringify({ user_goal: '优化 Sobel 边缘检测的端到端耗时' }) }, { id: 'demo-task-2', project_id: 'demo-armor', status: 'PLAN_REVIEW', created_at: '', goal_json: JSON.stringify({ user_goal: '比较 ONNX 视觉推理的 CPU 与 CUDA 路线' }) }]} onClose={() => setSearchOpen(false)} onSelectProject={project => setNotice(`示例选择项目：${project.name}`)} onSelectTask={task => setNotice(`示例打开任务：${task.id}`)}/>
   </main>
 }
