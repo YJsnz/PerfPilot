@@ -600,6 +600,11 @@ TOOLS = [
          unavailable_reason=lambda: "未检测到 python 或 py 可执行程序。",
          side_effects=("executes the built-in preview command in a disposable project copy and caches the generated video",),
          max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("apply_trial_patch", "Apply a validated optimization diff to an isolated trial copy", lambda: True,
+         supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript"),
+         input_types=("validated model diff", "isolated trial snapshot"), permissions=("execution_approved", "isolated_candidate_write"),
+         timeout_seconds=30, side_effects=("writes only a disposable optimization trial copy",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 TOOL_CONTRACTS = {
@@ -708,6 +713,14 @@ TOOL_CONTRACTS = {
         "preconditions": ["task_is_builtin_vision_project", "preview_source_available", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": 300, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "device", "cached", "duration_ms", "result_status"],
+    },
+    "apply_trial_patch": {
+        "input_schema": {"type": "object", "required": ["task_id", "execution_approved", "patch_validated"], "properties": {
+            "task_id": {"type": "string", "minLength": 1}, "execution_approved": {"type": "boolean"}, "patch_validated": {"type": "boolean", "enum": [True]}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["candidate_files"], "properties": {"candidate_files": {"type": "array", "items": {"type": "string"}}}},
+        "preconditions": ["autonomous_run_execution_approved", "diff_validated_against_source", "isolated_trial_not_exists"],
+        "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "execution_approved", "candidate_files"],
     },
 }
 
@@ -5282,6 +5295,43 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
     return changed_files
 
 
+def run_optimizer_tool(task_id: str, tool_id: str, operation: Callable[[], Any],
+                      input_payload: dict[str, Any], approvals: dict[str, bool] | None = None) -> Any:
+    """Trace an allow-listed tool invoked inside the autonomous Worker."""
+    operation_id = uuid.uuid4().hex[:12]
+    started = time.monotonic()
+    approval_state = {key: value for key, value in (approvals or {}).items()
+                      if key in {"execution_approved", "build_approved"} and isinstance(value, bool)}
+    try:
+        if tool_id not in TOOL_MAP:
+            raise ValueError("optimizer_tool_not_registered")
+        input_errors = validate_tool_input(tool_id, input_payload)
+        if input_errors:
+            raise ValueError("invalid_optimizer_tool_input: " + "; ".join(input_errors))
+        emit(task_id, "tool_operation_started", {"operation_id": operation_id, "operation": tool_id,
+                                                  "tool_id": tool_id, "approvals": approval_state,
+                                                  "summary": f"{tool_id} 已开始。"})
+        result = operation()
+        output_errors = validate_tool_output(tool_id, result)
+        if output_errors:
+            raise ValueError("optimizer_tool_output_contract_violation: " + "; ".join(output_errors))
+    except Exception as exc:
+        try:
+            emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "operation": tool_id,
+                                                     "tool_id": tool_id, "approvals": approval_state,
+                                                     "error_type": type(exc).__name__,
+                                                     "duration_ms": round((time.monotonic() - started) * 1000),
+                                                     "summary": f"{tool_id} 失败；详情由任务迭代记录提供。"})
+        except Exception:
+            pass
+        raise
+    emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "operation": tool_id,
+                                                "tool_id": tool_id, "approvals": approval_state,
+                                                "duration_ms": round((time.monotonic() - started) * 1000),
+                                                "summary": f"{tool_id} 已完成。"})
+    return result
+
+
 def autonomous_optimization_worker(task_id: str) -> None:
     state = read_optimization_state(task_id) or {}
     cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
@@ -5407,7 +5457,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         profile = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
         if not profile and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}:
             try:
-                run_cpu_profile(task_id, cancel_event=cancel_event)
+                run_optimizer_tool(task_id, "profile_cpu", lambda: run_cpu_profile(task_id, cancel_event=cancel_event),
+                                   {"task_id": task_id, "execution_approved": True}, {"execution_approved": True})
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 emit(task_id, "cpu_profile_skipped", {"summary": f"CPU 热点采集未完成，继续执行正确性与耗时验证。{str(exc)[:240]}"})
             if cancellation_requested():
@@ -5508,7 +5559,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                         "summary": unavailable or "候选 Patch 生成工具当前不可用。",
                         "status": "tool_unavailable", "median": None, "improvement_percent": None,
                         "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
-                        "execution_trace": [{"step": "候选生成", "tool": "model_provider.complete", "status": "unavailable",
+                        "execution_trace": [{"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal", "status": "unavailable",
                                              "detail": "工具未启用或当前不可用；未生成 Patch、未运行 Runner。"}]}
                 state["iterations"].append(item)
                 state.update(stop_reason="tool_unavailable", error=item["summary"])
@@ -5517,8 +5568,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 break
             generation_trace = []
             try:
-                proposal = generate_patch_proposal(task_id, best_root, execution_target=selected_target)
-                generation_trace.append({"step": "候选生成", "tool": "model_provider.complete", "status": "completed",
+                proposal = run_optimizer_tool(task_id, "generate_patch_proposal",
+                                              lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target),
+                                              {"task_id": task_id}, {"execution_approved": True})
+                generation_trace.append({"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal", "status": "completed",
                                          "detail": model_provider_state().get("provider", "configured_model")})
                 if cancellation_requested():
                     item = {"iteration": current_iteration, "title": proposal.get("title", "候选生成已取消"),
@@ -5547,15 +5600,19 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     emit(task_id, "optimization_iteration_completed", item)
                     break
                 trial_root = CANDIDATES / f"{task_id}-trial-{uuid.uuid4().hex}"
-                changed_files = apply_trial_patch(best_root, trial_root, proposal["unified_diff"])
-                generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "status": "completed",
+                changed_files = run_optimizer_tool(task_id, "apply_trial_patch",
+                                                   lambda: {"candidate_files": apply_trial_patch(best_root, trial_root, proposal["unified_diff"])},
+                                                   {"task_id": task_id, "execution_approved": True, "patch_validated": True},
+                                                   {"execution_approved": True})["candidate_files"]
+                generation_trace.append({"step": "Patch 应用", "tool": "apply_trial_patch", "tool_id": "apply_trial_patch", "status": "completed",
                                          "detail": ", ".join(changed_files)})
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 item = {"iteration": current_iteration, "title": "候选生成失败", "summary": str(exc)[:500],
                         "status": "generation_failed", "median": None, "improvement_percent": None,
                         "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
                         "execution_trace": generation_trace + [{"step": "候选生成" if not generation_trace else "Patch 校验与应用",
-                                                                 "tool": "model_provider.complete" if not generation_trace else "apply_trial_patch",
+                                                                 "tool": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
+                                                                 "tool_id": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
                                                                  "status": "failed", "detail": type(exc).__name__}]}
                 state["iterations"].append(item)
                 state.update(stage="generating_candidate", generation_failures=int(state.get("generation_failures", 0)) + 1)
