@@ -97,6 +97,7 @@ LOCK = threading.Lock()
 OPTIMIZER_LOCK = threading.Lock()
 ACTIVE_OPTIMIZERS: set[str] = set()
 OPTIMIZER_CANCEL_EVENTS: dict[str, threading.Event] = {}
+OPTIMIZER_PAUSE_EVENTS: dict[str, threading.Event] = {}
 
 
 def now() -> str:
@@ -5051,9 +5052,31 @@ def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) ->
 def autonomous_optimization_worker(task_id: str) -> None:
     state = read_optimization_state(task_id) or {}
     cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
+    pause_event = OPTIMIZER_PAUSE_EVENTS.get(task_id)
 
     def cancellation_requested() -> bool:
         return bool(cancel_event and cancel_event.is_set())
+
+    def pause_at_checkpoint(resume_stage: str) -> bool:
+        if not pause_event or not pause_event.is_set():
+            return not cancellation_requested()
+        state.update(status="paused", stage="paused", resume_stage=resume_stage,
+                     pause_requested=True)
+        write_optimization_state(task_id, state)
+        emit(task_id, "optimization_paused", {"resume_stage": resume_stage,
+             "summary": "已在安全检查点暂停；正在执行的命令或模型请求已结束，当前最佳版本与实验记录均已保留。"})
+        while pause_event.is_set() and not cancellation_requested():
+            if cancel_event:
+                cancel_event.wait(0.25)
+            else:
+                threading.Event().wait(0.25)
+        if cancellation_requested():
+            return False
+        state.update(status="running", stage=resume_stage, pause_requested=False)
+        write_optimization_state(task_id, state)
+        emit(task_id, "optimization_resumed", {"resume_stage": resume_stage,
+             "summary": "自动优化已从安全检查点恢复。"})
+        return True
 
     def finish_cancelled() -> None:
         state.update(status="cancelled", stage="cancelled", stop_reason="user_cancelled", error=None)
@@ -5070,6 +5093,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
         with OPTIMIZER_LOCK:
             ACTIVE_OPTIMIZERS.discard(task_id)
             OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
+            OPTIMIZER_PAUSE_EVENTS.pop(task_id, None)
         return
     source_root = Path(project["source"])
     config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
@@ -5079,6 +5103,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
         with OPTIMIZER_LOCK:
             ACTIVE_OPTIMIZERS.discard(task_id)
             OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
+            OPTIMIZER_PAUSE_EVENTS.pop(task_id, None)
         return
     config = json.loads(config_rows[0]["config_json"])
     config["warmup_runs"] = int(state.get("warmup_runs", config.get("warmup_runs", 1)))
@@ -5104,6 +5129,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
         state.update(execution_target=selected_target, execution_target_recommendation=target["recommended"])
         state.update(stage="knowledge_search")
         write_optimization_state(task_id, state)
+        if not pause_at_checkpoint("knowledge_search"):
+            finish_cancelled()
+            return
         rag_settings = app_settings()["rag"]
         if rag_settings["auto_search"] and rag_settings.get("network_search_allowed", False):
             try:
@@ -5118,6 +5146,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 emit(task_id, "knowledge_search_skipped", {"summary": "自动联网搜索未获授权；本轮仅使用本地项目和已收录知识。可在设置 → 知识库与 RAG 中开启。"})
         state.update(stage="baseline")
         write_optimization_state(task_id, state)
+        if not pause_at_checkpoint("baseline"):
+            finish_cancelled()
+            return
         baseline = measure(task_id, "baseline", config["baseline_command"], source_root, config,
                            cancel_event=cancel_event)
         if baseline.get("cancelled"):
@@ -5149,6 +5180,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
             if cancellation_requested():
                 finish_cancelled()
                 return
+        if not pause_at_checkpoint("generating_candidate"):
+            finish_cancelled()
+            return
         best_root_path = candidate_root(task_id)
         proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
         starting_proposal = json.loads(proposal_rows[0]["proposal_json"]) if proposal_rows else None
@@ -5226,6 +5260,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
             emit(task_id, "optimization_iteration_completed", item)
         while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence", "environment_drift"} and not cancellation_requested():
             current_iteration += 1
+            if not pause_at_checkpoint("generating_candidate"):
+                finish_cancelled()
+                return
             state.update(status="running", stage="generating_candidate", iteration=current_iteration,
                          no_improvement=no_improvement)
             write_optimization_state(task_id, state)
@@ -5249,6 +5286,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     state["stop_reason"] = "user_cancelled"
                     write_optimization_state(task_id, state)
                     break
+                if not pause_at_checkpoint("generating_candidate"):
+                    finish_cancelled()
+                    return
                 if not proposal["unified_diff"].strip():
                     item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
                             "status": "no_safe_change", "median": None, "improvement_percent": None,
@@ -5354,6 +5394,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
             if constraint_violation or environment_drift or evidence_insufficient: break
+        if not pause_at_checkpoint("complete"):
+            finish_cancelled()
+            return
         cancelled = cancellation_requested() or state.get("stop_reason") == "user_cancelled"
         if cancelled:
             state["stop_reason"] = "user_cancelled"
@@ -5397,6 +5440,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
         with OPTIMIZER_LOCK:
             ACTIVE_OPTIMIZERS.discard(task_id)
             OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
+            OPTIMIZER_PAUSE_EVENTS.pop(task_id, None)
 
 
 def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
@@ -5431,6 +5475,7 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
         write_optimization_state(task_id, state)
         ACTIVE_OPTIMIZERS.add(task_id)
         OPTIMIZER_CANCEL_EVENTS[task_id] = threading.Event()
+        OPTIMIZER_PAUSE_EVENTS[task_id] = threading.Event()
         thread = threading.Thread(target=autonomous_optimization_worker, args=(task_id,), daemon=True,
                                   name=f"optimizer-{task_id[:8]}")
         thread.start()
@@ -5442,12 +5487,49 @@ def request_optimization_cancel(task_id: str) -> dict[str, Any]:
     with OPTIMIZER_LOCK:
         state = read_optimization_state(task_id)
         cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
-        if not state or state.get("status") not in {"queued", "running"} or not cancel_event:
+        if not state or state.get("status") not in {"queued", "running", "pausing", "paused"} or not cancel_event:
             raise ValueError("自动优化任务当前没有可取消的运行。")
+        pause_event = OPTIMIZER_PAUSE_EVENTS.get(task_id)
+        if pause_event: pause_event.clear()
         cancel_event.set()
         state["cancel_requested"] = True
         write_optimization_state(task_id, state)
     emit(task_id, "optimization_cancel_requested", {"summary": "已收到取消请求；Runner 将终止当前实验进程并保留当前最佳版本。"})
+    return state
+
+
+def request_optimization_pause(task_id: str) -> dict[str, Any]:
+    with OPTIMIZER_LOCK:
+        state = read_optimization_state(task_id)
+        pause_event = OPTIMIZER_PAUSE_EVENTS.get(task_id)
+        if not state or state.get("status") not in {"queued", "running"} or not pause_event:
+            raise ValueError("自动优化当前没有可暂停的运行。")
+        if pause_event.is_set():
+            raise ValueError("自动优化已收到暂停请求。")
+        pause_event.set()
+        state.update(status="pausing", pause_requested=True)
+        write_optimization_state(task_id, state)
+    emit(task_id, "optimization_pause_requested", {"summary": "已收到暂停请求；当前运行步骤完成后会在安全检查点暂停。"})
+    return state
+
+
+def request_optimization_resume(task_id: str) -> dict[str, Any]:
+    with OPTIMIZER_LOCK:
+        state = read_optimization_state(task_id)
+        pause_event = OPTIMIZER_PAUSE_EVENTS.get(task_id)
+        if not state or state.get("status") not in {"pausing", "paused"} or not pause_event or not pause_event.is_set():
+            raise ValueError("自动优化当前没有可恢复的暂停任务。")
+        pause_event.clear()
+        if state.get("status") == "paused":
+            state.update(status="running", stage=state.get("resume_stage") or "generating_candidate",
+                         pause_requested=False)
+        else:
+            # The Worker may not have reached its checkpoint yet. Clear the
+            # pending state immediately so the UI and subsequent checkpoints
+            # do not remain stuck in `pausing` after the user revokes the pause.
+            state.update(status="running", pause_requested=False)
+        write_optimization_state(task_id, state)
+    emit(task_id, "optimization_resume_requested", {"summary": "已收到恢复请求；Runner 将从当前安全检查点继续。"})
     return state
 
 
@@ -6794,6 +6876,24 @@ class Handler(BaseHTTPRequestHandler):
                     state = request_optimization_cancel(task_id)
                 except ValueError as exc:
                     return self.reply(409, {"error": "optimization_not_running", "message": str(exc)})
+                return self.reply(202, {"task_id": task_id, "optimization": state})
+            pause_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/pause", path)
+            if pause_match:
+                task_id = pause_match.group(1)
+                if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                try:
+                    state = request_optimization_pause(task_id)
+                except ValueError as exc:
+                    return self.reply(409, {"error": "optimization_not_pauseable", "message": str(exc)})
+                return self.reply(202, {"task_id": task_id, "optimization": state})
+            resume_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/resume", path)
+            if resume_match:
+                task_id = resume_match.group(1)
+                if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
+                try:
+                    state = request_optimization_resume(task_id)
+                except ValueError as exc:
+                    return self.reply(409, {"error": "optimization_not_resumable", "message": str(exc)})
                 return self.reply(202, {"task_id": task_id, "optimization": state})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/start", path)
             if match:

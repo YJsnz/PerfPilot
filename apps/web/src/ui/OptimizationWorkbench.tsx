@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
-import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Pause, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
 type PatchProposal = { title: string; summary: string; unified_diff: string; changed_files: string[]; technique?: string | null; knowledge_sources?: { title: string; url: string; source_kind?: string; path?: string | null; line_start?: number | null; line_end?: number | null }[] }
@@ -9,7 +9,7 @@ type Iteration = { iteration: number; title: string; summary: string; hypothesis
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
 type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
-type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
+type OptimizationState = { status: 'queued' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed' | 'cancelled'; stage: string; resume_stage?: string; pause_requested?: boolean; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string; source_kind?: string; path?: string; line_start?: number; line_end?: number; metadata?: { published_at?: string; modified_at?: string; version_hint?: string; license_hint?: string; technology_versions?: string[]; verification?: string; applicability?: { technology: string; page_version: string; status: string; detail: string }[] } }
 
@@ -84,6 +84,8 @@ type Props = {
   runnerBusy: boolean
   onStartOptimization: () => void
   onCancelOptimization: () => void
+  onPauseOptimization: () => void
+  onResumeOptimization: () => void
   onSaveConfig: () => void
   onGeneratePatch: () => void
   onRollback: () => void
@@ -101,7 +103,7 @@ type Props = {
 
 const stages: Record<string, string> = {
   queued: '准备 Runner', knowledge_search: '检索项目资料', baseline: '采集基线', profiling: '分析热点',
-  generating_candidate: '生成候选', measuring_candidate: '验证与测量',
+  generating_candidate: '生成候选', measuring_candidate: '验证与测量', paused: '已在安全检查点暂停',
   complete: '迭代完成', failed: '需要处理'
 }
 
@@ -129,11 +131,11 @@ function iterationMetricResults(item: Iteration, experiments: any[], secondaryOb
 }
 const techniqueLabels: Record<string, string> = { algorithm_change: '算法与复杂度', cpu_optimization: 'CPU 与并行', gpu_offloading: 'GPU 迁移', cuda_kernel: 'CUDA Kernel', memory_optimization: '内存与布局', io_optimization: 'I/O 与流水线' }
 const agentActionLabels: Record<string, string> = { configure_run: '配置运行入口', run_comparison: '运行基线与候选', profile_cpu: '采集 CPU 热点', profile_memory: '采集内存快照', gpu_migration_assessment: '评估 GPU 迁移', cuda_correctness_debug: '运行 CUDA 正确性检查', cuda_kernel_profiling: '采集 Kernel 指标', pipeline_profiling: '采集系统时间线', generate_candidate_patch: '生成候选 Patch', review_results: '复核实验结果', request_more_evidence: '补充需求证据' }
-const taskActivityLabels: Record<string, string> = { agent_plan_created: 'Agent 计划已生成', optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_iteration_completed: '候选迭代已完成', optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过', memory_profile_completed: '内存快照采集完成', gpu_migration_assessed: 'GPU 路线评估完成', cuda_profile_completed: 'CUDA Kernel 采集完成', cuda_sanitizer_completed: 'CUDA 正确性检查完成', system_profile_completed: '系统时间线采集完成', knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', patch_proposed: '候选 Patch 已生成', patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: '候选 Patch 生成失败', preflight_completed: '构建/测试预检完成', preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准' }
+const taskActivityLabels: Record<string, string> = { agent_plan_created: 'Agent 计划已生成', optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_pause_requested: '已请求在安全点暂停', optimization_paused: '自动优化已暂停', optimization_resume_requested: '已请求恢复优化', optimization_resumed: '自动优化已恢复', optimization_iteration_completed: '候选迭代已完成', optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过', memory_profile_completed: '内存快照采集完成', gpu_migration_assessed: 'GPU 路线评估完成', cuda_profile_completed: 'CUDA Kernel 采集完成', cuda_sanitizer_completed: 'CUDA 正确性检查完成', system_profile_completed: '系统时间线采集完成', knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', patch_proposed: '候选 Patch 已生成', patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: 'Patch 生成失败', preflight_completed: '构建/测试预检完成', preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准' }
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
-  const active = optimization?.status === 'queued' || optimization?.status === 'running'
+  const active = ['queued', 'running', 'pausing', 'paused'].includes(optimization?.status || '')
   const terminal = optimization?.status === 'complete' || optimization?.status === 'failed' || optimization?.status === 'cancelled'
   const generationFailedTwice = optimization?.iterations?.slice(-2).length === 2 && optimization.iterations.slice(-2).every(item => item.status === 'generation_failed')
   const best = optimization?.best_median
@@ -199,7 +201,7 @@ export default function OptimizationWorkbench(props: Props) {
       </div>
       <div className="optimizer-header-actions">
         <span className={`optimizer-status ${active ? 'is-running' : terminal ? optimization?.status : ''}`}>
-          <i/>{active ? '自动迭代中' : terminal ? optimization?.status === 'complete' ? '已完成' : '已停止' : '等待开始'}
+          <i/>{optimization?.status === 'paused' ? '已暂停' : optimization?.status === 'pausing' ? '暂停请求中' : active ? '自动迭代中' : terminal ? optimization?.status === 'complete' ? '已完成' : '已停止' : '等待开始'}
         </span>
         <button className="optimizer-icon-button optimizer-project-export" onClick={props.onExportProject} disabled={active || props.exportProjectBusy} title={active ? '自动迭代结束后可导出当前最佳项目' : '打包完整项目源码、目录结构和配置'}><Package size={16}/><span>{props.exportProjectBusy ? '正在打包…' : '导出完整项目'}</span></button>
         <button className="optimizer-icon-button" onClick={props.onExport} title="导出任务报告"><ArrowDownToLine size={17}/><span>导出报告</span></button>
@@ -396,7 +398,7 @@ export default function OptimizationWorkbench(props: Props) {
           <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、至少 {sampleBudget} 次测量，CV 高于 {props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 {adaptiveExtraBudget} 次。你不需要提供测量结果。</p>
           {props.buildApprovalRequired && <label className="optimizer-approval"><input type="checkbox" checked={props.buildApproved} onChange={e => props.setBuildApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机构建与测试</b><small>允许执行上方配置的构建/测试命令；CUDA Lab 还会编译选定的 .cu 文件。</small></span></label>}
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准运行项目代码</b><small>允许本轮在临时项目副本中执行基线、候选或分析命令；这不是操作系统安全沙箱。</small></span></label>
-          {active ? <Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止自动优化'}</Button> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} loading={props.runnerBusy} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed}>
+          {active ? <div className="optimizer-control-actions">{optimization?.status === 'paused' || optimization?.status === 'pausing' ? <Button variant="secondary" className="optimizer-resume" leadingIcon={<Play size={14}/>} onClick={props.onResumeOptimization} disabled={props.runnerBusy}>{optimization?.status === 'pausing' ? '撤销暂停' : '继续优化'}</Button> : <Button variant="secondary" className="optimizer-pause" leadingIcon={<Pause size={14}/>} onClick={props.onPauseOptimization} disabled={props.runnerBusy || optimization?.pause_requested}>暂停</Button>}<Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止'}</Button></div> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} loading={props.runnerBusy} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed}>
             {props.runnerBusy ? '正在启动…' : <>{terminal ? '重新开始自动优化' : '批准并开始自动优化'}<ArrowRight size={16}/></>}
           </Button>}
           {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
