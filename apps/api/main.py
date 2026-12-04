@@ -3365,6 +3365,16 @@ def build_task_report(task_id: str) -> str:
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
+        lines.extend(["", "### 运行时 Provider 配置", "", "该记录来自视觉程序回执中的 ONNX Runtime Session Provider 列表；CUDA Provider 配置不证明每个算子实际运行在 GPU。", "", "| 类型 | 状态 | 选中设备 | Session Providers | 算子设备落点 |", "|---|---|---|---|---|"])
+        backend_labels = {"cuda_provider_configured": "CUDA Provider 已配置", "cpu_provider_configured": "CPU Provider 已配置",
+                          "provider_configuration_mismatch": "设备与 Provider 不一致", "mixed": "样本间配置不一致",
+                          "partial": "部分样本有回执", "unreported": "未报告"}
+        for item in experiments:
+            backend = item.get("execution_backend_evidence") or {}
+            backend_samples = backend.get("samples") or []
+            devices = ", ".join(sorted({str(sample.get("selected_device")) for sample in backend_samples if sample.get("selected_device")})) or "—"
+            providers = ", ".join(sorted({provider for sample in backend_samples for provider in sample.get("session_providers", []) if isinstance(provider, str)})) or "—"
+            lines.append(f"| {item.get('kind')} | {backend_labels.get(backend.get('status'), '未报告')} | {devices} | {providers} | 未验证 |")
         lines.extend(["", "### 视觉推理阶段耗时（目标程序计时）", "", "阶段值为程序自身计时并按有效运行取中位数，不等同于设备端独占耗时。", "", "| 类型 | 模型初始化 | 视频读取/解码 | 预处理 | 推理 | 后处理 | 预览绘制/编码 | CPU 正确性校验 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---:|---|"])
         for item in experiments:
             stage_metrics = item.get("vision_stage_metrics") or {}
