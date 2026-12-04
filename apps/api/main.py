@@ -2964,6 +2964,7 @@ def build_task_report(task_id: str) -> str:
     system_profiles = rows("SELECT result_json FROM system_profiles WHERE task_id=? ORDER BY created_at DESC LIMIT 1", (task_id,))
     agent_plans = rows("SELECT plan_json FROM agent_plans WHERE task_id=? ORDER BY created_at DESC LIMIT 1", (task_id,))
     optimization = read_optimization_state(task_id) or {}
+    refresh_pareto_recommendation(optimization, normalize_optimization_spec(goal))
     target_info = execution_target_for_task(task_id)
     knowledge_sources = knowledge_sources_for_task(task_id)
     events = rows("SELECT type,payload_json,created_at FROM events WHERE task_id=? ORDER BY id", (task_id,))
@@ -3014,9 +3015,16 @@ def build_task_report(task_id: str) -> str:
         frontier = optimization.get("pareto_frontier") or []
         if frontier:
             lines.extend(["### 非支配候选权衡", "", "仅列出主目标及已选择辅助指标均有实测数据、且通过正确性、硬约束和环境比较的候选。", ""])
+            recommendation = optimization.get("pareto_recommendation") or {}
+            if recommendation:
+                score = recommendation.get("weighted_score")
+                score_text = f"{float(score) * 100:.1f} / 100" if isinstance(score, (int, float)) else "—"
+                lines.append(f"- 用户权重推荐：{recommendation.get('title', '候选方案')} · 偏好得分 {score_text}；{recommendation.get('explanation', '')}")
             for point in frontier:
                 metrics = "; ".join(f"{name}={item.get('value')} {item.get('unit', '')}" for name, item in point.get("metrics", {}).items())
-                lines.append(f"- {point.get('title', '候选')} · 实验 `{point.get('experiment_id', '—')}` · {metrics} · 修改：{', '.join(point.get('changed_files', [])) or '基线版本'}")
+                score = point.get("weighted_score")
+                score_text = f" · 偏好分 {float(score) * 100:.1f} / 100" if isinstance(score, (int, float)) else ""
+                lines.append(f"- {point.get('title', '候选')}{score_text} · 实验 `{point.get('experiment_id', '—')}` · {metrics} · 修改：{', '.join(point.get('changed_files', [])) or '基线版本'}")
             lines.append("")
     if patch:
         lines.extend([f"- Patch：{patch.get('title', '候选 Patch')}", f"- 状态：{patches[0]['status']}",
@@ -3291,6 +3299,12 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
         secondary_objectives = []
     secondary_objectives = [str(item) for item in secondary_objectives[:8]
                             if str(item) in PARETO_SECONDARY_METRICS]
+    raw_objective_weights = source.get("objective_weights")
+    if not isinstance(raw_objective_weights, dict): raw_objective_weights = {}
+    objective_weights = {}
+    for name in secondary_objectives:
+        weight = raw_objective_weights.get(name, 1.0)
+        objective_weights[name] = float(weight) if isinstance(weight, (int, float)) and not isinstance(weight, bool) and math.isfinite(weight) and 0 <= weight <= 5 else 1.0
     workload = source.get("workload")
     workload = dict(workload) if isinstance(workload, dict) else {}
     budget = source.get("experiment_budget")
@@ -3317,6 +3331,7 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
             "primary_metric": metric,
             "objective": objective,
             "secondary_objectives": secondary_objectives,
+            "objective_weights": objective_weights,
             "hard_constraints": hard_constraints,
             "correctness": correctness,
             "requested_execution_target": requested_target,
@@ -4596,7 +4611,55 @@ def update_pareto_frontier(state: dict[str, Any], measurement: dict[str, Any], s
             return "dominated"
     state["pareto_frontier"] = [existing for existing in frontier
                                  if relation(candidate, existing) != "dominates"] + [candidate]
+    refresh_pareto_recommendation(state, spec)
     return "nondominated"
+
+
+def refresh_pareto_recommendation(state: dict[str, Any], spec: dict[str, Any]) -> None:
+    """Rank eligible Pareto points by user weights without changing the primary acceptance gate."""
+    expected_metrics = {spec.get("primary_metric"), *(spec.get("secondary_objectives") or [])}
+    frontier = [point for point in (state.get("pareto_frontier") or [])
+                if set(point.get("metrics", {})) == expected_metrics]
+    state["pareto_frontier"] = frontier
+    if not frontier:
+        state.pop("pareto_recommendation", None)
+        return
+    primary = spec.get("primary_metric")
+    weights = {primary: 1.0}
+    for name in spec.get("secondary_objectives", []):
+        weights[name] = float((spec.get("objective_weights") or {}).get(name, 1.0))
+    ranges: dict[str, tuple[float, float]] = {}
+    for metric_name in weights:
+        values = [point.get("metrics", {}).get(metric_name, {}).get("value") for point in frontier]
+        values = [value for value in values if isinstance(value, (int, float)) and math.isfinite(value)]
+        if values:
+            ranges[metric_name] = (min(values), max(values))
+    for point in frontier:
+        weighted_total = 0.0
+        total_weight = 0.0
+        for metric_name, weight in weights.items():
+            entry = point.get("metrics", {}).get(metric_name)
+            metric_range = ranges.get(metric_name)
+            if weight <= 0 or not entry or not metric_range:
+                continue
+            low, high = metric_range
+            if high == low:
+                normalized = 1.0
+            else:
+                value = entry["value"]
+                normalized = (value - low) / (high - low)
+                if entry.get("direction") != "maximize": normalized = 1.0 - normalized
+            weighted_total += normalized * weight
+            total_weight += weight
+        point["weighted_score"] = round(weighted_total / total_weight, 6) if total_weight else None
+    preferred = max(frontier, key=lambda point: point.get("weighted_score") if point.get("weighted_score") is not None else float("-inf"))
+    state["pareto_recommendation"] = {
+        "experiment_id": preferred.get("experiment_id"),
+        "title": preferred.get("title", "候选方案"),
+        "weighted_score": preferred.get("weighted_score"),
+        "weights": weights,
+        "explanation": "按主目标权重 1 与用户设置的次目标权重，对当前非支配候选逐指标归一化后排序；仅是偏好推荐，不改变正确性门槛或主目标候选接受规则。",
+    }
 
 
 def write_optimization_state(task_id: str, state: dict[str, Any]) -> None:
@@ -5380,7 +5443,13 @@ class Handler(BaseHTTPRequestHandler):
                                     "created_at": proposal[0]["created_at"] if proposal else None})
         match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization", path)
         if match:
-            return self.reply(200, {"optimization": read_optimization_state(match.group(1))})
+            task_id = match.group(1)
+            optimization = read_optimization_state(task_id)
+            task = task_row(task_id)
+            if optimization and task:
+                refresh_pareto_recommendation(
+                    optimization, normalize_optimization_spec(json.loads(task["goal_json"] or "{}")))
+            return self.reply(200, {"optimization": optimization})
         match = re.fullmatch(r"/api/tasks/([\w-]+)/execution-target", path)
         if match:
             try: return self.reply(200, {"execution_target": execution_target_for_task(match.group(1))})
@@ -5898,6 +5967,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "invalid_secondary_objectives",
                                             "allowed": sorted(PARETO_SECONDARY_METRICS),
                                             "maximum": 4})
+                objective_weights_input = data.get("objective_weights", current.get("objective_weights", {}))
+                if (not isinstance(objective_weights_input, dict)
+                        or any(name not in secondary_objectives for name in objective_weights_input)
+                        or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                               or not math.isfinite(value) or not 0 <= value <= 5
+                               for value in objective_weights_input.values())):
+                    return self.reply(400, {"error": "invalid_objective_weights",
+                                            "message": "次目标权重必须属于已选次目标，且范围为 0–5。"})
+                objective_weights = {name: float(objective_weights_input.get(name, current.get("objective_weights", {}).get(name, 1.0)))
+                                     for name in secondary_objectives}
                 allowed_techniques = data.get("allowed_techniques", current.get("allowed_techniques", list(OPTIMIZATION_TECHNIQUES)))
                 if (not isinstance(allowed_techniques, list) or not 1 <= len(allowed_techniques) <= len(OPTIMIZATION_TECHNIQUES)
                         or any(not isinstance(item, str) or item not in OPTIMIZATION_TECHNIQUES for item in allowed_techniques)
@@ -5948,6 +6027,7 @@ class Handler(BaseHTTPRequestHandler):
                 spec = {**current, "primary_metric": metric, "objective": objective,
                         "requested_execution_target": target, "correctness": correctness,
                         "secondary_objectives": secondary_objectives,
+                        "objective_weights": objective_weights,
                         "allowed_techniques": allowed_techniques,
                         "hard_constraints": normalized_constraints,
                         "experiment_budget": budget,
@@ -5966,6 +6046,7 @@ class Handler(BaseHTTPRequestHandler):
                               {"schema_version": spec["schema_version"], "primary_metric": metric,
                                "objective": objective, "requested_execution_target": target,
                                "allowed_techniques": allowed_techniques,
+                               "objective_weights": objective_weights,
                                "correctness": correctness, "hard_constraints": normalized_constraints,
                                "workload": spec["workload"], "experiment_budget": budget,
                                "planned_measurements": planned_measurements})
