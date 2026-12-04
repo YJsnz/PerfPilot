@@ -577,6 +577,23 @@ TOOLS = [
          supported_languages=("project source context",), input_types=("selected source excerpts", "CPU profile summary"),
          permissions=("send_project_context_to_model",), timeout_seconds=60,
          unavailable_reason=lambda: "未配置可用模型 Provider。"),
+    Tool("generate_patch_proposal", "Model-generated source diff proposal",
+         lambda: model_provider_state()["configured"],
+         supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript"),
+         input_types=("task evidence", "project source excerpts", "retrieved knowledge"),
+         permissions=("read_project", "send_project_context_to_model"), timeout_seconds=90,
+         unavailable_reason=lambda: "未配置可用模型 Provider。",
+         side_effects=("sends authorized project context to the configured provider; stores a review-only proposal",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_ANALYSIS_BYTES),
+    Tool("apply_candidate_patch", "Apply an approved diff to an isolated candidate snapshot", lambda: True,
+         supported_languages=("Python", "C", "C++", "CUDA", "JavaScript", "TypeScript"),
+         input_types=("saved validated unified diff",), permissions=("patch_approval",), timeout_seconds=30,
+         side_effects=("creates an isolated candidate copy; never edits the original project snapshot",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
+    Tool("rollback_candidate_patch", "Discard an isolated candidate snapshot", lambda: True,
+         input_types=("applied candidate snapshot",), permissions=("rollback_confirmation",), timeout_seconds=30,
+         side_effects=("deletes the isolated candidate copy and preserves the original project snapshot",),
+         max_input_files=MAX_FILES, max_input_bytes=MAX_PROJECT_BYTES),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 TOOL_CONTRACTS = {
@@ -649,6 +666,30 @@ TOOL_CONTRACTS = {
         "preconditions": ["cpu_profile_available", "model_provider_configured"],
         "resource_budget": {"timeout_seconds": 60, "max_input_bytes": MAX_ANALYSIS_BYTES},
         "retryable": True, "audit_fields": ["task_id", "provider", "model", "evidence_ids", "created_at"],
+    },
+    "generate_patch_proposal": {
+        "input_schema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string", "minLength": 1}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["title", "summary", "unified_diff", "execution_target", "changed_files", "knowledge_sources"], "properties": {
+            "title": {"type": "string"}, "technique": {"type": ["string", "null"]}, "hypothesis": {"type": "string"},
+            "summary": {"type": "string"}, "unified_diff": {"type": "string"}, "execution_target": {"type": "string"},
+            "changed_files": {"type": "array", "items": {"type": "string"}}, "knowledge_sources": {"type": "array", "items": {"type": "object"}}}},
+        "preconditions": ["task_in_review_state", "provider_configured", "project_context_authorized"],
+        "resource_budget": {"timeout_seconds": 90, "max_input_files": MAX_FILES, "max_input_bytes": MAX_ANALYSIS_BYTES},
+        "retryable": True, "audit_fields": ["task_id", "provider", "model", "changed_files", "created_at"],
+    },
+    "apply_candidate_patch": {
+        "input_schema": {"type": "object", "required": ["task_id", "patch_approved"], "properties": {"task_id": {"type": "string", "minLength": 1}, "patch_approved": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["candidate_files"], "properties": {"candidate_files": {"type": "array", "items": {"type": "string"}}}},
+        "preconditions": ["validated_patch_proposal", "isolated_candidate_not_exists", "explicit_patch_approval"],
+        "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "patch_approved", "candidate_files"],
+    },
+    "rollback_candidate_patch": {
+        "input_schema": {"type": "object", "required": ["task_id", "rollback_confirmed"], "properties": {"task_id": {"type": "string", "minLength": 1}, "rollback_confirmed": {"type": "boolean"}}, "additionalProperties": False},
+        "output_schema": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["rolled_back"]}}},
+        "preconditions": ["applied_candidate_exists", "explicit_rollback_confirmation"],
+        "resource_budget": {"timeout_seconds": 30, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
+        "retryable": False, "audit_fields": ["task_id", "rollback_confirmed", "result_status"],
     },
 }
 
@@ -5896,7 +5937,7 @@ def apply_proposed_patch(task_id: str) -> list[str]:
     return changed_files
 
 
-def rollback_candidate_patch(task_id: str) -> None:
+def rollback_candidate_patch(task_id: str) -> dict[str, str]:
     if not task_row(task_id):
         raise ValueError("task_not_found")
     proposal = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
@@ -5908,6 +5949,7 @@ def rollback_candidate_patch(task_id: str) -> None:
     with connect() as db:
         db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
     emit(task_id, "patch_rolled_back", {"summary": "Isolated candidate workspace was discarded; original project snapshot remains unchanged."})
+    return {"status": "rolled_back"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -6626,6 +6668,8 @@ class Handler(BaseHTTPRequestHandler):
                 if task["status"] not in {"PLAN_REVIEW", "FINAL_REVIEW"}: return self.reply(409, {"error": "start_build_before_proposing_patch"})
                 existing = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
                 if existing and existing[0]["status"] == "applied": return self.reply(409, {"error": "candidate_patch_already_applied"})
+                tool_errors = validate_tool_input("generate_patch_proposal", {"task_id": task_id})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "generate_patch_proposal", "details": tool_errors})
                 try:
                     proposal = run_task_operation(task_id, lambda: generate_patch_proposal(task_id), "generate_patch_proposal")
                 except ValueError as exc:
@@ -6634,6 +6678,8 @@ class Handler(BaseHTTPRequestHandler):
                 except RuntimeError as exc:
                     emit(task_id, "patch_generation_failed", {"summary": str(exc)[:400]})
                     return self.reply(502, {"error": str(exc)})
+                output_errors = validate_tool_output("generate_patch_proposal", proposal)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "generate_patch_proposal", "details": output_errors})
                 created = now()
                 with connect() as db:
                     db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
@@ -6644,24 +6690,32 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 task_id = match.group(1)
                 if data.get("approve") is not True: return self.reply(400, {"error": "explicit_patch_approval_required"})
+                tool_errors = validate_tool_input("apply_candidate_patch", {"task_id": task_id, "patch_approved": data.get("approve") is True})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "apply_candidate_patch", "details": tool_errors})
                 try:
-                    changed_files = run_task_operation(task_id, lambda: apply_proposed_patch(task_id), "apply_candidate_patch",
-                                                        {"patch_approved": data.get("approve") is True})
+                    result = run_task_operation(task_id, lambda: {"candidate_files": apply_proposed_patch(task_id)}, "apply_candidate_patch",
+                                                {"patch_approved": data.get("approve") is True})
                 except ValueError as exc:
                     status = 404 if str(exc) == "task_not_found" else 409
                     return self.reply(status, {"error": str(exc)})
-                return self.reply(200, {"status": "applied", "candidate_files": changed_files})
+                output_errors = validate_tool_output("apply_candidate_patch", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "apply_candidate_patch", "details": output_errors})
+                return self.reply(200, {"status": "applied", **result})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/patch/rollback", path)
             if match:
                 task_id = match.group(1)
                 if data.get("rollback") is not True: return self.reply(400, {"error": "explicit_rollback_confirmation_required"})
+                tool_errors = validate_tool_input("rollback_candidate_patch", {"task_id": task_id, "rollback_confirmed": data.get("rollback") is True})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "rollback_candidate_patch", "details": tool_errors})
                 try:
-                    run_task_operation(task_id, lambda: rollback_candidate_patch(task_id), "rollback_candidate_patch",
-                                       {"rollback_confirmed": data.get("rollback") is True})
+                    result = run_task_operation(task_id, lambda: rollback_candidate_patch(task_id), "rollback_candidate_patch",
+                                                {"rollback_confirmed": data.get("rollback") is True})
                 except ValueError as exc:
                     status = 404 if str(exc) == "task_not_found" else 409
                     return self.reply(status, {"error": str(exc)})
-                return self.reply(200, {"status": "rolled_back"})
+                output_errors = validate_tool_output("rollback_candidate_patch", result)
+                if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "rollback_candidate_patch", "details": output_errors})
+                return self.reply(200, result)
             if path == "/api/settings":
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()
                 provider = str(data.get("provider", "deepseek")).strip()
