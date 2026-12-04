@@ -1,0 +1,55 @@
+/* The application shell reserves space for the activity rail and project tree.
+   Query the workbench's actual width so its columns adapt under zoom and split views. */
+.optimizer-workbench {
+  container-name: optimizer-workbench;
+  container-type: inline-size;
+}
+
+@container optimizer-workbench (max-width: 1000px) {
+  .optimizer-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .optimizer-side {
+    position: static;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@container optimizer-workbench (max-width: 680px) {
+  .optimizer-header {
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .optimizer-scoreboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .optimizer-score-primary {
+    grid-column: 1 / -1;
+  }
+
+  .optimizer-pipeline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .optimizer-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .optimizer-evidence-grid,
+  .optimizer-config-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .optimizer-target-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+  }
+
+  .optimizer-target-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

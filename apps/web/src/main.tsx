@@ -17,6 +17,7 @@ import './ui/settings-center.css'
 import './ui/cuda-lab.css'
 import './ui/design-tokens.css'
 import './ui/component-gallery.css'
+import './ui/workbench-container.css'
 
 type GuardState = { error: Error | null }
 
