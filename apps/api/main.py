@@ -4498,6 +4498,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         numeric_value = process_resources.get("peak_rss_mb")
     vision_fps_evidence = None
     vision_stage_evidence = None
+    execution_backend_evidence = None
     if metric == "vision_fps" and proc.returncode == 0:
         frame_match = re.search(r"(?m)^verification=PASS;frames=(\d+);cpu_parity_frames=(\d+)\s*$", stdout)
         try: reported_fps = float(stdout.strip().splitlines()[-1])
@@ -4506,6 +4507,21 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = reported_fps
             vision_fps_evidence = {"status": "measured", "frames": int(frame_match.group(1)),
                                    "cpu_parity_frames": int(frame_match.group(2)), "reported_fps": reported_fps}
+            backend_match = re.search(r"(?m)^device=(cpu|cuda); providers=([A-Za-z0-9_,]+)\s*$", stderr)
+            if backend_match:
+                selected_device = backend_match.group(1)
+                session_providers = backend_match.group(2).split(",")
+                has_cuda_provider = "CUDAExecutionProvider" in session_providers
+                execution_backend_evidence = {
+                    "status": "cuda_provider_configured" if selected_device == "cuda" and has_cuda_provider else
+                              "cpu_provider_configured" if selected_device == "cpu" and "CPUExecutionProvider" in session_providers else
+                              "provider_configuration_mismatch",
+                    "selected_device": selected_device,
+                    "session_providers": session_providers,
+                    "evidence_level": "session_provider_configuration",
+                    "per_node_execution_confirmed": False,
+                }
+                vision_fps_evidence["execution_backend"] = execution_backend_evidence
             stage_line = next((line[len("vision_stages="):] for line in stdout.splitlines()
                                if line.startswith("vision_stages=")), None)
             if stage_line:
@@ -4543,6 +4559,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "vision_stage_evidence": vision_stage_evidence,
+            "execution_backend_evidence": execution_backend_evidence,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
             "correctness_sha256": hashlib.sha256(verification_stdout.encode("utf-8")).hexdigest(),
             "correctness_output_present": bool(verification_stdout),
@@ -4613,6 +4630,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     output_fingerprints: list[str] = []
     program_outputs = []
     output_metric_evidence = []
+    execution_backend_samples = []
     vision_stage_samples: list[dict[str, float]] = []
     process_resource_samples = []
     errors = []
@@ -4681,6 +4699,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
             if result.get("vision_fps_evidence"):
                 output_metric_evidence.append(result["vision_fps_evidence"])
+            if result.get("execution_backend_evidence"):
+                execution_backend_samples.append(result["execution_backend_evidence"])
             if result.get("vision_stage_evidence", {}).get("status") == "measured":
                 vision_stage_samples.append(result["vision_stage_evidence"]["stages_ms"])
             if result.get("process_resources"):
@@ -4848,6 +4868,15 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
               "output_metric_evidence": output_metric_evidence,
+              "execution_backend_evidence": {
+                  "status": (execution_backend_samples[0]["status"] if len(execution_backend_samples) == len(samples)
+                             and all(item["status"] == execution_backend_samples[0]["status"] for item in execution_backend_samples)
+                             else "mixed" if execution_backend_samples and len(execution_backend_samples) == len(samples)
+                             else "partial" if execution_backend_samples else "unreported"),
+                  "samples": execution_backend_samples,
+                  "evidence_level": "session_provider_configuration",
+                  "per_node_execution_confirmed": False,
+              },
               "vision_stage_metrics": vision_stage_summary,
               "wall_clock_samples_ms": wall_clock_samples, "constraint_checks": constraint_checks,
               "constraint_status": constraint_status,

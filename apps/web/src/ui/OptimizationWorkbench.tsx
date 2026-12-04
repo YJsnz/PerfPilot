@@ -207,6 +207,18 @@ export default function OptimizationWorkbench(props: Props) {
     if (!values.length) return
     samplesByMetric.set(metricKey, [...(samplesByMetric.get(metricKey) || []), ...values])
   })
+  const latestBackendRecord = props.experimentHistory.at(-1)
+  const backendEvidence = latestBackendRecord?.execution_backend_evidence
+  const backendStatus = backendEvidence?.status
+  const backendLabel = backendStatus === 'cuda_provider_configured' ? 'CUDA Provider 已配置 · 算子落点未验证'
+    : backendStatus === 'cpu_provider_configured' ? 'CPU Provider 已配置'
+      : backendStatus === 'provider_configuration_mismatch' ? '设备与 Provider 信息不一致'
+        : backendStatus === 'mixed' ? '样本间 Provider 配置不一致'
+          : backendStatus === 'partial' ? '仅部分样本有 Provider 记录'
+            : '未报告运行时 Provider'
+  const backendProviders = Array.isArray(backendEvidence?.samples)
+    ? [...new Set(backendEvidence.samples.flatMap((sample: any) => Array.isArray(sample.session_providers) ? sample.session_providers : []))].join(', ')
+    : ''
   const sampleDomains = new Map<string, { min: number; max: number; span: number }>()
   samplesByMetric.forEach((values, metricKey) => {
     const rawMin = Math.min(...values)
@@ -239,7 +251,7 @@ export default function OptimizationWorkbench(props: Props) {
       <div className="optimizer-context-field"><span>主要指标</span><b>{props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</b></div>
       <div className="optimizer-context-field optimizer-context-constraints"><span>硬约束</span><b>{activeConstraints.filter(Boolean).join(' · ')}</b></div>
       <div className="optimizer-context-field"><span>目标设备</span><b>{routeLabel}</b></div>
-      <div className="optimizer-context-field optimizer-context-runtime"><span>实际运行后端</span><b>待本轮实验记录确认</b></div>
+      <div className="optimizer-context-field optimizer-context-runtime"><span>运行时 Provider · {latestBackendRecord ? '最近实验' : '等待实测'}</span><b title={backendProviders ? `${backendLabel}（${backendProviders}）` : backendLabel}>{backendLabel}</b></div>
     </div>
 
     <nav className="optimizer-workflow-nav" aria-label="优化工作流程">
