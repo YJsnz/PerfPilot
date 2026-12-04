@@ -10,7 +10,6 @@ import './ui/single-sidebar.css'
 import './ui/patch-review.css'
 import './ui/settings.css'
 import './ui/modules.css'
-import './ui/readability.css'
 import './ui/workbench-redesign.css'
 import './ui/codex-theme.css'
 import './ui/settings-center.css'
@@ -18,6 +17,7 @@ import './ui/cuda-lab.css'
 import './ui/design-tokens.css'
 import './ui/component-gallery.css'
 import './ui/workbench-container.css'
+import './ui/readability.css'
 
 type GuardState = { error: Error | null }
 

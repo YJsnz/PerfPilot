@@ -76,7 +76,7 @@ button, input, textarea, select { font-size: inherit; }
 .agent-mode .agent-local-chip,
 .agent-mode .agent-composer-footer button { font-size: 13px; }
 @media (max-width: 900px) {
-  body { min-width: 360px; }
+  body { min-width: 0; }
   .agent-mode .page-content { height: calc(100dvh - 44px); padding: 10px; }
   .agent-heading { padding-inline: 13px; }
   .message-content, .chat-message.user .message-content { max-width: calc(100% - 42px); }
