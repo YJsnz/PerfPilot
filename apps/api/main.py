@@ -664,24 +664,39 @@ def validate_json_schema(schema: Any, payload: Any) -> list[str]:
                 (expected == "number" and isinstance(value, (int, float)) and not isinstance(value, bool)) or
                 (expected == "array" and isinstance(value, list)) or
                 (expected == "object" and isinstance(value, dict)))
-    if not matches(schema.get("type", "object"), payload): return [f"input must be {schema.get('type', 'object')}"]
-    errors = [f"missing required field: {key}" for key in schema.get("required", []) if key not in payload]
-    properties = schema.get("properties", {})
-    if schema.get("additionalProperties") is False:
-        errors.extend(f"unexpected field: {key}" for key in payload if key not in properties)
-    for key, value in payload.items():
-        spec = properties.get(key)
-        if not spec: continue
-        kind = spec.get("type")
-        if not matches(kind, value):
-            errors.append(f"{key} must be {kind}")
-            continue
-        if kind == "string" and len(value) < spec.get("minLength", 0): errors.append(f"{key} is too short")
-        if kind == "string" and len(value) > spec.get("maxLength", float("inf")): errors.append(f"{key} is too long")
-        if "enum" in spec and value not in spec["enum"]: errors.append(f"{key} is not an allowed value")
-        item_type = spec.get("items", {}).get("type")
-        if kind == "array" and item_type and any(not matches(item_type, item) for item in value):
-            errors.append(f"{key} contains an invalid item")
+    errors: list[str] = []
+    def visit(spec: dict[str, Any], value: Any, path: str) -> None:
+        expected = spec.get("type", "object")
+        if not matches(expected, value):
+            errors.append(f"{path} must be {expected}")
+            return
+        if value is None: return
+        if "enum" in spec and value not in spec["enum"]:
+            errors.append(f"{path} is not an allowed value")
+        if isinstance(value, str):
+            if len(value) < spec.get("minLength", 0): errors.append(f"{path} is too short")
+            if len(value) > spec.get("maxLength", float("inf")): errors.append(f"{path} is too long")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if isinstance(value, float) and not math.isfinite(value):
+                errors.append(f"{path} must be finite")
+            if value < spec.get("minimum", float("-inf")): errors.append(f"{path} is below minimum")
+            if value > spec.get("maximum", float("inf")): errors.append(f"{path} exceeds maximum")
+        if isinstance(value, list):
+            if len(value) < spec.get("minItems", 0): errors.append(f"{path} has too few items")
+            if len(value) > spec.get("maxItems", float("inf")): errors.append(f"{path} has too many items")
+            item_schema = spec.get("items")
+            if isinstance(item_schema, dict):
+                for index, item in enumerate(value): visit(item_schema, item, f"{path}[{index}]")
+        if isinstance(value, dict):
+            for key in spec.get("required", []):
+                if key not in value: errors.append(f"{path} is missing required field: {key}")
+            properties = spec.get("properties", {})
+            if spec.get("additionalProperties") is False:
+                errors.extend(f"{path} has unexpected field: {key}" for key in value if key not in properties)
+            for key, item in value.items():
+                child_schema = properties.get(key)
+                if isinstance(child_schema, dict): visit(child_schema, item, f"{path}.{key}")
+    visit(schema, payload, "input")
     return errors
 
 
