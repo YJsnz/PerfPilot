@@ -158,7 +158,7 @@ const diagnosticToolLabels: Record<string, string> = {
   profile_kernel: 'Nsight Compute',
 }
 const registeredToolLabels: Record<string, string> = {
-  profile_cpu: 'CPU 热点分析', profile_memory: 'Python 内存分析', deepseek_gpu_advice: 'GPU 迁移评估',
+  run_comparison: '基线与候选 Runner', profile_cpu: 'CPU 热点分析', profile_memory: 'Python 内存分析', deepseek_gpu_advice: 'GPU 迁移评估',
   project_knowledge_search: '项目知识检索', cuda_sanitize: 'CUDA Sanitizer', profile_kernel: 'Nsight Compute', profile_system: 'Nsight Systems',
 }
 

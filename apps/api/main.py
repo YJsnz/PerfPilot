@@ -600,7 +600,10 @@ TOOL_CONTRACTS = {
     },
     "run_comparison": {
         "input_schema": {"type": "object", "required": ["task_id", "execution_approved"], "properties": {"task_id": {"type": "string"}, "execution_approved": {"type": "boolean"}, "build_approved": {"type": "boolean"}}, "additionalProperties": False},
-        "output_schema": {"type": "object", "properties": {"status": {"type": "string"}, "performance_status": {"type": "string"}, "correctness_status": {"type": "string"}}},
+        "output_schema": {"type": "object", "required": ["task_id", "status"], "properties": {
+            "task_id": {"type": "string"}, "status": {"type": "string", "enum": ["PREFLIGHT_FAILED", "INCONCLUSIVE", "FAILED", "FINAL_REVIEW"]},
+            "baseline": {"type": ["object", "null"]}, "candidate": {"type": ["object", "null"]},
+            "comparison": {"type": "object"}, "preflight": {"type": "object"}, "cpu_profile": {"type": ["object", "null"]}}},
         "preconditions": ["project_imported", "run_config_saved", "explicit_execution_approval"],
         "resource_budget": {"timeout_seconds": MAX_RUN_SECONDS, "max_input_files": MAX_FILES, "max_input_bytes": MAX_PROJECT_BYTES},
         "retryable": False, "audit_fields": ["task_id", "redacted_command", "execution_approved", "measurement_timestamp"],
@@ -7092,14 +7095,23 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = match.group(1)
                 task = task_row(task_id)
                 if not task: return self.reply(404, {"error": "task_not_found"})
+                def comparison_response(payload: dict[str, Any]):
+                    output_errors = validate_tool_output("run_comparison", payload)
+                    if output_errors:
+                        return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "run_comparison", "details": output_errors})
+                    return self.reply(200, payload)
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
                 saved_config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
                 saved_config = json.loads(saved_config_rows[0]["config_json"]) if saved_config_rows else {}
                 if requires_build_approval(saved_config) and data.get("build_approved") is not True:
                     return self.reply(400, {"error": "explicit_build_approval_required"})
+                tool_errors = validate_tool_input("run_comparison", {"task_id": task_id,
+                                                                       "execution_approved": data.get("execution_approved"),
+                                                                       **({"build_approved": data["build_approved"]} if "build_approved" in data else {})})
+                if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "run_comparison", "details": tool_errors})
                 if requires_build_approval(saved_config):
-                    emit(task_id, "build_approved", {"operation": "run_comparison", "summary": "用户单独批准了配置的构建/测试步骤。"})
+                    emit(task_id, "build_approved", {"operation": "run_comparison", "tool_id": "run_comparison", "summary": "用户单独批准了配置的构建/测试步骤。"})
                 with OPTIMIZER_LOCK, LOCK:
                     if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
                     if task_id in ACTIVE_RUNS or task_id in ACTIVE_OPTIMIZERS:
@@ -7123,22 +7135,23 @@ class Handler(BaseHTTPRequestHandler):
                     candidate_available = candidate_root_dir != source_root
                     baseline_preflight = run_preflight(source_root, config)
                     if baseline_preflight["status"] == "FAILED":
-                        emit(task_id, "preflight_failed", {"baseline": baseline_preflight, "summary": "Baseline build/test preflight failed; measurement did not start."})
-                        return self.reply(200, {"task_id": task_id, "status": "PREFLIGHT_FAILED", "preflight": {"baseline": baseline_preflight}})
+                        emit(task_id, "preflight_failed", {"tool_id": "run_comparison", "baseline": baseline_preflight, "summary": "Baseline build/test preflight failed; measurement did not start."})
+                        return comparison_response({"task_id": task_id, "status": "PREFLIGHT_FAILED", "preflight": {"baseline": baseline_preflight}})
                     candidate_preflight = run_preflight(candidate_root_dir, config)
                     preflight = {"baseline": baseline_preflight, "candidate": candidate_preflight}
                     if candidate_preflight["status"] == "FAILED":
-                        emit(task_id, "preflight_failed", {"baseline": baseline_preflight, "candidate": candidate_preflight, "summary": "Candidate build/test preflight failed; measurement did not start."})
-                        return self.reply(200, {"task_id": task_id, "status": "PREFLIGHT_FAILED", "preflight": preflight})
+                        emit(task_id, "preflight_failed", {"tool_id": "run_comparison", "baseline": baseline_preflight, "candidate": candidate_preflight, "summary": "Candidate build/test preflight failed; measurement did not start."})
+                        return comparison_response({"task_id": task_id, "status": "PREFLIGHT_FAILED", "preflight": preflight})
                     emit(task_id, "preflight_completed", {"baseline": baseline_preflight["status"], "candidate": candidate_preflight["status"],
+                                                            "tool_id": "run_comparison",
                                                             "summary": "Build/test preflight finished in disposable snapshots."})
                     with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("EXPERIMENTING", task_id))
-                    emit(task_id, "execution_approved", {"summary": "User explicitly approved local execution of the selected project commands."})
+                    emit(task_id, "execution_approved", {"operation": "run_comparison", "tool_id": "run_comparison", "summary": "User explicitly approved local execution of the selected project commands."})
                     baseline = measure(task_id, "baseline", baseline_command, source_root, config)
                     if baseline["performance_status"] != "MEASURED":
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
                         state = "INCONCLUSIVE" if baseline.get("metric_status") == "inconclusive" else "FAILED"
-                        return self.reply(200, {"task_id": task_id, "status": state, "baseline": baseline, "candidate": None, "preflight": preflight})
+                        return comparison_response({"task_id": task_id, "status": state, "baseline": baseline, "candidate": None, "preflight": preflight})
                     candidate = measure(task_id, "candidate", candidate_command, candidate_root_dir, config,
                                         baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None) if candidate_available else None
                     base_value, candidate_value = baseline["median"], candidate["median"] if candidate else None
@@ -7173,21 +7186,22 @@ class Handler(BaseHTTPRequestHandler):
                         try:
                             cpu_profile = run_cpu_profile(task_id)
                             emit(task_id, "cpu_profile_completed", {"entrypoint": baseline_command[1],
+                                                                    "tool_id": "profile_cpu",
                                                                     "hotspot_count": len(cpu_profile.get("hotspots", [])),
                                                                     "summary": "Runner automatically saved cProfile hotspots after the approved baseline run."})
                         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                            emit(task_id, "cpu_profile_skipped", {"summary": "Baseline comparison completed; automatic cProfile collection was unavailable.",
+                            emit(task_id, "cpu_profile_skipped", {"tool_id": "profile_cpu", "summary": "Baseline comparison completed; automatic cProfile collection was unavailable.",
                                                                     "reason": str(exc)[:240]})
                     with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
-                    emit(task_id, "comparison_ready", comparison)
-                    return self.reply(200, {"task_id": task_id, "status": "FINAL_REVIEW", "baseline": baseline,
+                    emit(task_id, "comparison_ready", {**comparison, "tool_id": "run_comparison"})
+                    return comparison_response({"task_id": task_id, "status": "FINAL_REVIEW", "baseline": baseline,
                                             "candidate": candidate, "comparison": comparison, "preflight": preflight,
                                             "cpu_profile": cpu_profile})
                 except Exception as exc:
                     current = task_row(task_id)
                     if current and current["status"] == "EXPERIMENTING":
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
-                        emit(task_id, "runner_failed", {"summary": "Runner failed; inspect local API logs for details.", "error_type": type(exc).__name__})
+                        emit(task_id, "runner_failed", {"tool_id": "run_comparison", "summary": "Runner failed; inspect local API logs for details.", "error_type": type(exc).__name__})
                     return self.reply(500, {"error": "runner_failed", "detail": str(exc)})
                 finally:
                     with LOCK: ACTIVE_RUNS.discard(task_id)
