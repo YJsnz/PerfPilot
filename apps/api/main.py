@@ -42,6 +42,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlparse, urlunparse
+try:
+    from .model_providers import configured_provider
+except ImportError:  # Support `python apps/api/main.py` as well as package imports.
+    from model_providers import configured_provider
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("PERFPILOT_DATA_DIR", ROOT / ".perfpilot"))
@@ -116,16 +120,13 @@ def save_deepseek_settings(api_key: str, model: str) -> None:
 
 
 def validate_deepseek_key() -> tuple[bool, str]:
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not api_key: return False, "请先保存 API Key。"
-    request = urllib.request.Request("https://api.deepseek.com/models", headers={"Authorization": f"Bearer {api_key}"})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            result = json.loads(response.read())
-        ids = {item.get("id") for item in result.get("data", [])}
-        if DEEPSEEK_MODEL not in ids:
-            return False, f"连接成功，但账户暂未列出模型 {DEEPSEEK_MODEL}。"
-        return True, f"连接成功，{DEEPSEEK_MODEL} 可用。"
+        provider = configured_provider()
+        if not provider.api_key: return False, "请先保存 API Key。"
+        ids = provider.list_models(timeout=15)
+        if provider.model not in ids:
+            return False, f"连接成功，但账户暂未列出模型 {provider.model}。"
+        return True, f"连接成功，{provider.model} 可用。"
     except urllib.error.HTTPError as exc:
         return False, "API Key 验证失败，请检查密钥后重试。" if exc.code in (401, 403) else f"DeepSeek 返回 HTTP {exc.code}。"
     except (urllib.error.URLError, TimeoutError, ValueError):
@@ -1921,14 +1922,9 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
               "\n\n项目上下文：\n" + project_context_for_model(task["project_id"], task_id=task_id) +
               "\n\n项目知识库检索片段（可能为空）：\n" + knowledge)
     messages = [{"role": "system", "content": system}, *history]
-    payload = json.dumps({"model": DEEPSEEK_MODEL, "messages": messages, "stream": False,
-                          "max_tokens": 1200, "temperature": 0.3}, ensure_ascii=False).encode()
-    request = urllib.request.Request("https://api.deepseek.com/chat/completions", data=payload,
-                                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
-            result = json.loads(response.read())
-        content = result["choices"][0]["message"]["content"]
+        completion = configured_provider().complete(messages, max_tokens=1200, temperature=0.3, timeout=45)
+        content = completion.content
         if not isinstance(content, str) or not content.strip(): raise ValueError("empty response")
         answer = content.strip()
         cited_numbers = sorted({int(value) for value in re.findall(r"\[来源\s+(\d+)\]", answer)})
@@ -2108,31 +2104,24 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
     last_error = "未收到有效 Patch。"
     for attempt in range(3):
         response_content = ""
-        payload = json.dumps({"model": DEEPSEEK_MODEL, "messages": messages,
-                              "response_format": {"type": "json_object"}, "max_tokens": 10000,
-                              "temperature": 0.1}, ensure_ascii=False).encode()
-        request = urllib.request.Request("https://api.deepseek.com/chat/completions", data=payload,
-                                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=90) as response:
-                result = json.loads(response.read())
-            choice = result["choices"][0]
-            message = choice["message"]
-            response_content = str(message.get("content") or "").strip()
+            completion = configured_provider().complete(messages, response_format={"type": "json_object"},
+                                                        max_tokens=10000, temperature=0.1, timeout=90)
+            response_content = str(completion.content or "").strip()
             if response_content:
                 if response_content.startswith("```"):
                     response_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", response_content, flags=re.IGNORECASE).strip()
                 try:
                     content, _ = json.JSONDecoder().raw_decode(response_content.lstrip())
                 except json.JSONDecodeError as exc:
-                    finish_reason = choice.get("finish_reason", "unknown")
+                    finish_reason = completion.finish_reason or "unknown"
                     if finish_reason == "length":
                         raise ValueError("模型输出达到 token 上限，JSON 被截断。") from exc
                     raise ValueError(f"JSON 起始位置格式错误：第 {exc.lineno} 行，第 {exc.colno} 列。") from exc
             else:
                 # Some DeepSeek reasoning responses may leave content empty; accept only a complete JSON object
                 # with the patch schema from reasoning_content, never free-form reasoning as executable output.
-                reasoning = str(message.get("reasoning_content") or "")
+                reasoning = str(completion.reasoning_content or "")
                 decoder = json.JSONDecoder()
                 content = None
                 for offset, char in enumerate(reasoning):
@@ -2143,7 +2132,7 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                         content = candidate
                         break
                 if content is None:
-                    finish_reason = choice.get("finish_reason", "unknown")
+                    finish_reason = completion.finish_reason or "unknown"
                     last_error = f"DeepSeek 未返回候选 JSON（finish_reason={finish_reason}）。"
                     raise ValueError(last_error)
             if not isinstance(content, dict) or not {"title", "summary", "edit"}.issubset(content):
@@ -2557,18 +2546,14 @@ def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
             "\ncProfile 热点：" + json.dumps(profile["hotspots"][:20], ensure_ascii=False) +
             "\n知识库技术资料：\n" + gpu_knowledge +
             "\n工程源码上下文：\n" + project_context_for_model(task["project_id"], [item["file"] for item in profile["hotspots"] if not item["file"].startswith("<")], task_id=task_id))
-    payload = json.dumps({"model": DEEPSEEK_MODEL, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                          "response_format": {"type": "json_object"}, "max_tokens": 1800, "temperature": 0.2}, ensure_ascii=False).encode()
-    request = urllib.request.Request("https://api.deepseek.com/chat/completions", data=payload,
-                                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
     try:
         generated = None
         for attempt in range(2):
             try:
-                with urllib.request.urlopen(request, timeout=60) as response:
-                    completion = json.loads(response.read())
-                choice = completion["choices"][0]
-                content = choice["message"].get("content")
+                completion = configured_provider().complete(
+                    [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    response_format={"type": "json_object"}, max_tokens=1800, temperature=0.2, timeout=60)
+                content = completion.content
                 if not isinstance(content, str) or not content.strip(): raise ValueError("empty_json_content")
                 generated = json.loads(content)
                 if not isinstance(generated, dict): raise ValueError("json_object_required")
@@ -3544,21 +3529,15 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
                   "evidence_refs 最多4项，只引用 evidence 中实际存在的字段。")
         action_tool = json.loads(json.dumps(AGENT_ACTION_TOOL))
         action_tool["function"]["parameters"]["properties"]["action_id"]["enum"] = actions
-        payload = json.dumps({"model": DEEPSEEK_MODEL,
-                              "messages": [{"role": "system", "content": system},
-                                           {"role": "user", "content": json.dumps({"allowed_actions": actions, "evidence": evidence}, ensure_ascii=False)}],
-                              "tools": [action_tool], "tool_choice": "required",
-                              "max_tokens": 900, "temperature": 0.2}, ensure_ascii=False).encode()
-        request = urllib.request.Request("https://api.deepseek.com/chat/completions", data=payload,
-                                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                message = json.loads(response.read())["choices"][0]["message"]
-            tool_calls = message.get("tool_calls") or []
-            call = next((item for item in tool_calls if item.get("function", {}).get("name") == "request_agent_action"), None)
+            completion = configured_provider().complete(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": json.dumps({"allowed_actions": actions, "evidence": evidence}, ensure_ascii=False)}],
+                tools=[action_tool], tool_choice="required", max_tokens=900, temperature=0.2, timeout=30)
+            call = next((item for item in completion.tool_calls if item.name == "request_agent_action"), None)
             if not call:
                 raise ValueError("DeepSeek 未返回 request_agent_action 工具调用")
-            generated = json.loads(call["function"].get("arguments") or "{}")
+            generated = json.loads(call.arguments or "{}")
             if not isinstance(generated, dict): raise ValueError("工具参数必须是 JSON 对象")
             action = generated.get("action_id") if generated.get("action_id") in actions else local_action
             reason = str(generated.get("rationale", local_reason))[:1200]
@@ -3588,7 +3567,7 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
         action = next((item for item in ("review_results", "request_more_evidence") if item in current_available), None)
         if action is None: raise ValueError("已达到单任务规划上限，且没有可用的复核动作。")
         reason, expected = "已达到单任务 12 轮规划上限。", "整理现有证据并由用户决定是否新建任务。"
-    tool_call = {"id": call.get("id") if api_key and model_source == "deepseek" else None,
+    tool_call = {"id": call.id if api_key and model_source == "deepseek" else None,
                  "name": "request_agent_action", "arguments": {"action_id": action},
                  "status": "awaiting_user_confirmation"}
     plan = {"id": str(uuid.uuid4()), "iteration": iteration, "action_id": action, "tool_call": tool_call, "hypothesis": hypothesis,

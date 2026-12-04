@@ -3,13 +3,13 @@
 ## Boundaries
 
 - **Web console**: task setup, module navigation, searchable SkillHub, human review of candidate diffs, explicit approval, and evidence display. Local execution requests go through the API approval gate.
-- **API / task state machine**: validates requests, persists task state/events, selects skills through a deterministic planner, and coordinates DeepSeek requirement dialogue, patch proposals, and GPU migration advice.
+- **API / task state machine**: validates requests, persists task state/events, selects skills through a deterministic planner, and coordinates model-backed requirement dialogue, patch proposals, and GPU migration advice through the shared `ModelProvider` contract.
 - **Skill registry**: declarative metadata, prerequisites, required tool IDs and permissions.
 - **Tool registry**: allow-listed actions with declarative language/input/command/platform/permission/timeout/side-effect metadata and live availability reasons. Project scan, cProfile, CUDA sanitizer, Nsight Compute/Systems and GPU advice routes validate their registered JSON input/output contracts. Per-tool resource budgets are published but not yet enforced by a common executor. The model cannot provide shell strings.
 - **Runner**: local environment capability probe and controlled Python/native baseline/candidate execution.
 - **Verifier**: policy gates are deterministic and independent of model output.
 
-The plugin-oriented boundaries take inspiration from DeepSeek Harness (DSH), without depending on its developer-preview internals. The first planner is deterministic; model providers can later implement the `Planner` contract.
+The plugin-oriented boundaries take inspiration from DeepSeek Harness (DSH), without depending on its developer-preview internals. The first planner is deterministic. `apps/api/model_providers.py` defines a shared OpenAI-compatible request/response contract and a DeepSeek adapter; normalized content, reasoning text, and tool calls pass back to the API. A local OpenAI-compatible adapter can use the same transport shape, but provider selection and UI configuration are not integrated yet. Providers only transport model requests: API privacy authorization and local tool/build/run/Patch approval checks remain outside the model boundary.
 
 ## Initial flow
 
