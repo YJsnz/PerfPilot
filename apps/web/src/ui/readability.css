@@ -8,6 +8,11 @@ button, input, textarea, select { font-size: inherit; }
 .optimizer-workbench .optimizer-vision-heading h3 { font-size: 15px; }
 .optimizer-workbench .optimizer-vision-device { font-size: 12px; }
 .optimizer-workbench .optimizer-vision-footer button { font-size: 13px; }
+/* Workbench evidence is dense, but its labels must stay readable at normal zoom. */
+.optimizer-workbench small,
+.optimizer-workbench .optimizer-kicker { font-size: max(12px, .85em) !important; }
+.optimizer-workbench button,
+.optimizer-workbench label { font-size: max(13px, .9em) !important; }
 .breadcrumbs, .search, .nav-item, .tree-heading, .tree-section, .project-tree-row, .project-file-row, .task-tree-row, .runner-card, .user-row, .quiet-button, .panel-heading p, .task-col h4, .config-fields label, .approval-check, .comparison-result span, .preflight-ribbon, .module-title-row p, .module-card p, .module-card label, .project-picker, .attach-project, .send-goal, .chat-suggestions button, .agent-composer-tools select, .agent-model-chip, .agent-local-chip, .agent-composer-footer button, .progress-check b, .entrypoint-picks button {
   font-size: clamp(13px, .86vw, 15px);
 }
