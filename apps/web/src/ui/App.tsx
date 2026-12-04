@@ -153,6 +153,7 @@ export default function App() {
   const [optimizationSpecDirty, setOptimizationSpecDirty] = useState(false)
   const [chatDraft, setChatDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [sendingLabel, setSendingLabel] = useState('Agent 正在整理信息')
   const [events, setEvents] = useState<EventItem[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -489,7 +490,7 @@ export default function App() {
     const memoryCommand = rawText.match(/^记住(?:(?:到|在)(?:本)?项目)?[：:]\s*([\s\S]+)$/)
     if (memoryCommand) {
       const scope = /^(?:记住到项目|记住在项目|记住到本项目|记住在本项目)[：:]/.test(rawText) ? 'project' : 'global'
-      setSending(true); setError(''); setChatDraft('')
+      setSending(true); setSendingLabel('正在保存 Agent 记忆'); setError(''); setChatDraft('')
       try {
         const result = await api(`/tasks/${task.id}/memories`, { method: 'POST', body: JSON.stringify({ scope, content: memoryCommand[1], command: rawText }) })
         setMessages(current => [...current, result.user_message, result.assistant_message])
@@ -513,7 +514,7 @@ export default function App() {
       const request = slashCommand[2]?.trim() || '请根据当前项目直接执行此技能的分析流程。'
       messageText = `启用 Skill「${selectedSkill.name}」\n\n${selectedSkill.prompt}\n\n本次具体需求：${request}`
     }
-    setSending(true); setError(''); setChatDraft(''); setSkillPickerOpen(false)
+    setSending(true); setSendingLabel('Agent 正在分析需求与验证条件'); setError(''); setChatDraft(''); setSkillPickerOpen(false)
     try {
       const result = await api(`/tasks/${task.id}/messages`, { method: 'POST', body: JSON.stringify({ message: messageText, entrypoint }) })
       setMessages(current => [...current, { id: Date.now(), role: 'user', content: messageText, created_at: new Date().toISOString() }, result.assistant_message])
@@ -585,7 +586,7 @@ export default function App() {
 
   async function confirmOptimizationSpec() {
     if (!task || !progress?.optimization_spec || sending) return
-    setSending(true); setError('')
+    setSending(true); setSendingLabel('正在确认优化目标与执行路线'); setError('')
     try {
       const result = await api(`/tasks/${task.id}/optimization-spec`, {
         method: 'POST', body: JSON.stringify(progress.optimization_spec)
@@ -603,7 +604,7 @@ export default function App() {
 
   async function startBuild() {
     if (!task || !progress?.build_ready || optimizationSpecDirty) return
-    setSending(true); setError('')
+    setSending(true); setSendingLabel('正在准备隔离工作区'); setError('')
     try {
       const result = await api(`/tasks/${task.id}/start-build`, { method: 'POST', body: JSON.stringify({}) })
       if (result.config) {
@@ -1076,7 +1077,7 @@ export default function App() {
         {task && <section className="agent-conversation">
           <div className="agent-heading"><div className="agent-heading-icon"><Sparkles size={17}/></div><div className="agent-heading-copy"><b>PerfPilot Agent</b><span>{progress?.build_ready ? '信息已齐备，可以开始构建' : '先读取项目，再确认需求与验证标准'}</span></div><span className="agent-session" title={agentStatus?.configured ? '已授权项目文本发送到所选模型服务' : '未配置模型服务，当前使用本地规则引导'}><i/>{agentStatus?.configured ? `${agentStatus.provider === 'deepseek' ? 'DEEPSEEK' : 'LOCAL MODEL'} · ${agentStatus.model}` : '本地引导 · 未配置模型服务'}</span></div>
           <div className="agent-pinned-context"><div><span>当前项目</span><b><Folder size={14}/>{projects.find(p => p.id === projectId)?.name || '未选择项目'}</b>{progress?.analysis_summary.project_profile && <small className="agent-project-tech">{[progress.analysis_summary.project_profile.languages.join(' / '), progress.analysis_summary.project_profile.frameworks.map(item => item.name).join(' · '), progress.analysis_summary.project_profile.build_systems.map(item => item.name).join(' · ')].filter(Boolean).join('  ·  ') || '正在生成项目画像'}</small>}</div><div className="agent-pinned-goal"><span>优化目标</span><p>{goal || '等待确认优化目标'}</p></div><div className="agent-pinned-stage"><span>流程</span><b>{workspaceStarted ? '优化工作台' : progress?.build_ready ? '需求已齐备' : '需求确认中'}</b></div></div>
-          <div className="conversation-scroll"><div className="conversation-label">对话 · {projects.find(p => p.id === projectId)?.name || '当前项目'}</div>{messages.map(message => <article className={`chat-message ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={14}/> : '你'}</div><div className="message-content"><div className="message-author">{message.role === 'assistant' ? 'PERFPILOT AGENT' : '你'}<time>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="message-bubble">{message.role === 'assistant' ? <div className="agent-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.content}</div></div></article>)}{sending && <div className="agent-thinking"><span/><span/><span/>Agent 正在整理信息</div>}<div className="conversation-end" ref={conversationEndRef}/></div>
+          <div className="conversation-scroll"><div className="conversation-label">对话 · {projects.find(p => p.id === projectId)?.name || '当前项目'}</div>{messages.map(message => <article className={`chat-message ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={14}/> : '你'}</div><div className="message-content"><div className="message-author">{message.role === 'assistant' ? 'PERFPILOT AGENT' : '你'}<time>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="message-bubble">{message.role === 'assistant' ? <div className="agent-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.content}</div></div></article>)}{sending && <div className="agent-thinking" role="status" aria-live="polite" aria-atomic="true"><span/><span/><span/>{sendingLabel}</div>}<div className="conversation-end" ref={conversationEndRef}/></div>
           <div className="agent-compose-area">
             {progress?.optimization_spec && <div className={`optimization-spec-card ${progress.optimization_spec.confirmed ? 'confirmed' : ''}`}>
               <div className="optimization-spec-heading"><div><b>确认本次优化任务</b><span>Agent 的识别结果是建议，开始前由你确认优化目标和边界。</span></div><small>{progress.optimization_spec.confirmed && !optimizationSpecDirty ? '已确认' : '待确认'}</small></div>
