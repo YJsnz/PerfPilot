@@ -3373,7 +3373,7 @@ def build_task_report(task_id: str) -> str:
     lines.extend(["", "## 事件记录", ""])
     lines.extend(f"- {event['created_at']} · `{event['type']}` · {json.loads(event['payload_json']).get('summary', '')}" for event in events)
     lines.extend(["", "## 限制", "", "此报告只总结本地留存的分析和实验数据。未运行的工具或缺少的数据不会被补造；工作目录隔离不是操作系统级沙箱。", ""])
-    return "\n".join(lines)
+    return redact_sensitive_text("\n".join(lines))
 
 
 OPTIMIZATION_SPEC_VERSION = 1
