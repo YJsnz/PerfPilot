@@ -120,6 +120,23 @@ export default function OptimizationWorkbench(props: Props) {
     props.hardConstraints.max_memory_mb != null ? `内存 ≤ ${props.hardConstraints.max_memory_mb} MiB` : '',
     props.hardConstraints.accuracy_tolerance != null ? `精度容差 ${props.hardConstraints.accuracy_tolerance}` : '',
   ].filter(Boolean)
+  const samplesByMetric = new Map<string, number[]>()
+  props.experimentHistory.forEach(item => {
+    if (item.metric_status !== 'measured' || !Array.isArray(item.samples)) return
+    const metricKey = String(item.metric || '')
+    const values = item.samples.filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value))
+    if (!values.length) return
+    samplesByMetric.set(metricKey, [...(samplesByMetric.get(metricKey) || []), ...values])
+  })
+  const sampleDomains = new Map<string, { min: number; max: number; span: number }>()
+  samplesByMetric.forEach((values, metricKey) => {
+    const rawMin = Math.min(...values)
+    const rawMax = Math.max(...values)
+    const padding = rawMax === rawMin ? Math.abs(rawMin) * 0.05 || 1 : 0
+    const min = rawMin - padding
+    const max = rawMax + padding
+    sampleDomains.set(metricKey, { min, max, span: max - min || 1 })
+  })
 
   return <section className="optimizer-workbench">
     <header className="optimizer-header">
@@ -235,7 +252,28 @@ export default function OptimizationWorkbench(props: Props) {
         <details className="optimizer-evidence-details">
           <summary>查看实验与 CPU 热点原始记录 <span>{props.experimentHistory.length} 次实验</span></summary>
           <div className="optimizer-evidence-grid">
-            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => { const spread = item.sample_summary; const cv = spread?.coefficient_variation_percent; const cpu = item.secondary_metrics?.cpu_time_seconds?.median; const rss = item.secondary_metrics?.peak_rss_mb; const stages = item.vision_stage_metrics?.stages; const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}; return <div className="optimizer-evidence-row" key={item.experiment_id || index}><span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b><small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>{stages && item.vision_stage_metrics?.status === 'measured' && <div className="optimizer-stage-metrics"><b>视觉阶段中位数 <span>程序自计时 · ms</span></b><div>{Object.entries(stageLabels).map(([key,label]) => <span key={key}><small>{label}</small><strong>{typeof stages[key]?.median === 'number' ? stages[key].median.toFixed(2) : '—'}</strong></span>)}</div></div>}</div>})}</div>
+            <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => {
+              const spread = item.sample_summary
+              const cv = spread?.coefficient_variation_percent
+              const cpu = item.secondary_metrics?.cpu_time_seconds?.median
+              const rss = item.secondary_metrics?.peak_rss_mb
+              const stages = item.vision_stage_metrics?.stages
+              const samples: number[] = item.metric_status === 'measured' && Array.isArray(item.samples) ? item.samples.filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)) : []
+              const domain = sampleDomains.get(String(item.metric || '')) || { min: 0, span: 1 }
+              const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}
+              return <div className="optimizer-evidence-row" key={item.experiment_id || index}>
+                <span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b>
+                <small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>
+                {samples.length > 0 && <div className="optimizer-sample-distribution">
+                  <svg viewBox="0 0 240 32" role="img" aria-label={`${item.kind === 'baseline' ? '基线' : '候选'} ${samples.length} 次实测样本分布`}>
+                    <line x1="8" y1="16" x2="232" y2="16"/>
+                    {samples.map((value, sampleIndex) => <circle key={sampleIndex} cx={8 + ((value - domain.min) / domain.span) * 224} cy={7 + (sampleIndex % 5) * 4.5} r="2.7"/>)}
+                  </svg>
+                  <div><span>{metric(Math.min(...samples), item.metric, item.metric_label, item.metric_unit)} — {metric(Math.max(...samples), item.metric, item.metric_label, item.metric_unit)}</span><small>实测样本 · 同指标共享横轴范围</small></div>
+                </div>}
+                {stages && item.vision_stage_metrics?.status === 'measured' && <div className="optimizer-stage-metrics"><b>视觉阶段中位数 <span>程序自计时 · ms</span></b><div>{Object.entries(stageLabels).map(([key,label]) => <span key={key}><small>{label}</small><strong>{typeof stages[key]?.median === 'number' ? stages[key].median.toFixed(2) : '—'}</strong></span>)}</div></div>}
+              </div>
+            })}</div>
             <div><h4>CPU 热点（自身耗时）</h4>{(props.cpuProfile?.tottime_hotspots || props.cpuProfile?.hotspots || []).slice(0, 6).map((row, index) => <div className="optimizer-evidence-row" key={`${row.file}-${row.line}-${index}`}><span>{row.function}</span><b>{row.self_seconds.toFixed(6)} s</b><small>{row.calls.toLocaleString()} 次</small></div>)}</div>
           </div>
         </details>
