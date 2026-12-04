@@ -108,7 +108,7 @@ export default function SettingsCenter(props: Props) {
       </header>
       <div className="settings-center-body">
         <nav className="settings-center-nav" aria-label="设置分类">
-          {sections.map(item => { const Icon = item.icon; return <button key={item.id} className={section === item.id ? 'selected' : ''} onClick={() => setSection(item.id)}><Icon size={16}/><span>{item.label}</span>{section === item.id && <i/>}</button> })}
+          {sections.map(item => { const Icon = item.icon; return <button key={item.id} className={section === item.id ? 'selected' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => setSection(item.id)}><Icon size={16}/><span>{item.label}</span>{section === item.id && <i/>}</button> })}
         </nav>
         <main className="settings-center-content">
           {!config ? <div className="settings-center-loading"><span className="settings-spinner"/>正在读取本机设置…</div> : <>

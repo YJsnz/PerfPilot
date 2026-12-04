@@ -150,3 +150,96 @@
   .memory-limit { grid-template-columns: 1fr 84px; }
   .settings-center-footer { padding: 0 12px; }
 }
+
+/* Settings uses a spacious, editor-like shell so dense capability controls stay readable. */
+.settings-center {
+  width: min(1120px, 100%);
+  height: min(860px, calc(100dvh - 40px));
+  color: var(--pp-text);
+  background: var(--pp-canvas);
+  border-color: var(--pp-border-strong);
+  border-radius: var(--pp-radius-lg);
+  box-shadow: var(--pp-shadow-overlay);
+}
+.settings-center-header {
+  min-height: 88px;
+  grid-template-columns: 220px minmax(0, 1fr) 40px;
+  gap: 24px;
+  padding: 18px 24px;
+  background: var(--pp-surface);
+}
+.settings-center-brand small,
+.settings-center-footer > span { font-size: 12px; }
+.settings-center-heading h2 { font-size: 21px; }
+.settings-center-heading p,
+.settings-section-title p { font-size: 14px; }
+.settings-center-body { grid-template-columns: 228px minmax(0, 1fr); }
+.settings-center-nav { padding: 22px 14px; background: var(--pp-surface); }
+.settings-center-nav button { min-height: 44px; font-size: 14px; }
+.settings-center-nav button.selected {
+  background: #2b332f;
+  box-shadow: inset 2px 0 var(--pp-accent);
+}
+.settings-center-content { padding: 30px clamp(24px, 4vw, 48px) 36px; }
+.settings-section,
+.memory-settings { max-width: 820px; }
+.settings-section-title { gap: 16px; margin-bottom: 26px; }
+.settings-section-title h3 { font-size: 19px; }
+.settings-section-icon { width: 40px; height: 40px; }
+.settings-provider-row { min-height: 76px; padding: 15px 17px; }
+.settings-provider-row b,
+.settings-preference-row b,
+.settings-capability-copy b,
+.settings-safety-list b { font-size: 14px; }
+.settings-provider-row small,
+.settings-field,
+.settings-field small,
+.settings-info-banner,
+.settings-preference-row small,
+.settings-capability-copy small,
+.settings-capability-meta > span,
+.settings-safety-list small,
+.settings-safety-note,
+.settings-model-test-note,
+.settings-model-probe-grid article > span,
+.settings-model-probe-grid article > small,
+.memory-create > div:first-child small,
+.memory-row p,
+.memory-row small { font-size: 12px; }
+.settings-field { margin: 20px 0; font-size: 13px; }
+.settings-field input,
+.settings-field select { height: 42px; font-size: 14px; }
+.settings-test-button,
+.settings-cancel,
+.settings-save { min-height: 38px; font-size: 13px; }
+.settings-capability-row { min-height: 82px; padding: 14px 15px; }
+.settings-capability-copy code,
+.settings-capability-copy em,
+.settings-safety-list article > span,
+.settings-model-probe-grid article > b,
+.settings-model-probe-heading small,
+.settings-model-probe > p,
+.memory-list-heading span,
+.memory-meta b,
+.memory-meta span,
+.memory-row small,
+.memory-empty span { font-size: 12px; }
+.settings-preference-row { min-height: 68px; padding: 13px 14px; }
+.settings-model-probe { padding: 15px; }
+.settings-model-probe-grid article { padding: 11px; }
+.settings-center-footer { min-height: 68px; padding: 0 24px; background: var(--pp-surface); }
+.settings-center button:focus-visible,
+.settings-center input:focus-visible,
+.settings-center select:focus-visible,
+.settings-center textarea:focus-visible { outline-color: var(--pp-focus); }
+@media (max-width: 720px) {
+  .settings-center { height: calc(100dvh - 20px); }
+  .settings-center-header { grid-template-columns: minmax(0, 1fr) 40px; padding: 12px 14px; }
+  .settings-center-heading h2 { font-size: 18px; }
+  .settings-center-heading p { font-size: 13px; }
+  .settings-center-nav button { min-height: 40px; font-size: 13px; }
+  .settings-center-content { padding: 20px 14px 28px; }
+  .settings-section-title h3 { font-size: 17px; }
+  .settings-section-title p { font-size: 13px; }
+  .settings-center-footer { min-height: 64px; padding: 0 12px; }
+}
