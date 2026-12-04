@@ -878,7 +878,9 @@ export default function App() {
 
   async function startAutonomousOptimization(targetOverride?: string) {
     if (!task || !configSaved || !executionApproved || runnerBusy || ['queued', 'running', 'pausing', 'paused'].includes(optimization?.status || '')) return
-    if ((buildCommand.trim() || testCommand.trim()) && !buildApproved) { setError('当前配置含构建或测试命令；请先单独批准构建与测试。'); return }
+    const target = targetOverride || selectedExecutionTarget
+    const cudaSanitizerBuildRequired = target === 'gpu' && containsCudaSource(projectTrees[projectId] || [])
+    if ((buildCommand.trim() || testCommand.trim() || cudaSanitizerBuildRequired) && !buildApproved) { setError(cudaSanitizerBuildRequired ? 'GPU/CUDA 自动优化会编译候选并运行 Compute Sanitizer；请先单独批准本机构建。' : '当前配置含构建或测试命令；请先单独批准构建与测试。'); return }
     if (!settingsDraft?.privacy.share_project_context) { setError('自动优化需要把项目与实验上下文发送给当前模型；请先在设置 → 模型与 API 中授权。'); return }
     setError(''); setRunnerBusy(true)
     try {
@@ -1297,7 +1299,7 @@ export default function App() {
           buildCommand={buildCommand} setBuildCommand={value => { setBuildCommand(value); setConfigSaved(false); setBuildApproved(false); setExecutionApproved(false) }}
           testCommand={testCommand} setTestCommand={value => { setTestCommand(value); setConfigSaved(false); setBuildApproved(false); setExecutionApproved(false) }}
           configSaved={configSaved} projectContextShareAllowed={Boolean(settingsDraft?.privacy.share_project_context)}
-          buildApprovalRequired={Boolean(buildCommand.trim() || testCommand.trim() || activeRail === 'CUDA 优化台' || optimizationTab === 'CUDA 工具')}
+          buildApprovalRequired={Boolean(buildCommand.trim() || testCommand.trim() || activeRail === 'CUDA 优化台' || optimizationTab === 'CUDA 工具' || ((activeRail === 'CUDA 优化台' ? 'gpu' : selectedExecutionTarget) === 'gpu' && containsCudaSource(projectTrees[projectId] || [])))}
           buildApproved={buildApproved} setBuildApproved={setBuildApproved}
           executionApproved={executionApproved} setExecutionApproved={setExecutionApproved}
           runnerBusy={runnerBusy} onStartOptimization={() => void startAutonomousOptimization(activeRail === 'CUDA 优化台' ? 'gpu' : undefined)} onCancelOptimization={() => void cancelAutonomousOptimization()}

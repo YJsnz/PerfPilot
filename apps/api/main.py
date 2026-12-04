@@ -3224,6 +3224,40 @@ def run_cuda_sanitizer(task_id: str, source_name: str, tool: str = "memcheck",
     return result
 
 
+def run_cuda_sanitizer_on_candidate(candidate_root: Path, source_name: str,
+                                    extra_sources: Any = None, tool: str = "memcheck") -> dict[str, Any]:
+    """Sanitize the CUDA sources from an isolated candidate without touching its files or baseline records."""
+    if tool not in {"memcheck", "racecheck", "initcheck", "synccheck"}:
+        raise ValueError("不支持该 CUDA Sanitizer 类型。")
+    if not candidate_root.is_dir():
+        raise ValueError("CUDA 候选副本不存在。")
+    nvcc, sanitizer = executable_path("nvcc"), executable_path("compute-sanitizer")
+    host_compiler, compiler_env = cuda_host_toolchain()
+    if not nvcc: raise ValueError("未检测到 nvcc，无法编译 CUDA 文件。")
+    if not sanitizer: raise ValueError("未检测到 Compute Sanitizer。")
+    if os.name == "nt" and not host_compiler: raise ValueError("找到了 nvcc，但没有可用的 Visual Studio C++ 主机编译器环境。")
+    sources = normalize_cuda_sources(source_name, extra_sources)
+    created = now()
+    with tempfile.TemporaryDirectory(prefix="cuda-candidate-sanitize-", dir=RUNS, ignore_cleanup_errors=True) as run_dir:
+        worktree = Path(run_dir) / "project"
+        snapshot_directory(candidate_root, worktree)
+        binary = worktree / ("perfpilot_cuda.exe" if os.name == "nt" else "perfpilot_cuda")
+        compile_result = compile_cuda_sources(worktree, sources, binary, nvcc, compiler_env)
+        if not compile_result["ok"]:
+            compiler_output = compile_result.get("stdout", "") + compile_result.get("stderr", "")
+            status = "HOST_COMPILER_UNSUPPORTED" if "unsupported Microsoft Visual Studio version" in compiler_output else "COMPILE_FAILED"
+            check = None
+        else:
+            check = run_one([sanitizer, "--tool", tool, "--error-exitcode", "99", str(binary)],
+                            worktree, 120, "total_runtime_ms", compiler_env)
+            status = "PASSED" if check["ok"] else ("PERMISSION_REQUIRED" if "ERR_NVGPUCTRPERM" in (check.get("stdout", "") + check.get("stderr", "")) else f"{tool.upper()}_FAILED")
+    return {"status": status, "tool": tool, "source": sources[0].as_posix(),
+            "sources": [item.as_posix() for item in sources], "created_at": created,
+            "scope": "isolated_candidate_snapshot", "compile": compile_result, "check": check,
+            "summary": "候选 CUDA 源已在独立副本中通过 Compute Sanitizer。" if status == "PASSED"
+            else f"候选 CUDA Sanitizer 未通过：{status}。候选不会进入性能测量或最佳版本。"}
+
+
 def cuda_metric_hypotheses(metrics: list[dict[str, Any]], metric_status: str) -> list[dict[str, Any]]:
     """Map real Nsight counter names to cautious follow-up questions, never to speedup claims."""
     if metric_status != "measured":
@@ -4360,6 +4394,12 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
 
 def requires_build_approval(config: dict[str, Any]) -> bool:
     return bool(config.get("build_command") or config.get("test_command"))
+
+
+def optimization_build_approval_required(task_id: str, config: dict[str, Any], target: str) -> bool:
+    """CUDA optimization compiles the candidate for Sanitizer even without a user build command."""
+    return requires_build_approval(config) or (
+        target == "gpu" and bool(task_analysis_snapshot(task_id).get("cuda_files")))
 
 
 def validate_command(command: Any) -> list[str]:
@@ -5583,7 +5623,37 @@ def autonomous_optimization_worker(task_id: str) -> None:
                      no_improvement=0, stop_reason=None, error=None)
         target = execution_target_for_task(task_id)
         selected_target = target["selected"]
+        cuda_sources = task_analysis_snapshot(task_id).get("cuda_files", [])
         state.update(execution_target=selected_target, execution_target_recommendation=target["recommended"])
+
+        def sanitize_cuda_candidate(candidate_root: Path, changed_files: list[str], trace: list[dict[str, Any]]) -> dict[str, Any]:
+            touches_cuda = any(PurePosixPath(path.replace("\\", "/")).suffix.lower() in {".cu", ".cuh", ".h", ".hpp"}
+                               for path in changed_files)
+            if selected_target != "gpu" or not cuda_sources or not touches_cuda:
+                return {"status": "SKIPPED", "summary": "候选没有修改 CUDA 源或头文件，无需重复 Sanitizer。"}
+            operation_id = None
+            if len(cuda_sources) > 33:
+                result = {"status": "UNAVAILABLE", "summary": "项目 CUDA 编译单元超过单次 Sanitizer 上限 33 个。"}
+            else:
+                operation: dict[str, str] = {}
+                sources = [str(item) for item in cuda_sources]
+                payload = {"task_id": task_id, "source": sources[0], "tool": "memcheck",
+                           "extra_sources": sources[1:], "execution_approved": True, "build_approved": True}
+                try:
+                    result = run_optimizer_tool(
+                        task_id, "cuda_sanitize",
+                        lambda: run_cuda_sanitizer_on_candidate(candidate_root, sources[0], sources[1:], "memcheck"),
+                        payload, {"execution_approved": True, "build_approved": True}, operation)
+                    operation_id = operation.get("operation_id")
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    result = {"status": "UNAVAILABLE", "summary": str(exc)[:400]}
+            status = result.get("status", "UNAVAILABLE")
+            trace.append({"step": "候选 CUDA Sanitizer", "tool": "cuda_sanitize", "tool_id": "cuda_sanitize",
+                          "operation_id": operation_id,
+                          "status": "completed" if status == "PASSED" else "failed",
+                          "detail": str(result.get("summary") or status)[:400]})
+            return result
+
         state.update(stage="knowledge_search")
         write_optimization_state(task_id, state)
         if not pause_at_checkpoint("knowledge_search"):
@@ -5610,7 +5680,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if not pause_at_checkpoint("baseline"):
             finish_cancelled()
             return
-        baseline_build_approved = bool(requires_build_approval(config))
+        baseline_build_approved = optimization_build_approval_required(task_id, config, selected_target)
         baseline = run_optimizer_tool(task_id, "optimization_measurement",
                                       lambda: measure(task_id, "baseline", config["baseline_command"], source_root, config,
                                                       cancel_event=cancel_event),
@@ -5653,11 +5723,36 @@ def autonomous_optimization_worker(task_id: str) -> None:
         best_root_path = candidate_root(task_id)
         proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
         starting_proposal = json.loads(proposal_rows[0]["proposal_json"]) if proposal_rows else None
+        starting_candidate_ready = True
         if best_root_path.is_dir() and proposal_rows and proposal_rows[0]["status"] == "applied":
             current_iteration = 1
+            starting_trace: list[dict[str, Any]] = []
+            changed_files = (starting_proposal or {}).get("changed_files", [])
+            sanitizer = sanitize_cuda_candidate(best_root_path, changed_files, starting_trace)
+            if sanitizer.get("status") not in {"PASSED", "SKIPPED"}:
+                sanitizer_failed = sanitizer.get("status") == "COMPILE_FAILED" or str(sanitizer.get("status", "")).endswith("_FAILED")
+                item = {"iteration": current_iteration, "title": (starting_proposal or {}).get("title", "已批准候选"),
+                        "summary": str(sanitizer.get("summary") or "候选 CUDA Sanitizer 无法完成。"),
+                        "status": "rejected" if sanitizer_failed else "insufficient_evidence",
+                        "median": None, "improvement_percent": None,
+                        "correctness_status": "FAIL" if sanitizer_failed else "INCONCLUSIVE",
+                        "changed_files": changed_files, "unified_diff": (starting_proposal or {}).get("unified_diff", ""),
+                        "execution_trace": starting_trace}
+                state["iterations"].append(item)
+                shutil.rmtree(best_root_path, ignore_errors=True)
+                with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
+                if sanitizer_failed:
+                    no_improvement += 1
+                else:
+                    starting_candidate_ready = False
+                    state["stop_reason"] = "insufficient_evidence"
+                state.update(no_improvement=no_improvement, stage="generating_candidate")
+                write_optimization_state(task_id, state)
+                emit(task_id, "optimization_iteration_completed", item)
+        if starting_candidate_ready and best_root_path.is_dir() and proposal_rows and proposal_rows[0]["status"] == "applied":
             state.update(stage="measuring_candidate", iteration=current_iteration)
             write_optimization_state(task_id, state)
-            candidate_build_approved = bool(requires_build_approval(config))
+            candidate_build_approved = optimization_build_approval_required(task_id, config, selected_target)
             measurement_operation: dict[str, str] = {}
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
@@ -5706,7 +5801,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "pareto_status": pareto_status,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
-                    "execution_trace": [
+                    "execution_trace": starting_trace + [
                         {"step": "Runner 测量", "tool": "optimization_measurement", "tool_id": "optimization_measurement",
                          "operation_id": measurement_operation.get("operation_id"),
                          "status": "completed" if measured.get("metric_status") == "measured" else "inconclusive",
@@ -5829,9 +5924,31 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 emit(task_id, "optimization_iteration_completed", item)
                 continue
             state["generation_failures"] = 0
+            sanitizer = sanitize_cuda_candidate(trial_root, changed_files, generation_trace)
+            if sanitizer.get("status") not in {"PASSED", "SKIPPED"}:
+                sanitizer_failed = sanitizer.get("status") == "COMPILE_FAILED" or str(sanitizer.get("status", "")).endswith("_FAILED")
+                item = {"iteration": current_iteration, "title": proposal.get("title", "CUDA 候选未通过 Sanitizer"),
+                        "summary": str(sanitizer.get("summary") or "候选 CUDA Sanitizer 无法完成。"),
+                        "status": "rejected" if sanitizer_failed else "insufficient_evidence",
+                        "median": None, "improvement_percent": None,
+                        "correctness_status": "FAIL" if sanitizer_failed else "INCONCLUSIVE",
+                        "changed_files": changed_files, "patch_integrity": patch_integrity,
+                        "unified_diff": proposal["unified_diff"], "execution_trace": generation_trace}
+                state["iterations"].append(item)
+                shutil.rmtree(trial_root, ignore_errors=True)
+                if sanitizer_failed:
+                    no_improvement += 1
+                else:
+                    state["stop_reason"] = "insufficient_evidence"
+                state.update(no_improvement=no_improvement, stage="generating_candidate")
+                write_optimization_state(task_id, state)
+                emit(task_id, "optimization_iteration_completed", item)
+                if not sanitizer_failed:
+                    break
+                continue
             state.update(stage="measuring_candidate", changed_files=changed_files)
             write_optimization_state(task_id, state)
-            candidate_build_approved = bool(requires_build_approval(config))
+            candidate_build_approved = optimization_build_approval_required(task_id, config, selected_target)
             measurement_operation: dict[str, str] = {}
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], trial_root, config,
@@ -7664,14 +7781,16 @@ class Handler(BaseHTTPRequestHandler):
                 config_rows = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
                 if not config_rows: return self.reply(409, {"error": "run_config_required"})
                 config = json.loads(config_rows[0]["config_json"])
-                if requires_build_approval(config) and data.get("build_approved") is not True:
+                selected_target = str(data.get("execution_target") or execution_target_for_task(task_id)["selected"])
+                build_approval_required = optimization_build_approval_required(task_id, config, selected_target)
+                if build_approval_required and data.get("build_approved") is not True:
                     return self.reply(400, {"error": "explicit_build_approval_required"})
-                if requires_build_approval(config):
-                    emit(task_id, "build_approved", {"operation": "optimization", "summary": "用户单独批准了本轮自动优化中的构建/测试步骤。"})
+                if build_approval_required:
+                    emit(task_id, "build_approved", {"operation": "optimization", "build_approval_required": True,
+                                                       "summary": "用户单独批准了本轮自动优化中的构建/测试或 CUDA Sanitizer 编译。"})
                 errors = validate_run_config({**config, "command": config.get("baseline_command")})
                 if errors: return self.reply(400, {"error": "invalid_run_config", "details": errors})
                 try:
-                    selected_target = str(data.get("execution_target") or execution_target_for_task(task_id)["selected"])
                     spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
                     budget = spec["experiment_budget"]
                     save_execution_target(task_id, selected_target)
