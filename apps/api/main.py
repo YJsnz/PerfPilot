@@ -2415,15 +2415,15 @@ def automatic_knowledge_query(task_id: str) -> str:
     return re.sub(r"\s+", " ", f"{topics} {focus} 官方性能优化文档 profiling best practices").strip()[:240]
 
 
-def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
-    """Return assistant text and provider label; local guidance remains available without a key."""
+def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    """Return assistant text, provider label, and bounded inference/citation metadata."""
     provider_name = model_provider_state()["provider"]
     provider_state = model_provider_state()
-    if not provider_state["configured"]: return agent_followup(progress), "local_fallback"
+    if not provider_state["configured"]: return agent_followup(progress), "local_fallback", {"status": "fallback", "cited_sources": [], "invalid_citation_count": 0, "knowledge_source_count": 0}
     if not app_settings()["privacy"]["share_project_context"]:
-        return ("本地项目和任务内容尚未获准发送给模型服务。我先按本机已收集的信息继续；如需模型分析，请在设置 → 模型与 API 中开启“允许发送项目与任务上下文”。", "local_fallback")
+        return ("本地项目和任务内容尚未获准发送给模型服务。我先按本机已收集的信息继续；如需模型分析，请在设置 → 模型与 API 中开启“允许发送项目与任务上下文”。", "local_fallback", {"status": "fallback", "cited_sources": [], "invalid_citation_count": 0, "knowledge_source_count": 0})
     task = task_row(task_id)
-    if not task: return agent_followup(progress), "local_fallback"
+    if not task: return agent_followup(progress), "local_fallback", {"status": "fallback", "cited_sources": [], "invalid_citation_count": 0, "knowledge_source_count": 0}
     history = rows("SELECT role,content FROM messages WHERE task_id=? ORDER BY id DESC LIMIT 12", (task_id,))
     history.reverse()
     retrieval_query = (history[-1]["content"] if history else "") + " " + json.loads(task["goal_json"] or "{}").get("user_goal", "")
@@ -2456,9 +2456,38 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
                 elif item.get("url"):
                     references.append(f"- [{item['title']}]({item['url']})")
             answer += "\n".join(references)
-        return answer, provider_name
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError, json.JSONDecodeError):
-        return "模型服务暂时不可用，我先按已收集的信息继续引导：\n\n" + agent_followup(progress), "local_fallback"
+        cited_sources = [{"source_kind": item.get("source_kind", "external"), "title": item.get("title", ""),
+                          "url": item.get("url", ""), "path": item.get("path"),
+                          "line_start": item.get("line_start"), "line_end": item.get("line_end")}
+                         for item in (knowledge_sources[number - 1] for number in valid_numbers)]
+        return answer, provider_name, {"status": "inferred", "model": provider_state.get("model"),
+                                       "cited_sources": cited_sources,
+                                       "invalid_citation_count": len(invalid_numbers),
+                                       "knowledge_source_count": len(knowledge_sources),
+                                       "citation_membership_validated": True,
+                                       "semantic_citation_grounding": "not_verified"}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
+        return "模型服务暂时不可用，我先按已收集的信息继续引导：\n\n" + agent_followup(progress), "local_fallback", {"status": "fallback", "cited_sources": [], "invalid_citation_count": 0, "knowledge_source_count": len(knowledge_sources), "error_type": type(exc).__name__}
+
+
+def save_agent_reply_evidence(task_id: str, provider: str, inference: dict[str, Any],
+                              operation_id: str) -> dict[str, Any]:
+    model_generated = inference.get("status") == "inferred" and provider != "local_fallback"
+    source = f"model:{provider}" if model_generated else "local_agent_fallback"
+    citation_count = len(inference.get("cited_sources", []))
+    summary = (f"Agent 需求回复由 {provider} 生成，确认 {citation_count} 个引用编号属于本轮提供的资料；"
+               "引用语义支持性未自动验证。" if model_generated else
+               "需求回复使用本地引导；模型未获授权或当前不可用。")
+    return save_evidence(task_id, "model_inference", source,
+                         "inferred" if model_generated else "fallback", summary,
+                         {"inference_kind": "requirement_dialogue", "provider": provider,
+                          "model": inference.get("model"), "operation_id": operation_id,
+                          "cited_sources": inference.get("cited_sources", []),
+                          "knowledge_source_count": inference.get("knowledge_source_count", 0),
+                          "invalid_citation_count": inference.get("invalid_citation_count", 0),
+                          "citation_membership_validated": inference.get("citation_membership_validated", False),
+                          "semantic_citation_grounding": inference.get("semantic_citation_grounding", "not_applicable"),
+                          "error_type": inference.get("error_type")})
 
 
 def validate_unified_diff(patch_text: str, snapshot: Path) -> list[str]:
@@ -7285,9 +7314,12 @@ class Handler(BaseHTTPRequestHandler):
                     if readme_excerpt: brief.append("README 摘要片段：\n" + readme_excerpt[:1800])
                 if not analysis["analysis_complete"]:
                     brief.append(f"有 {len(analysis['unreadable_text_files'])} 个文本文件未能完整解析；信息进度不会标记为完成。")
-                assistant_text, provider = deepseek_reply(task_id, progress)
+                reply_operation_id = uuid.uuid4().hex
+                assistant_text, provider, reply_inference = deepseek_reply(task_id, progress)
+                reply_evidence = save_agent_reply_evidence(task_id, provider, reply_inference, reply_operation_id)
                 save_message(task_id, "assistant", assistant_text,
-                             {"kind": "project_analysis", "analysis_complete": analysis["analysis_complete"], "provider": provider})
+                             {"kind": "project_analysis", "analysis_complete": analysis["analysis_complete"],
+                              "provider": provider, "evidence_id": reply_evidence["id"]})
                 messages = rows("SELECT id,role,content,meta_json,created_at FROM messages WHERE task_id=? ORDER BY id", (task_id,))
                 for message in messages: message["meta"] = json.loads(message.pop("meta_json"))
                 return self.reply(201, {"id": task_id, "status": "UNDERSTANDING", "skill_suggestions": suggested,
@@ -7330,15 +7362,19 @@ class Handler(BaseHTTPRequestHandler):
                                                           "stage": "context_and_response",
                                                           "summary": "已接收需求；正在整理项目证据并生成 Agent 回复。"})
                 try:
-                    assistant_text, provider = deepseek_reply(task_id, progress)
+                    assistant_text, provider, reply_inference = deepseek_reply(task_id, progress)
                 except Exception as exc:
                     emit(task_id, "agent_response_failed", {"operation_id": reply_operation_id,
                                                              "error_type": type(exc).__name__,
                                                              "summary": "Agent 回复生成失败；请查看错误提示后重试。"})
                     raise
-                assistant = save_message(task_id, "assistant", assistant_text, {"kind": "requirement_followup", "provider": provider})
+                reply_evidence = save_agent_reply_evidence(task_id, provider, reply_inference, reply_operation_id)
+                assistant = save_message(task_id, "assistant", assistant_text,
+                                         {"kind": "requirement_followup", "provider": provider,
+                                          "evidence_id": reply_evidence["id"]})
                 emit(task_id, "agent_response_completed", {"operation_id": reply_operation_id,
                                                             "provider": provider,
+                                                            "evidence_id": reply_evidence["id"],
                                                             "duration_ms": round((time.perf_counter() - reply_started) * 1000, 1),
                                                             "summary": "Agent 回复已生成并保存。"})
                 emit(task_id, "requirements_updated", {"completed": progress["completed"], "total": progress["total"],
