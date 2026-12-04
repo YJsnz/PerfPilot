@@ -15,6 +15,8 @@ type KnowledgeSource = { id: string; query: string; title: string; url: string; 
 
 type Props = {
   taskId: string
+  projectName: string
+  onOpenProject: () => void
   goal: string
   experimentBudget?: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number; adaptive_extra_samples?: number; adaptive_cv_threshold_percent?: number }
   secondaryObjectives?: string[]
@@ -141,6 +143,25 @@ export default function OptimizationWorkbench(props: Props) {
     .slice(-5)
     .reverse()
   const routeLabel = props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'
+  const hasMeasuredRound = baseline != null || Boolean(optimization?.iterations.some(item => item.median != null))
+  const hasCandidateDiff = Boolean(patchProposal?.unified_diff) || Boolean(optimization?.iterations.some(item => item.unified_diff))
+  const workflowCurrent = active ? 3 : terminal ? 5 : !props.configSaved ? 1 : !props.diagnostics ? 2 : !hasMeasuredRound ? 3 : !hasCandidateDiff ? 4 : 5
+  const workflowSteps = [
+    { label: '项目', detail: props.projectName || '当前项目', target: 'project' },
+    { label: '目标与设备', detail: props.configSaved ? '运行配置已保存' : routeLabel, target: 'optimization-environment' },
+    { label: '诊断', detail: props.diagnostics ? (props.diagnostics.measured ? '含实测证据' : '静态推断') : '等待项目诊断', target: 'optimization-diagnosis' },
+    { label: '实验', detail: active ? (stages[optimization?.stage || ''] || '迭代中') : hasMeasuredRound ? '已有测量记录' : '等待基线采集', target: 'optimization-experiments' },
+    { label: 'Diff 审查', detail: hasCandidateDiff ? '候选包含代码差异' : '查看候选与实验记录', target: 'optimization-review' },
+    { label: '导出', detail: active ? '迭代结束后导出项目' : '报告与项目包', target: 'optimization-export' },
+  ]
+  const workflowCompletion = [true, props.configSaved, Boolean(props.diagnostics), hasMeasuredRound, hasCandidateDiff, false]
+  function goToWorkflowStep(target: string) {
+    if (target === 'project') { props.onOpenProject(); return }
+    const destination = document.getElementById(target) || (target === 'optimization-diagnosis' ? document.getElementById('optimization-agent-activity') : null)
+    if (!destination) return
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    destination.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+  }
   const activeConstraints = [
     props.hardConstraints.preserve_functional_output ? '保持功能正确性' : '按退出码检查正确性',
     props.hardConstraints.max_runtime_ms != null ? `运行时 ≤ ${props.hardConstraints.max_runtime_ms} ms` : '',
@@ -166,7 +187,7 @@ export default function OptimizationWorkbench(props: Props) {
   })
 
   return <section className="optimizer-workbench">
-    <header className="optimizer-header">
+    <header className="optimizer-header" id="optimization-export">
       <div>
         <div className="optimizer-eyebrow"><span/> PERFORMANCE WORKBENCH · {props.taskId.slice(0, 8)}</div>
         <h2>自动优化工作台</h2>
@@ -190,7 +211,15 @@ export default function OptimizationWorkbench(props: Props) {
       <div className="optimizer-context-field optimizer-context-runtime"><span>实际运行后端</span><b>待本轮实验记录确认</b></div>
     </div>
 
-    <section className="optimizer-target-card">
+    <nav className="optimizer-workflow-nav" aria-label="优化工作流程">
+      {workflowSteps.map((step, index) => <button type="button" key={step.target} className={`optimizer-workflow-step ${workflowCompletion[index] ? 'is-complete' : ''} ${index === workflowCurrent ? 'is-current' : ''}`} aria-current={index === workflowCurrent ? 'step' : undefined} onClick={() => goToWorkflowStep(step.target)}>
+        <span className="optimizer-workflow-index">{workflowCompletion[index] ? <Check size={13}/> : String(index + 1).padStart(2, '0')}</span>
+        <span className="optimizer-workflow-copy"><b>{step.label}</b><small>{step.detail}</small></span>
+        {index < workflowSteps.length - 1 && <i aria-hidden="true"/>}
+      </button>)}
+    </nav>
+
+    <section className="optimizer-target-card" id="optimization-environment">
       <div className="optimizer-target-main">
         <span className="optimizer-kicker"><Activity size={13}/> EXECUTION ENVIRONMENT · {props.executionTargetInfo?.confidence === 'high' ? 'HIGH CONFIDENCE' : 'PROJECT ANALYSIS'}</span>
         <div className="optimizer-target-title"><h3>本轮推理与优化环境</h3><span className="optimizer-current-target">当前：{props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'}</span><span className="optimizer-recommended">Agent 建议：{props.executionTargetInfo?.options.find(item => item.id === props.executionTargetInfo?.recommended)?.label || 'CPU'}</span></div>
@@ -206,7 +235,7 @@ export default function OptimizationWorkbench(props: Props) {
 
     <div className="optimizer-layout">
       <main className="optimizer-main">
-        <section className="optimizer-agent-activity">
+        <section className="optimizer-agent-activity" id="optimization-agent-activity">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">AGENT PLAN · TASK ACTIVITY</span><h3>当前计划与最近活动</h3></div><span>{recentActivities.length} 条记录</span></div>
           <div className="optimizer-agent-activity-grid">
             <article className="optimizer-agent-plan-summary">
@@ -229,7 +258,7 @@ export default function OptimizationWorkbench(props: Props) {
             </div>
           </div>
         </section>
-        {props.diagnostics?.primary_hypothesis && <section className="optimizer-diagnosis-card">
+        {props.diagnostics?.primary_hypothesis && <section className="optimizer-diagnosis-card" id="optimization-diagnosis">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">DIAGNOSIS &amp; RECOMMENDATION</span><h3>诊断与推荐方向</h3></div><span className="optimizer-diagnosis-confidence">{props.diagnostics.measured ? '包含实测证据' : '静态推断'} · {props.diagnostics.project_type_confidence} 置信度</span></div>
           <article className="optimizer-diagnosis-primary">
             <div className="optimizer-diagnosis-title"><h4>{props.diagnostics.primary_hypothesis.title}</h4><span>{props.diagnostics.primary_hypothesis.evidence_level || '待评估证据级别'}</span></div>
@@ -267,7 +296,7 @@ export default function OptimizationWorkbench(props: Props) {
           </article>)}</div> : <div className="optimizer-pareto-empty">基线和候选通过验证后，非支配方案会显示在这里。</div>}
         </section>}
 
-        <section className="optimizer-loop-card">
+        <section className="optimizer-loop-card" id="optimization-experiments">
           <div className="optimizer-section-heading">
             <div><span className="optimizer-kicker">AUTONOMOUS LOOP</span><h3>{active ? (stages[optimization?.stage || ''] || '正在运行') : terminal ? optimization?.status === 'cancelled' ? '优化已取消' : optimization?.status === 'failed' ? '优化未完成' : optimization?.stop_reason === 'iteration_limit' ? '已达到迭代上限' : '已找到当前最佳方案' : '一次批准，自动跑完整个优化闭环'}</h3></div>
             {active && <span className="optimizer-live"><i/>{stages[optimization?.stage || ''] || '运行中'}</span>}
@@ -293,7 +322,7 @@ export default function OptimizationWorkbench(props: Props) {
           {optimization?.error && <div className="optimizer-error">{optimization.error}</div>}
         </section>
 
-        <section className="optimizer-history-card">
+        <section className="optimizer-history-card" id="optimization-review">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">CANDIDATE HISTORY</span><h3>候选迭代</h3></div><span className="optimizer-history-count">{optimization?.iterations?.length || 0} 轮记录</span></div>
           {optimization?.iterations?.length ? <div className="optimizer-iterations">
             {optimization.iterations.map((item, index) => <article className={`optimizer-iteration ${item.status}`} key={`${item.iteration}-${index}`}>
