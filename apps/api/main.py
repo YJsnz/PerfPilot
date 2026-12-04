@@ -1368,12 +1368,14 @@ def diagnose_project(analysis: dict[str, Any]) -> dict[str, Any]:
 
 
 def save_message(task_id: str, role: str, content: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    safe_content = redact_sensitive_text(content)
+    safe_meta = redact_persisted_payload(meta or {})
     created = now()
     with connect() as db:
         cursor = db.execute("INSERT INTO messages(task_id,role,content,meta_json,created_at) VALUES(?,?,?,?,?)",
-                            (task_id, role, content, json.dumps(meta or {}, ensure_ascii=False), created))
+                            (task_id, role, safe_content, json.dumps(safe_meta, ensure_ascii=False), created))
         message_id = cursor.lastrowid
-    return {"id": message_id, "role": role, "content": content, "meta": meta or {}, "created_at": created}
+    return {"id": message_id, "role": role, "content": safe_content, "meta": safe_meta, "created_at": created}
 
 
 def requirement_progress(task_id: str) -> dict[str, Any]:
@@ -6604,7 +6606,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(201, response)
             if path == "/api/tasks":
                 project_id = str(data.get("project_id", ""))
-                initial_text = str(data.get("text", "")).strip()
+                initial_text = redact_sensitive_text(str(data.get("text", "")).strip())
                 if len(initial_text) < 3: return self.reply(400, {"error": "Please describe a performance goal first."})
                 project = project_row(project_id)
                 if not project: return self.reply(404, {"error": "project_not_found"})
@@ -6687,7 +6689,7 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = match.group(1)
                 task = task_row(task_id)
                 if not task: return self.reply(404, {"error": "task_not_found"})
-                message = str(data.get("message", "")).strip()
+                message = redact_sensitive_text(str(data.get("message", "")).strip())
                 if not message: return self.reply(400, {"error": "message_required"})
                 context_items = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
                 context = json.loads(context_items[0]["context_json"]) if context_items else {"requirement_text": "", "entrypoint": None}
