@@ -317,10 +317,11 @@ def recover_interrupted_optimizations() -> int:
 
 
 def emit(task_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-    event = {"task_id": task_id, "type": event_type, "payload": payload, "created_at": now()}
+    safe_payload = redact_event_payload(payload)
+    event = {"task_id": task_id, "type": event_type, "payload": safe_payload, "created_at": now()}
     with LOCK, connect() as db:
         db.execute("INSERT INTO events(task_id,type,payload_json,created_at) VALUES(?,?,?,?)",
-                   (task_id, event_type, json.dumps(payload), event["created_at"]))
+                   (task_id, event_type, json.dumps(safe_payload, ensure_ascii=False), event["created_at"]))
     return event
 
 
@@ -377,6 +378,24 @@ def redact_sensitive_text(value: str) -> str:
     text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s]+", r"\1[REDACTED]", text)
     text = re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
     return text
+
+
+EVENT_SECRET_FIELD = re.compile(
+    r"(?i)^(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
+    r"secret|password|passwd|credential|credentials|authorization|bearer|private[_-]?key)$"
+)
+
+
+def redact_event_payload(value: Any) -> Any:
+    """Redact common credential values from nested task-event data before storage."""
+    if isinstance(value, dict):
+        return {str(key): ("[REDACTED]" if EVENT_SECRET_FIELD.fullmatch(str(key))
+                           else redact_event_payload(item)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_event_payload(item) for item in value]
+    if isinstance(value, str):
+        return redact_sensitive_text(value)
+    return value
 
 
 def rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
