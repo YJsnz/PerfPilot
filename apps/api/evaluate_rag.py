@@ -22,6 +22,57 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_eval_cases(cases: Any, suite: str) -> list[dict[str, Any]]:
+    if not isinstance(cases, dict) or not isinstance(cases.get("version"), int) or isinstance(cases["version"], bool) or cases["version"] != 1:
+        raise SystemExit("unsupported RAG evaluation case format")
+    suites = cases.get("suites")
+    if not isinstance(suites, dict) or suite not in suites:
+        raise SystemExit(f"missing RAG evaluation suite: {suite}")
+    selected = suites[suite]
+    if not isinstance(selected, list) or not selected:
+        raise SystemExit(f"RAG evaluation suite must contain at least one case: {suite}")
+    seen: set[str] = set()
+    for index, case in enumerate(selected):
+        if not isinstance(case, dict):
+            raise SystemExit(f"RAG evaluation case {index} must be an object")
+        case_id = case.get("id")
+        if not isinstance(case_id, str) or not case_id.strip() or case_id in seen:
+            raise SystemExit(f"RAG evaluation case {index} has a missing or duplicate id")
+        seen.add(case_id)
+        if not isinstance(case.get("query"), str) or not case["query"].strip():
+            raise SystemExit(f"RAG evaluation case {case_id} needs a non-empty query")
+        top_k = case.get("top_k", 5)
+        if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 50:
+            raise SystemExit(f"RAG evaluation case {case_id} top_k must be between 1 and 50")
+        expected_path = case.get("expected_path_suffix")
+        no_match = case.get("expect_no_match", False)
+        if not isinstance(no_match, bool) or (bool(expected_path) == no_match):
+            raise SystemExit(f"RAG evaluation case {case_id} must define exactly one of expected_path_suffix or expect_no_match=true")
+        if expected_path is not None and (not isinstance(expected_path, str) or not expected_path.strip()):
+            raise SystemExit(f"RAG evaluation case {case_id} has an invalid expected_path_suffix")
+    version_cases = cases.get("version_applicability_cases")
+    if not isinstance(version_cases, list) or not version_cases:
+        raise SystemExit("version_applicability_cases must contain at least one case")
+    version_ids: set[str] = set()
+    for index, case in enumerate(version_cases):
+        if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"].strip() or case["id"] in version_ids:
+            raise SystemExit(f"version applicability case {index} has a missing or duplicate id")
+        version_ids.add(case["id"])
+        if not isinstance(case.get("metadata"), dict) or not isinstance(case.get("version_constraints"), list) or not isinstance(case.get("expected_status"), str):
+            raise SystemExit(f"version applicability case {case['id']} has invalid metadata, constraints, or expected_status")
+    response_cases = cases.get("grounded_response_cases", [])
+    if not isinstance(response_cases, list) or not response_cases:
+        raise SystemExit("grounded_response_cases must contain at least one case")
+    response_ids: set[str] = set()
+    for index, case in enumerate(response_cases):
+        if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"].strip() or case["id"] in response_ids:
+            raise SystemExit(f"grounded response case {index} has a missing or duplicate id")
+        response_ids.add(case["id"])
+        if not any(case.get(key) is True for key in ("require_citation", "require_refusal")):
+            raise SystemExit(f"grounded response case {case['id']} must require citation validation or refusal")
+    return selected
+
+
 def valid_source(source: Any) -> bool:
     if not isinstance(source, dict):
         return False
@@ -71,6 +122,11 @@ def evaluate_grounded_response(case: dict[str, Any], actual: dict[str, Any]) -> 
 
 def main() -> int:
     args = parse_args()
+    try:
+        cases = json.loads(args.cases.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"could not read RAG evaluation cases: {exc}") from exc
+    suite_cases = validate_eval_cases(cases, args.suite)
     if args.data_dir:
         os.environ["PERFPILOT_DATA_DIR"] = str(Path(args.data_dir).expanduser().resolve())
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -87,9 +143,8 @@ def main() -> int:
     if not perfpilot.app_settings()["rag"]["enabled"]:
         raise SystemExit("RAG is disabled in PerfPilot settings; enable it before running this evaluation")
 
-    cases = json.loads(args.cases.read_text(encoding="utf-8"))
     retrieval_results: list[dict[str, Any]] = []
-    for case in cases["suites"][args.suite]:
+    for case in suite_cases:
         hits = perfpilot.retrieve_knowledge(args.project_id, case["query"], case.get("top_k", 5), task_id=args.task_id)
         expected = case.get("expected_path_suffix")
         ranks = [index for index, hit in enumerate(hits, 1)
@@ -122,8 +177,11 @@ def main() -> int:
     response_results: list[dict[str, Any]] = []
     response_status = "NOT_RUN"
     if args.responses:
-        trace = json.loads(args.responses.read_text(encoding="utf-8"))
-        if trace.get("version") != 1 or not isinstance(trace.get("responses"), list):
+        try:
+            trace = json.loads(args.responses.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"could not read grounded-response trace: {exc}") from exc
+        if not isinstance(trace, dict) or not isinstance(trace.get("version"), int) or isinstance(trace["version"], bool) or trace["version"] != 1 or not isinstance(trace.get("responses"), list):
             raise SystemExit("unsupported grounded-response trace format")
         response_items = [item for item in trace["responses"]
                           if isinstance(item, dict) and isinstance(item.get("case_id"), str)]
