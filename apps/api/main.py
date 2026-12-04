@@ -5652,7 +5652,8 @@ def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
 ACTIVE_RUNS: set[str] = set()
 
 
-def run_task_operation(task_id: str, operation: Callable[[], Any], operation_name: str = "task_operation") -> Any:
+def run_task_operation(task_id: str, operation: Callable[[], Any], operation_name: str = "task_operation",
+                       approvals: dict[str, bool] | None = None) -> Any:
     """Run one task-scoped operation under the same admission used by deletion."""
     with OPTIMIZER_LOCK, LOCK:
         if not task_row(task_id):
@@ -5662,8 +5663,13 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
         ACTIVE_RUNS.add(task_id)
     operation_id = uuid.uuid4().hex[:12]
     started = time.monotonic()
+    approval_state = {key: value for key, value in (approvals or {}).items()
+                      if key in {"execution_approved", "build_approved", "build_approval_required",
+                                 "network_approved", "patch_approved", "rollback_confirmed"}
+                      and isinstance(value, bool)}
     try:
-        emit(task_id, "tool_operation_started", {"operation_id": operation_id, "tool_id": operation_name,
+        emit(task_id, "tool_operation_started", {"operation_id": operation_id, "operation": operation_name,
+                                                   "approvals": approval_state,
                                                    "summary": f"{operation_name} 已开始。"})
     except Exception:
         with LOCK:
@@ -5673,7 +5679,8 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
         result = operation()
     except Exception as exc:
         try:
-            emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "tool_id": operation_name,
+            emit(task_id, "tool_operation_failed", {"operation_id": operation_id, "operation": operation_name,
+                                                       "approvals": approval_state,
                                                        "error_type": type(exc).__name__,
                                                        "duration_ms": round((time.monotonic() - started) * 1000),
                                                        "summary": f"{operation_name} 失败；详情由对应工具响应提供。"})
@@ -5682,7 +5689,8 @@ def run_task_operation(task_id: str, operation: Callable[[], Any], operation_nam
         raise
     else:
         try:
-            emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "tool_id": operation_name,
+            emit(task_id, "tool_operation_completed", {"operation_id": operation_id, "operation": operation_name,
+                                                          "approvals": approval_state,
                                                           "duration_ms": round((time.monotonic() - started) * 1000),
                                                           "summary": f"{operation_name} 已完成。"})
         except Exception:
@@ -6275,7 +6283,8 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
                 try:
-                    preview = run_task_operation(preview_match.group(1), lambda: run_vision_preview(preview_match.group(1), str(data.get("device", "cuda"))), "vision_preview")
+                    preview = run_task_operation(preview_match.group(1), lambda: run_vision_preview(preview_match.group(1), str(data.get("device", "cuda"))),
+                                                 "vision_preview", {"execution_approved": data.get("execution_approved") is True})
                 except ValueError as exc:
                     if str(exc) == "task_already_running": return self.reply(409, {"error": str(exc)})
                     return self.reply(400, {"error": str(exc)})
@@ -6344,7 +6353,8 @@ class Handler(BaseHTTPRequestHandler):
                 network_approved = data.get("network_approved", False)
                 if not isinstance(network_approved, bool): return self.reply(400, {"error": "network_approved_must_be_boolean"})
                 try: result = run_task_operation(match.group(1), lambda: search_project_knowledge(match.group(1), str(data.get("query", "")),
-                                                                                                  network_approved=network_approved), "project_knowledge_search")
+                                                                                                  network_approved=network_approved), "project_knowledge_search",
+                                                          {"network_approved": network_approved})
                 except ValueError as exc:
                     status = 409 if str(exc) == "task_already_running" else 400
                     return self.reply(status, {"error": str(exc)})
@@ -6359,7 +6369,8 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("profile_cpu", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_cpu", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
-                try: result = run_task_operation(task_id, lambda: run_cpu_profile(task_id), "profile_cpu")
+                try: result = run_task_operation(task_id, lambda: run_cpu_profile(task_id), "profile_cpu",
+                                                 {"execution_approved": data.get("execution_approved") is True})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_cpu", result)
                 if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_cpu", "details": output_errors})
@@ -6371,7 +6382,8 @@ class Handler(BaseHTTPRequestHandler):
                 tool_errors = validate_tool_input("profile_memory", {"task_id": task_id, "execution_approved": data.get("execution_approved")})
                 if tool_errors: return self.reply(400, {"error": "invalid_tool_input", "tool_id": "profile_memory", "details": tool_errors})
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
-                try: result = run_task_operation(task_id, lambda: run_memory_profile(task_id), "profile_memory")
+                try: result = run_task_operation(task_id, lambda: run_memory_profile(task_id), "profile_memory",
+                                                 {"execution_approved": data.get("execution_approved") is True})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_memory", result)
                 if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "profile_memory", "details": output_errors})
@@ -6401,7 +6413,8 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
                 emit(task_id, "build_approved", {"operation": "cuda_sanitize", "summary": "用户单独批准了 CUDA 临时编译；运行 Sanitizer 另需项目运行授权。"})
-                try: result = run_task_operation(task_id, lambda: run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", [])), "cuda_sanitize")
+                try: result = run_task_operation(task_id, lambda: run_cuda_sanitizer(task_id, str(data.get("source", "")), str(data.get("tool", "memcheck")), data.get("extra_sources", [])),
+                                                 "cuda_sanitize", {"execution_approved": True, "build_approved": True})
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("cuda_sanitize", result)
@@ -6420,7 +6433,8 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("execution_approved") is not True: return self.reply(400, {"error": "explicit_execution_approval_required"})
                 if data.get("build_approved") is not True: return self.reply(400, {"error": "explicit_build_approval_required"})
                 emit(task_id, "build_approved", {"operation": "profile_kernel", "summary": "用户单独批准了 CUDA 临时编译；运行 Kernel Profiler 另需项目运行授权。"})
-                try: result = run_task_operation(task_id, lambda: run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", [])), "profile_kernel")
+                try: result = run_task_operation(task_id, lambda: run_cuda_profile(task_id, str(data.get("source", "")), str(data.get("kernel_filter", "")), data.get("extra_sources", [])),
+                                                 "profile_kernel", {"execution_approved": True, "build_approved": True})
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_kernel", result)
@@ -6440,7 +6454,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "explicit_build_approval_required"})
                 if requires_build_approval(run_config):
                     emit(task_id, "build_approved", {"operation": "profile_system", "summary": "用户单独批准了配置的构建/测试步骤。"})
-                try: result = run_task_operation(task_id, lambda: run_system_profile(task_id), "profile_system")
+                try: result = run_task_operation(task_id, lambda: run_system_profile(task_id), "profile_system",
+                                                 {"execution_approved": True,
+                                                  "build_approval_required": requires_build_approval(run_config),
+                                                  "build_approved": data.get("build_approved") is True})
                 except KeyError: return self.reply(404, {"error": "task_not_found"})
                 except ValueError as exc: return self.reply(409, {"error": str(exc)})
                 output_errors = validate_tool_output("profile_system", result)
@@ -6477,7 +6494,8 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = match.group(1)
                 if data.get("approve") is not True: return self.reply(400, {"error": "explicit_patch_approval_required"})
                 try:
-                    changed_files = run_task_operation(task_id, lambda: apply_proposed_patch(task_id), "apply_candidate_patch")
+                    changed_files = run_task_operation(task_id, lambda: apply_proposed_patch(task_id), "apply_candidate_patch",
+                                                        {"patch_approved": data.get("approve") is True})
                 except ValueError as exc:
                     status = 404 if str(exc) == "task_not_found" else 409
                     return self.reply(status, {"error": str(exc)})
@@ -6487,7 +6505,8 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = match.group(1)
                 if data.get("rollback") is not True: return self.reply(400, {"error": "explicit_rollback_confirmation_required"})
                 try:
-                    run_task_operation(task_id, lambda: rollback_candidate_patch(task_id), "rollback_candidate_patch")
+                    run_task_operation(task_id, lambda: rollback_candidate_patch(task_id), "rollback_candidate_patch",
+                                       {"rollback_confirmed": data.get("rollback") is True})
                 except ValueError as exc:
                     status = 404 if str(exc) == "task_not_found" else 409
                     return self.reply(status, {"error": str(exc)})

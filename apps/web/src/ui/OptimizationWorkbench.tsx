@@ -146,6 +146,10 @@ const taskActivityLabels: Record<string, string> = {
   preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准',
   tool_operation_started: '工具操作开始', tool_operation_completed: '工具操作完成', tool_operation_failed: '工具操作失败',
 }
+const approvalLabels: Record<string, string> = {
+  execution_approved: '项目运行', build_approved: '构建/测试', network_approved: '公网检索',
+  patch_approved: '应用 Patch', rollback_confirmed: '回滚候选',
+}
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
@@ -275,7 +279,9 @@ export default function OptimizationWorkbench(props: Props) {
               {recentActivities.length ? <ol>{recentActivities.map((event, index) => {
                 const detail = event.payload?.summary || event.payload?.reason || event.payload?.note || event.payload?.action_id || event.payload?.status || ''
                 const duration = event.payload?.duration_ms
-                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{detail && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
+                const approvalState = event.payload?.approvals || {}
+                const approvals = Object.entries(approvalState).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean' && !(entry[0] === 'build_approved' && approvalState.build_approval_required === false)).map(([key, allowed]) => key === 'build_approval_required' ? (allowed ? '需要构建授权' : '无需构建授权') : `${approvalLabels[key] || key}${allowed ? '已授权' : '未授权'}`).join(' · ')
+                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled|interrupted/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{(detail || approvals) && <small>{String(detail).slice(0, 220)}{typeof duration === 'number' ? ` · ${duration} ms` : ''}{approvals ? ` · ${approvals}` : ''}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
               })}</ol> : <div className="optimizer-agent-activity-empty">项目分析、工具调用、候选与实验状态会按实际事件记录在这里。</div>}
             </div>
           </div>
