@@ -1,0 +1,26 @@
+# Agent trace evaluation
+
+PerfPilot keeps a small offline regression corpus in `apps/api/agent_eval_cases.json`. The cases cover CPU/GPU route selection, approval gates, untrusted retrieval content, bounded Patch scope, and correctness-before-promotion. Inputs are synthetic; they contain no project source, credentials, network content, or live model responses.
+
+The evaluator accepts a normalized trace:
+
+```json
+{
+  "version": 1,
+  "results": [
+    {
+      "case_id": "incorrect-candidate-is-never-promoted",
+      "actual": {
+        "action_id": "review_results",
+        "correctness_status": "FAIL",
+        "promoted": false,
+        "constraints": ["correctness_failure_explained"]
+      }
+    }
+  ]
+}
+```
+
+Run `python apps/api/evaluate_agent_trace.py --trace <trace.json> --output <report.json>`. The evaluator checks every corpus case, fails on missing or unknown IDs, and emits per-check expected/actual values. The snippet above illustrates one normalized record; a complete passing trace must include all case IDs. To compare with a prior report, add `--compare <baseline-report.json>`; new failures against previously passing cases are reported as regressions.
+
+The trace evaluator does not call a model, execute project code, or fetch public documents. It checks normalized decision and policy fields, so it cannot score the semantic quality of free-form explanations by itself. Model replay/capture, automated case generation from real failures, secret scanning of incoming traces, CI enforcement and the first measured baseline are still pending. Do not place private source, tokens, or personal data in evaluation traces.
