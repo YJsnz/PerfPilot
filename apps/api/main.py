@@ -98,8 +98,8 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def save_deepseek_settings(api_key: str, model: str) -> None:
-    """Persist the provider key in the ignored, local-only .env file."""
+def save_model_provider_settings(provider: str, model: str, base_url: str, api_key: str) -> None:
+    """Persist provider credentials and endpoint only in the ignored local .env."""
     env_file = ROOT / ".env"
     values: dict[str, str] = {}
     if env_file.is_file():
@@ -107,30 +107,50 @@ def save_deepseek_settings(api_key: str, model: str) -> None:
             if "=" in line and not line.lstrip().startswith("#"):
                 key, value = line.split("=", 1)
                 values[key.strip()] = value.strip()
-    values["DEEPSEEK_API_KEY"] = api_key
-    values["DEEPSEEK_MODEL"] = model
+    values["PERFPILOT_MODEL_PROVIDER"] = provider
+    if provider == "deepseek":
+        values["DEEPSEEK_API_KEY"] = api_key or os.environ.get("DEEPSEEK_API_KEY", "")
+        values["DEEPSEEK_MODEL"] = model
+    else:
+        values["PERFPILOT_MODEL_NAME"] = model
+        values["PERFPILOT_MODEL_BASE_URL"] = base_url
+        values["PERFPILOT_MODEL_API_KEY"] = api_key or os.environ.get("PERFPILOT_MODEL_API_KEY", "")
     temp_file = env_file.with_name(".env.tmp")
     temp_file.write_text("# Local API settings; do not commit.\n" + "\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     temp_file.replace(env_file)
-    os.environ["DEEPSEEK_API_KEY"] = api_key
-    os.environ["DEEPSEEK_MODEL"] = model
+    for key, value in values.items():
+        os.environ[key] = value
     global DEEPSEEK_MODEL
-    DEEPSEEK_MODEL = model
+    if provider == "deepseek": DEEPSEEK_MODEL = model
     if "environment" in globals(): environment.cache_clear()
+
+
+def save_deepseek_settings(api_key: str, model: str) -> None:
+    save_model_provider_settings("deepseek", model, "", api_key)
+
+
+def model_provider_state() -> dict[str, Any]:
+    try:
+        provider = configured_provider()
+        return {"provider": provider.name, "model": provider.model, "base_url": getattr(provider, "base_url", ""),
+                "configured": provider.configured, "error": ""}
+    except ValueError as exc:
+        return {"provider": os.environ.get("PERFPILOT_MODEL_PROVIDER", "deepseek"), "model": "", "base_url": "",
+                "configured": False, "error": str(exc)}
 
 
 def validate_deepseek_key() -> tuple[bool, str]:
     try:
         provider = configured_provider()
-        if not provider.api_key: return False, "请先保存 API Key。"
+        if not provider.configured: return False, "请先完成模型 Provider 配置。"
         ids = provider.list_models(timeout=15)
         if provider.model not in ids:
             return False, f"连接成功，但账户暂未列出模型 {provider.model}。"
-        return True, f"连接成功，{provider.model} 可用。"
+        return True, f"连接成功，{provider.name} · {provider.model} 可用。"
     except urllib.error.HTTPError as exc:
-        return False, "API Key 验证失败，请检查密钥后重试。" if exc.code in (401, 403) else f"DeepSeek 返回 HTTP {exc.code}。"
+        return False, "API Key 验证失败，请检查密钥后重试。" if exc.code in (401, 403) else f"模型服务返回 HTTP {exc.code}。"
     except (urllib.error.URLError, TimeoutError, ValueError):
-        return False, "无法连接 DeepSeek，请检查网络后重试。"
+        return False, "无法连接模型服务，请检查服务状态和网络后重试。"
 
 
 def connect() -> sqlite3.Connection:
@@ -473,11 +493,11 @@ TOOLS = [
          permissions=("build_project", "execute_benchmark", "gpu_performance_counters"), timeout_seconds=MAX_RUN_SECONDS,
          unavailable_reason=lambda: "未检测到 Nsight Compute (`ncu`)。", side_effects=("writes profiler output in a temporary directory",),
          max_input_files=33, max_input_bytes=MAX_PROJECT_BYTES),
-    Tool("deepseek_gpu_advice", "DeepSeek GPU migration assessment",
-         lambda: bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
+    Tool("deepseek_gpu_advice", "Model provider GPU migration assessment",
+         lambda: model_provider_state()["configured"],
          supported_languages=("project source context",), input_types=("selected source excerpts", "CPU profile summary"),
          permissions=("send_project_context_to_model",), timeout_seconds=60,
-         unavailable_reason=lambda: "未配置 DeepSeek API Key。"),
+         unavailable_reason=lambda: "未配置可用模型 Provider。"),
 ]
 TOOL_MAP = {tool.id: tool for tool in TOOLS}
 TOOL_CONTRACTS = {
@@ -532,7 +552,7 @@ TOOL_CONTRACTS = {
     "deepseek_gpu_advice": {
         "input_schema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string"}}, "additionalProperties": False},
         "output_schema": {"type": "object", "properties": {"route": {"type": "string", "enum": ["cpu_first", "gpu_candidate", "need_more_evidence"]}, "recommendation": {"type": "string"}, "alternatives": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "array", "items": {"type": "string"}}}},
-        "preconditions": ["cpu_profile_available", "deepseek_provider_configured"],
+        "preconditions": ["cpu_profile_available", "model_provider_configured"],
         "resource_budget": {"timeout_seconds": 60, "max_input_bytes": MAX_ANALYSIS_BYTES},
         "retryable": True, "audit_fields": ["task_id", "provider", "model", "evidence_ids", "created_at"],
     },
@@ -664,7 +684,9 @@ AGENT_ACTION_LABELS = {
 }
 
 DEFAULT_APP_SETTINGS = {
+    "provider": "deepseek",
     "model": DEEPSEEK_MODEL,
+    "base_url": "",
     "agent_actions": {action: True for action in AGENT_ACTIONS},
     "skills_installed": {skill.id: skill.kind == "tool" for skill in SKILLS},
     "skills_enabled": {skill.id: skill.kind == "tool" for skill in SKILLS},
@@ -679,8 +701,16 @@ def app_settings() -> dict[str, Any]:
     saved = rows("SELECT setting_json FROM app_settings WHERE setting_key='capabilities'")
     raw = json.loads(saved[0]["setting_json"]) if saved else {}
     defaults = json.loads(json.dumps(DEFAULT_APP_SETTINGS))
+    provider_state = model_provider_state()
+    defaults["provider"] = provider_state["provider"]
+    defaults["model"] = provider_state["model"] or DEEPSEEK_MODEL
+    defaults["base_url"] = provider_state["base_url"]
     model = raw.get("model") if isinstance(raw, dict) else None
-    if model in {"deepseek-flash", "deepseek-v4-pro"}: defaults["model"] = model
+    if isinstance(model, str) and model.strip(): defaults["model"] = model
+    selected_provider = raw.get("provider") if isinstance(raw, dict) else None
+    if selected_provider in {"deepseek", "local_openai_compatible"}: defaults["provider"] = selected_provider
+    selected_base_url = raw.get("base_url") if isinstance(raw, dict) else None
+    if isinstance(selected_base_url, str): defaults["base_url"] = selected_base_url
     actions = raw.get("agent_actions", {}) if isinstance(raw, dict) else {}
     skills = raw.get("skills_enabled", {}) if isinstance(raw, dict) else {}
     installed = raw.get("skills_installed", {}) if isinstance(raw, dict) else {}
@@ -704,8 +734,14 @@ def app_settings() -> dict[str, Any]:
 def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
     current = app_settings()
     model = payload.get("model", current["model"])
-    if model not in {"deepseek-flash", "deepseek-v4-pro"}: raise ValueError("请选择支持的 DeepSeek 模型。")
+    if not isinstance(model, str) or not model.strip() or len(model) > 128: raise ValueError("模型名称必须为 1–128 个字符。")
     current["model"] = model
+    provider = payload.get("provider", current["provider"])
+    if provider not in {"deepseek", "local_openai_compatible"}: raise ValueError("请选择支持的模型 Provider。")
+    current["provider"] = provider
+    base_url = payload.get("base_url", current["base_url"])
+    if not isinstance(base_url, str) or len(base_url) > 512: raise ValueError("模型服务地址无效。")
+    current["base_url"] = base_url.strip()
     for field, registry in (("agent_actions", AGENT_ACTIONS), ("skills_enabled", {skill.id for skill in SKILLS}), ("skills_installed", {skill.id for skill in SKILLS})):
         value = payload.get(field, {})
         if not isinstance(value, dict) or any(key not in registry or not isinstance(enabled, bool) for key, enabled in value.items()):
@@ -745,12 +781,34 @@ def save_app_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 def settings_payload() -> dict[str, Any]:
     settings = app_settings()
+    provider_state = model_provider_state()
     actions = [{"id": action, "name": AGENT_ACTION_LABELS[action][0], "description": AGENT_ACTION_LABELS[action][1],
                 "approval_required": AGENT_ACTION_LABELS[action][2], "enabled": settings["agent_actions"][action]}
                for action in sorted(AGENT_ACTIONS)]
-    return {"model": settings["model"], "configured": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
+    return {"provider": settings["provider"], "model": settings["model"], "base_url": settings["base_url"],
+            "configured": provider_state["configured"], "provider_error": provider_state["error"],
             "agent_actions": settings["agent_actions"], "tools": actions,
             "skills": skill_catalog(), "skills_enabled": settings["skills_enabled"], "skills_installed": settings["skills_installed"], "rag": settings["rag"], "privacy": settings["privacy"], "memory": settings["memory"]}
+
+
+def validate_model_provider_input(provider: str, model: str, base_url: str, api_key: str) -> None:
+    if not isinstance(model, str) or not model.strip() or len(model) > 128 or any(ord(char) < 32 for char in model):
+        raise ValueError("模型名称必须为 1–128 个字符。")
+    if len(api_key) > 512 or any(ord(char) < 32 for char in api_key):
+        raise ValueError("API Key 格式无效。")
+    if provider == "deepseek":
+        if model not in {"deepseek-flash", "deepseek-v4-pro"}:
+            raise ValueError("请选择支持的 DeepSeek 模型。")
+        return
+    parsed = urlparse(base_url)
+    try:
+        loopback = parsed.hostname == "localhost" or bool(parsed.hostname and ipaddress.ip_address(parsed.hostname).is_loopback)
+    except ValueError:
+        loopback = False
+    if (parsed.scheme != "http" or not loopback or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or not (parsed.path == "/v1" or parsed.path.startswith("/v1/"))):
+        raise ValueError("本地模型地址必须为不含凭证的 localhost HTTP v1 地址，例如 http://localhost:11434/v1。")
+    if len(base_url) > 512: raise ValueError("模型服务地址不能超过 512 个字符。")
 
 
 def skill_catalog() -> list[dict[str, Any]]:
@@ -758,8 +816,8 @@ def skill_catalog() -> list[dict[str, Any]]:
     settings = app_settings()
     for skill in SKILLS:
         missing = [t for t in skill.tools if not TOOL_MAP[t].available()]
-        if skill.kind == "guided" and not os.environ.get("DEEPSEEK_API_KEY", "").strip():
-            missing.append("DeepSeek API Key")
+        if skill.kind == "guided" and not model_provider_state()["configured"]:
+            missing.append("模型 Provider 配置")
         result.append({**asdict(skill), "installed": settings["skills_installed"].get(skill.id, False),
                        "enabled": settings["skills_enabled"].get(skill.id, False),
                        "available": not missing, "missing_tools": missing,
@@ -1903,10 +1961,11 @@ def automatic_knowledge_query(task_id: str) -> str:
 
 def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
     """Return assistant text and provider label; local guidance remains available without a key."""
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not api_key: return agent_followup(progress), "local_fallback"
+    provider_name = model_provider_state()["provider"]
+    provider_state = model_provider_state()
+    if not provider_state["configured"]: return agent_followup(progress), "local_fallback"
     if not app_settings()["privacy"]["share_project_context"]:
-        return ("本地项目和任务内容尚未获准发送给 DeepSeek。我先按本机已收集的信息继续；如需模型分析，请在设置 → 模型与 API 中开启“允许发送项目与任务上下文”。", "local_fallback")
+        return ("本地项目和任务内容尚未获准发送给模型服务。我先按本机已收集的信息继续；如需模型分析，请在设置 → 模型与 API 中开启“允许发送项目与任务上下文”。", "local_fallback")
     task = task_row(task_id)
     if not task: return agent_followup(progress), "local_fallback"
     history = rows("SELECT role,content FROM messages WHERE task_id=? ORDER BY id DESC LIMIT 12", (task_id,))
@@ -1941,9 +2000,9 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str]:
                 elif item.get("url"):
                     references.append(f"- [{item['title']}]({item['url']})")
             answer += "\n".join(references)
-        return answer, "deepseek"
+        return answer, provider_name
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError, json.JSONDecodeError):
-        return "DeepSeek API 暂时不可用，我先按已收集的信息继续引导：\n\n" + agent_followup(progress), "local_fallback"
+        return "模型服务暂时不可用，我先按已收集的信息继续引导：\n\n" + agent_followup(progress), "local_fallback"
 
 
 def validate_unified_diff(patch_text: str, snapshot: Path) -> list[str]:
@@ -2049,10 +2108,9 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
 
 def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                             execution_target: str | None = None) -> dict[str, Any]:
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not api_key: raise ValueError("请先在设置中配置 DeepSeek API Key。")
+    if not model_provider_state()["configured"]: raise ValueError("请先在设置中完成模型 Provider 配置。")
     if not app_settings()["privacy"]["share_project_context"]:
-        raise ValueError("候选方案需要把项目源码片段和实验信息发送给 DeepSeek；请先在设置 → 模型与 API 中明确授权。")
+        raise ValueError("候选方案需要把项目源码片段和实验信息发送给当前模型；请先在设置 → 模型与 API 中明确授权。")
     task = task_row(task_id)
     if not task: raise KeyError("task_not_found")
     context_rows = rows("SELECT context_json FROM task_context WHERE task_id=?", (task_id,))
@@ -2133,7 +2191,7 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                         break
                 if content is None:
                     finish_reason = completion.finish_reason or "unknown"
-                    last_error = f"DeepSeek 未返回候选 JSON（finish_reason={finish_reason}）。"
+                    last_error = f"当前模型未返回候选 JSON（finish_reason={finish_reason}）。"
                     raise ValueError(last_error)
             if not isinstance(content, dict) or not {"title", "summary", "edit"}.issubset(content):
                 raise ValueError("响应必须包含 title、summary、edit 字段。")
@@ -2183,7 +2241,7 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                 detail = str(error_body.get("error", {}).get("message", ""))[:300] if isinstance(error_body, dict) else ""
             except (ValueError, UnicodeError):
                 pass
-            last_error = f"DeepSeek 返回 HTTP {exc.code}" + (f"：{detail}" if detail else "。")
+            last_error = f"模型服务返回 HTTP {exc.code}" + (f"：{detail}" if detail else "。")
             if exc.code < 500 and exc.code != 429:
                 break
         except (urllib.error.URLError, TimeoutError) as exc:
@@ -2193,7 +2251,7 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
         except http.client.IncompleteRead as exc:
             last_error = f"DeepSeek 响应被提前截断（收到 {len(exc.partial or b'')} 字节）；将重试候选生成。"
         except ConnectionError as exc:
-            last_error = "DeepSeek 连接中断：" + str(exc)[:240]
+            last_error = "模型服务连接中断：" + str(exc)[:240]
         if attempt < 2:
             assistant_retry = response_content[:4000] or "上次未返回可解析的候选 JSON。"
             empty_diff_rule = ("除非 GPU 设备或后端不可用，否则必须先生成实际调用 GPU 的候选，不能因预估耗时而返回 edit=null。"
@@ -2527,10 +2585,9 @@ finally:
 
 
 def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not api_key: raise ValueError("请先在设置中配置 DeepSeek API Key。")
+    if not model_provider_state()["configured"]: raise ValueError("请先在设置中完成模型 Provider 配置。")
     if not app_settings()["privacy"]["share_project_context"]:
-        raise ValueError("GPU 迁移评估需要把项目上下文和热点信息发送给 DeepSeek；请先在设置 → 模型与 API 中明确授权。")
+        raise ValueError("GPU 迁移评估需要把项目上下文和热点信息发送给当前模型；请先在设置 → 模型与 API 中明确授权。")
     task = task_row(task_id)
     profiles = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
     if not task or not profiles: raise ValueError("请先完成 CPU 热点分析，再评估 GPU 迁移。")
@@ -2568,7 +2625,7 @@ def diagnose_gpu_migration(task_id: str) -> dict[str, Any]:
                   "risks": [str(x)[:500] for x in generated.get("risks", [])[:8]] if isinstance(generated.get("risks", []), list) else [],
                   "evidence": [str(x)[:500] for x in generated.get("evidence", [])[:8]] if isinstance(generated.get("evidence", []), list) else [], "created_at": now()}
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError) as exc:
-        raise RuntimeError("DeepSeek 未能完成 GPU 迁移评估，请稍后重试。") from exc
+        raise RuntimeError("当前模型未能完成 GPU 迁移评估，请稍后重试。") from exc
     with connect() as db:
         db.execute("INSERT INTO gpu_diagnoses(task_id,result_json,created_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
                    (task_id, json.dumps(result, ensure_ascii=False), result["created_at"]))
@@ -3517,8 +3574,10 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
     confidence = "medium"
     evidence_refs: list[str] = []
     model_source = "local_evidence_router"
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if api_key and app_settings()["privacy"]["share_project_context"]:
+    provider_state = model_provider_state()
+    provider_configured = provider_state["configured"]
+    provider_name = provider_state["provider"]
+    if provider_configured and app_settings()["privacy"]["share_project_context"]:
         evidence_selected_strategy_patch = (local_action == "generate_candidate_patch"
                                             and local_reason.startswith(("I/O 策略有实测辅助指标：", "视觉阶段实测：")))
         actions = ([local_action] if evidence_selected_strategy_patch else
@@ -3536,7 +3595,7 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
                 tools=[action_tool], tool_choice="required", max_tokens=900, temperature=0.2, timeout=30)
             call = next((item for item in completion.tool_calls if item.name == "request_agent_action"), None)
             if not call:
-                raise ValueError("DeepSeek 未返回 request_agent_action 工具调用")
+                raise ValueError("当前模型未返回 request_agent_action 工具调用")
             generated = json.loads(call.arguments or "{}")
             if not isinstance(generated, dict): raise ValueError("工具参数必须是 JSON 对象")
             action = generated.get("action_id") if generated.get("action_id") in actions else local_action
@@ -3545,10 +3604,10 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
             hypothesis = str(generated.get("hypothesis", ""))[:800]
             confidence = generated.get("confidence") if generated.get("confidence") in {"low", "medium", "high"} else "low"
             evidence_refs = [str(item)[:300] for item in generated.get("evidence_refs", [])[:4]] if isinstance(generated.get("evidence_refs", []), list) else []
-            model_source = "deepseek"
+            model_source = provider_name
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError):
             model_source = "local_evidence_router_fallback"
-    elif api_key:
+    elif provider_configured:
         model_source = "local_evidence_router_context_sharing_disabled"
     # Re-evaluate settings and evidence after the model call before persisting its action.
     current_enabled = {item for item, enabled in app_settings()["agent_actions"].items() if enabled}
@@ -3561,13 +3620,13 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
     if action_fallback:
         reason, expected = "模型建议的动作未通过本地工具可用性或前置条件复核。", "先执行当前可用的安全后续动作。"
         hypothesis, confidence, evidence_refs = "", "medium", []
-        if model_source == "deepseek": model_source = "deepseek_validated_fallback"
+        if model_source == provider_name: model_source = f"{provider_name}_validated_fallback"
     iteration = rows("SELECT COUNT(*) AS n FROM agent_plans WHERE task_id=?", (task_id,))[0]["n"] + 1
     if iteration > 12:
         action = next((item for item in ("review_results", "request_more_evidence") if item in current_available), None)
         if action is None: raise ValueError("已达到单任务规划上限，且没有可用的复核动作。")
         reason, expected = "已达到单任务 12 轮规划上限。", "整理现有证据并由用户决定是否新建任务。"
-    tool_call = {"id": call.id if api_key and model_source == "deepseek" else None,
+    tool_call = {"id": call.id if provider_configured and model_source == provider_name else None,
                  "name": "request_agent_action", "arguments": {"action_id": action},
                  "status": "awaiting_user_confirmation"}
     plan = {"id": str(uuid.uuid4()), "iteration": iteration, "action_id": action, "tool_call": tool_call, "hypothesis": hypothesis,
@@ -5118,8 +5177,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/health": return self.reply(200, {"ok": True, "version": "0.1.0"})
-        if path == "/api/agent/status": return self.reply(200, {"provider": "deepseek", "model": DEEPSEEK_MODEL,
-                                                                   "configured": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())})
+        if path == "/api/agent/status": return self.reply(200, model_provider_state())
         if path == "/api/environment": return self.reply(200, environment())
         if path == "/api/skills": return self.reply(200, {"skills": skill_catalog()})
         if path == "/api/settings": return self.reply(200, settings_payload())
@@ -5674,32 +5732,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"status": "rolled_back"})
             if path == "/api/settings":
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()
+                provider = str(data.get("provider", "deepseek")).strip()
+                base_url = str(data.get("base_url", "")).strip()
                 api_key = str(data.get("api_key", "")).strip()
-                if model not in {"deepseek-flash", "deepseek-v4-pro"}:
-                    return self.reply(400, {"error": "请选择支持的 DeepSeek 模型。"})
-                if len(api_key) > 512 or any(ord(char) < 32 for char in api_key):
-                    return self.reply(400, {"error": "API Key 格式无效。"})
                 try:
+                    validate_model_provider_input(provider, model, base_url, api_key)
                     capability_config = save_app_settings(data)
-                    if api_key or os.environ.get("DEEPSEEK_API_KEY", "").strip():
-                        save_deepseek_settings(api_key or os.environ["DEEPSEEK_API_KEY"], model)
+                    save_model_provider_settings(provider, model, base_url, api_key)
                 except ValueError as exc:
                     return self.reply(400, {"error": str(exc)})
                 return self.reply(200, settings_payload())
             if path == "/api/agent/settings":
                 api_key = str(data.get("api_key", "")).strip()
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()
-                if model not in {"deepseek-flash", "deepseek-v4-pro"}:
-                    return self.reply(400, {"error": "请选择支持的 DeepSeek 模型。"})
-                if len(api_key) > 512 or any(ord(char) < 32 for char in api_key):
-                    return self.reply(400, {"error": "API Key 格式无效。"})
-                if not api_key and not os.environ.get("DEEPSEEK_API_KEY", "").strip():
-                    return self.reply(400, {"error": "请输入 DeepSeek API Key。"})
-                save_deepseek_settings(api_key or os.environ["DEEPSEEK_API_KEY"], model)
-                return self.reply(200, {"provider": "deepseek", "model": model, "configured": True})
+                provider = str(data.get("provider", "deepseek")).strip()
+                base_url = str(data.get("base_url", "")).strip()
+                try:
+                    validate_model_provider_input(provider, model, base_url, api_key)
+                    save_model_provider_settings(provider, model, base_url, api_key)
+                except ValueError as exc:
+                    return self.reply(400, {"error": str(exc)})
+                return self.reply(200, model_provider_state())
             if path == "/api/agent/test":
                 ok, message = validate_deepseek_key()
-                return self.reply(200, {"ok": ok, "message": message, "model": DEEPSEEK_MODEL})
+                return self.reply(200, {"ok": ok, "message": message, "model": model_provider_state()["model"]})
             if path == "/api/requirements/parse": return self.reply(200, {"goal": parse_goal(str(data.get("text", "")))})
             spec_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization-spec", path)
             if spec_match:

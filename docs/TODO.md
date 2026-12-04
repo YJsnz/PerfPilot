@@ -214,14 +214,14 @@
 
 ## P11：本地模型与后训练（后续阶段）
 
-- [~] 先定义统一模型 Provider 接口，确保云端和本地模型使用相同工具契约与权限边界。（已新增标准化文本/推理内容/工具调用完成结构、OpenAI-compatible 传输适配器和 DeepSeek Provider；对话、Patch、GPU 建议、规划及模型连通性检查改走该接口。API 路由仍负责上下文授权与工具/执行审批；本地 Provider 尚未接入设置页和运行时选择。）
+- [~] 先定义统一模型 Provider 接口，确保云端和本地模型使用相同工具契约与权限边界。（已新增标准化文本/推理内容/工具调用完成结构、OpenAI-compatible 传输适配器和 DeepSeek Provider；设置页可选择 DeepSeek 或 localhost 上的 OpenAI-compatible 服务。API 路由仍负责上下文授权与工具/执行审批；本地服务的工具调用兼容性预检和统一离线评测尚未实现。）
 - [ ] 先积累经人工审查、可追溯、许可清楚的成功/失败轨迹；排除密钥、私有源码和未授权数据。
 - [ ] 评估本地模型的工具调用、Patch 格式、证据引用和领域分析基线，再决定 SFT 或 LoRA/QLoRA。
 - [ ] 训练集、验证集和保留测试集严格分离；训练前冻结评测集及基准结果。
 - [ ] 采用影子运行与小流量比较；不满足工具调用、正确性和安全指标时回滚。
 - [ ] RAG 继续承载可更新事实和技术文档；后训练主要改善稳定行为，不作为事实知识库替代品。
 
-**Provider 抽象进度（2026-12-04）：** 新增 `apps/api/model_providers.py`，定义共同的 `ModelProvider`、`Completion` 与规范化 `ToolCall` 契约，并提供 OpenAI-compatible HTTP adapter 和 DeepSeek 实现。需求对话、结构化 Patch、GPU 迁移评估、带工具调用的 Agent 规划及模型列表验证已通过 Provider 接口发送/读取响应。权限继续留在 API：Provider 只传输请求，不执行工具，也不能授予项目上下文、运行、构建或 Patch 审批。当前应用仍固定使用 DeepSeek；本地 Provider 选择、UI/配置、能力兼容检查和统一离线评测尚未实现。按用户要求，本轮未运行测试；统一验证留到 P0–P11 实施完成后。
+**Provider 抽象进度（2026-12-04）：** 新增 `apps/api/model_providers.py`，定义共同的 `ModelProvider`、`Completion` 与规范化 `ToolCall` 契约，并提供 OpenAI-compatible HTTP adapter 和 DeepSeek 实现。需求对话、结构化 Patch、GPU 迁移评估、带工具调用的 Agent 规划及模型列表验证已通过 Provider 接口发送/读取响应。设置可选择 DeepSeek 或 localhost OpenAI-compatible 服务，地址仅允许不含凭证的本机 HTTP `/v1` endpoint；模型凭证保存在本地忽略的 `.env`。权限继续留在 API：Provider 只传输请求，不执行工具，也不能授予项目上下文、运行、构建或 Patch 审批。尚未预检本地模型对 JSON mode / function calling 的支持，也未运行与 DeepSeek 相同的离线评测集。`py -3 -m py_compile` 对本轮 API 文件的静态语法检查通过；按用户要求，本轮未运行测试，统一验证留到 P0–P11 实施完成后。
 
 **验收：** 本地模型只有在相同评测集上满足预设质量、安全、资源和延迟门槛后才可启用；可切回原模型。
 

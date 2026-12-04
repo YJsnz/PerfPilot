@@ -3,8 +3,11 @@ import { BookOpen, Brain, Check, Cpu, KeyRound, Layers3, LockKeyhole, Pencil, Pl
 import Button, { IconButton } from './primitives/Button'
 
 export type SettingsCapabilities = {
+  provider: 'deepseek' | 'local_openai_compatible'
   model: string
+  base_url: string
   configured: boolean
+  provider_error?: string
   agent_actions: Record<string, boolean>
   tools: { id: string; name: string; description: string; approval_required: boolean; enabled: boolean }[]
   skills: { id: string; name: string; description: string; tools: string[]; preconditions: string[]; enabled: boolean; installed: boolean; available: boolean; missing_tools: string[]; category?: string; kind?: string }[]
@@ -91,10 +94,14 @@ export default function SettingsCenter(props: Props) {
           {!config ? <div className="settings-center-loading"><span className="settings-spinner"/>正在读取本机设置…</div> : <>
             {section === 'model' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Sparkles size={17}/></span><div><h3>模型与 API</h3><p>配置用于对话、规划和候选方案生成的模型。</p></div></div>
-              <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? 'DeepSeek 已连接配置' : '尚未配置模型 API'}</b><small>{config.configured ? `当前模型：${config.model}` : '填写 API Key 后可启用模型规划'}</small></div><Button variant="secondary" size="compact" className="settings-test-button" onClick={props.onTest} disabled={props.settingsBusy || !config.configured}>{props.settingsBusy ? '验证中…' : '测试连接'}</Button></div>
-              <div className="settings-preference-row"><div><b>允许发送项目与任务上下文</b><small>授权后，聊天、规划、Patch 与 GPU 评估可将相关源码片段、需求、实验数据和对话发送给 DeepSeek。默认关闭，可随时撤销。</small></div><Toggle label="允许向 DeepSeek 发送项目和任务上下文" checked={config.privacy.share_project_context} onChange={value => props.onUpdate({ ...config, privacy: { ...config.privacy, share_project_context: value } })}/></div>
-              <label className="settings-field">API Key<input type="password" autoComplete="new-password" value={props.apiKeyDraft} onChange={event => props.setApiKeyDraft(event.target.value)} placeholder={config.configured ? '密钥已保存在本机；输入新密钥可替换' : '粘贴 DeepSeek API Key'}/><small>密钥写入本地 API 的忽略文件，不会返回到界面。</small></label>
-              <label className="settings-field">模型<select value={config.model} onChange={event => props.onUpdate({ ...config, model: event.target.value })}><option value="deepseek-flash">DeepSeek Flash · 快速任务规划</option><option value="deepseek-v4-pro">DeepSeek V4 Pro · 复杂分析</option></select></label>
+              <div className="settings-provider-row"><span className={`settings-led ${config.configured ? 'on' : ''}`}/><div><b>{config.configured ? `${config.provider === 'deepseek' ? 'DeepSeek 云端' : '本地兼容模型'} · 已配置` : '模型服务尚未配置'}</b><small>{config.configured ? `当前模型：${config.model}` : config.provider_error || '选择服务并填写连接信息'}</small></div><Button variant="secondary" size="compact" className="settings-test-button" onClick={props.onTest} disabled={props.settingsBusy || !config.configured}>{props.settingsBusy ? '验证中…' : '测试连接'}</Button></div>
+              <label className="settings-field">模型服务<select value={config.provider} onChange={event => props.onUpdate({ ...config, provider: event.target.value as SettingsCapabilities['provider'], model: event.target.value === 'deepseek' ? 'deepseek-flash' : 'qwen2.5-coder:7b', base_url: event.target.value === 'deepseek' ? '' : (config.base_url || 'http://localhost:11434/v1') })}><option value="deepseek">DeepSeek 云端 API</option><option value="local_openai_compatible">本地 OpenAI-compatible 服务（如 Ollama）</option></select></label>
+              {config.provider === 'local_openai_compatible' && <label className="settings-field">本地服务地址<input value={config.base_url} onChange={event => props.onUpdate({ ...config, base_url: event.target.value })} placeholder="http://localhost:11434/v1"/><small>出于隐私保护，仅允许本机 localhost / 回环地址，不会访问公网主机。</small></label>}
+              <div className="settings-number-grid">
+                <label className="settings-field">模型名称{config.provider === 'deepseek' ? <select value={config.model} onChange={event => props.onUpdate({ ...config, model: event.target.value })}><option value="deepseek-flash">DeepSeek Flash · 快速任务规划</option><option value="deepseek-v4-pro">DeepSeek V4 Pro · 复杂分析</option></select> : <input value={config.model} onChange={event => props.onUpdate({ ...config, model: event.target.value })} placeholder="qwen2.5-coder:7b"/>}</label>
+                <label className="settings-field">{config.provider === 'deepseek' ? 'DeepSeek API Key' : '本地服务 API Key（可选）'}<input type="password" autoComplete="new-password" value={props.apiKeyDraft} onChange={event => props.setApiKeyDraft(event.target.value)} placeholder={config.provider === 'deepseek' ? (config.configured ? '密钥已保存在本机；输入新密钥可替换' : '粘贴 DeepSeek API Key') : '本地服务通常不需要；留空保留已保存的 Key'}/><small>密钥只保存在本地 API 的忽略文件中，不会返回到界面。</small></label>
+              </div>
+              <div className="settings-preference-row"><div><b>允许发送项目与任务上下文</b><small>授权后，聊天、规划、Patch 与 GPU 评估可将相关源码片段、需求、实验数据和对话发送给当前配置的模型。默认关闭，可随时撤销。</small></div><Toggle label="允许向当前模型发送项目和任务上下文" checked={config.privacy.share_project_context} onChange={value => props.onUpdate({ ...config, privacy: { ...config.privacy, share_project_context: value } })}/></div>
             </div>}
             {section === 'tools' && <div className="settings-section">
               <div className="settings-section-title"><span className="settings-section-icon"><Wrench size={17}/></span><div><h3>Agent 工具调用</h3><p>控制 Agent 可以建议和发起哪些动作；设备工具是否可用仍由本机探测决定。</p></div></div>

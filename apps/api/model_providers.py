@@ -7,7 +7,9 @@ remain owned by the API routes and are never delegated to a provider.
 from __future__ import annotations
 
 import json
+import ipaddress
 import os
+from urllib.parse import urlparse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -34,6 +36,7 @@ class ModelProvider(Protocol):
     name: str
     model: str
     api_key: str
+    configured: bool
 
     def complete(
         self,
@@ -58,6 +61,7 @@ class OpenAICompatibleProvider:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key.strip()
         self.model = model
+        self.configured = bool(self.base_url and self.model and (self.api_key or name == "local_openai_compatible"))
 
     def _request(self, path: str, payload: dict[str, Any] | None, timeout: int) -> Any:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -128,5 +132,21 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
 
 def configured_provider() -> ModelProvider:
-    """Return the active backend; settings selection is a later integration step."""
-    return DeepSeekProvider(os.environ.get("DEEPSEEK_API_KEY", ""), os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
+    """Construct the active provider from local API configuration."""
+    provider = os.environ.get("PERFPILOT_MODEL_PROVIDER", "deepseek").strip().lower()
+    if provider == "deepseek":
+        return DeepSeekProvider(os.environ.get("DEEPSEEK_API_KEY", ""), os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
+    if provider == "local_openai_compatible":
+        base_url = os.environ.get("PERFPILOT_MODEL_BASE_URL", "").strip()
+        model = os.environ.get("PERFPILOT_MODEL_NAME", "").strip()
+        parsed = urlparse(base_url)
+        try:
+            host_is_loopback = parsed.hostname == "localhost" or bool(parsed.hostname and ipaddress.ip_address(parsed.hostname).is_loopback)
+        except ValueError:
+            host_is_loopback = False
+        if (parsed.scheme != "http" or not host_is_loopback or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or not (parsed.path == "/v1" or parsed.path.startswith("/v1/"))):
+            raise ValueError("本地模型地址必须是 localhost/回环 IP 上不含凭证的 HTTP /v1 地址。")
+        return OpenAICompatibleProvider(name=provider, base_url=base_url,
+                                        api_key=os.environ.get("PERFPILOT_MODEL_API_KEY", ""), model=model)
+    raise ValueError(f"Unsupported model provider: {provider}")

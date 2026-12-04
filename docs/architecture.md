@@ -9,7 +9,7 @@
 - **Runner**: local environment capability probe and controlled Python/native baseline/candidate execution.
 - **Verifier**: policy gates are deterministic and independent of model output.
 
-The plugin-oriented boundaries take inspiration from DeepSeek Harness (DSH), without depending on its developer-preview internals. The first planner is deterministic. `apps/api/model_providers.py` defines a shared OpenAI-compatible request/response contract and a DeepSeek adapter; normalized content, reasoning text, and tool calls pass back to the API. A local OpenAI-compatible adapter can use the same transport shape, but provider selection and UI configuration are not integrated yet. Providers only transport model requests: API privacy authorization and local tool/build/run/Patch approval checks remain outside the model boundary.
+The plugin-oriented boundaries take inspiration from DeepSeek Harness (DSH), without depending on its developer-preview internals. The first planner is deterministic. `apps/api/model_providers.py` defines a shared OpenAI-compatible request/response contract, a DeepSeek adapter, and a compatible local endpoint adapter; normalized content, reasoning text, and tool calls pass back to the API. Settings can select DeepSeek or an HTTP `/v1` endpoint on localhost/loopback; secrets remain in the ignored local `.env`. Providers only transport model requests: API privacy authorization and local tool/build/run/Patch approval checks remain outside the model boundary. Local model JSON-mode/function-calling compatibility is not preflighted, and must be covered by the shared offline evaluation before being considered equivalent.
 
 ## Initial flow
 

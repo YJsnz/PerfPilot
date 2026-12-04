@@ -8,7 +8,7 @@ This matrix records the implemented user-facing flow and the environment limits 
 |---|---|---|
 | Patch whitespace (`git diff --check`) | Passed for the recent risk-tiered approval and Agent-evaluation commits before commit. | No CI workflow/check is configured in `.github/workflows/`. |
 | Evaluation fixture JSON parsing | `agent_eval_cases.json` parsed successfully with the local PowerShell JSON parser after the fixture expansion. | Not run. |
-| Python/API syntax | `py -3 -m py_compile apps/api/main.py apps/api/model_providers.py` passed for the Provider slice. Consolidated API/evaluator behavior remains deferred. | Not run; no CI workflow is configured. |
+| Python/API syntax | `py -3 -m py_compile apps/api/main.py apps/api/model_providers.py` passed after the Provider contract and localhost configuration changes. Consolidated API/evaluator behavior remains deferred. | Not run; no CI workflow is configured. |
 | Web production build | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
 | End-to-end API/Runner/CUDA flows | Not run in this TODO implementation phase; deferred until the consolidated verification phase. | Not run; no CI workflow is configured. |
 
@@ -69,7 +69,7 @@ The dated sections below are historical evidence from their listed dates and do 
 | F-09 Experiments and rollback | Keep candidate patch isolated; require approval to apply it; compare baseline/candidate; discard the candidate workspace on explicit rollback. | Patch review, experiment history, rollback event. |
 | F-10 Observable workbench | Agent requirement conversation, completeness progress, module navigation, task events and tool availability are visible. | Chat-to-workbench transition and module pages. |
 | F-11 Approval and report | Require explicit execution approval before project commands, explicit approval before patch apply, and explicit confirmation before rollback; export Markdown report with available evidence and limitations. | Approval gates and task report download. |
-| F-52 Shared model Provider contract | Route cloud and future local model requests through the same completion/tool-call contract while keeping context sharing and action approvals in deterministic API code. | `apps/api/model_providers.py` defines `ModelProvider`, normalized completions/tool calls and an OpenAI-compatible transport; current DeepSeek dialogue, Patch, GPU advice, Agent planning and model validation use it. DeepSeek remains the only selectable provider; local selection, settings UI, compatibility checks and consolidated verification remain pending. |
+| F-52 Shared model Provider contract | Route cloud and local model requests through the same completion/tool-call contract while keeping context sharing and action approvals in deterministic API code. | Settings select DeepSeek or a localhost OpenAI-compatible `/v1` endpoint; model calls share `ModelProvider` and normalized completion/tool-call shapes. Credentials remain in ignored local `.env`. JSON-mode/function-call compatibility preflight, shared offline evaluation and consolidated verification remain pending. |
 
 ## Current environment limits
 
