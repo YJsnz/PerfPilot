@@ -5667,6 +5667,67 @@ def run_task_operation(task_id: str, operation: Callable[[], Any]) -> Any:
             ACTIVE_RUNS.discard(task_id)
 
 
+def apply_proposed_patch(task_id: str) -> list[str]:
+    task = task_row(task_id)
+    if not task:
+        raise ValueError("task_not_found")
+    if task["status"] not in {"PLAN_REVIEW", "FINAL_REVIEW"}:
+        raise ValueError("start_build_before_applying_patch")
+    proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
+    if not proposal_rows or proposal_rows[0]["status"] != "proposed":
+        raise ValueError("patch_proposal_required")
+    project = project_row(task["project_id"])
+    if not project or not Path(project["source"]).is_dir():
+        raise ValueError("project_snapshot_unavailable")
+    proposal = json.loads(proposal_rows[0]["proposal_json"])
+    unified_diff = proposal["unified_diff"].replace("\r\n", "\n").rstrip("\n") + "\n"
+    source = Path(project["source"])
+    changed_files = validate_unified_diff(unified_diff, source)
+    destination = candidate_root(task_id)
+    if destination.exists():
+        raise ValueError("candidate_workspace_already_exists")
+    temporary = CANDIDATES / f"{task_id}-{uuid.uuid4().hex}"
+    try:
+        snapshot_directory(source, temporary)
+        check = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], cwd=temporary,
+                               input=unified_diff.encode("utf-8"), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, shell=False, timeout=15)
+        if check.returncode != 0:
+            detail = (check.stderr or check.stdout).decode("utf-8", "replace").strip()[:400]
+            raise ValueError("Patch 未通过 Git 上下文校验，未应用任何改动。" + (f"\n{detail}" if detail else ""))
+        applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=temporary,
+                                 input=unified_diff.encode("utf-8"), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, shell=False, timeout=15)
+        if applied.returncode != 0:
+            raise ValueError("Patch 应用失败，候选副本未创建。")
+        validate_patch_candidate_scope(source, temporary, changed_files)
+        temporary.replace(destination)
+    except FileNotFoundError as exc:
+        raise ValueError("应用 Patch 需要本机安装 Git。") from exc
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+    with connect() as db:
+        db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("applied", task_id))
+    emit(task_id, "patch_applied", {"title": proposal["title"], "changed_files": changed_files,
+                                      "summary": "Patch approved and applied only to the isolated candidate workspace."})
+    return changed_files
+
+
+def rollback_candidate_patch(task_id: str) -> None:
+    if not task_row(task_id):
+        raise ValueError("task_not_found")
+    proposal = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
+    if not proposal or proposal[0]["status"] != "applied":
+        raise ValueError("no_applied_candidate_patch")
+    destination = candidate_root(task_id)
+    if destination.exists():
+        shutil.rmtree(destination)
+    with connect() as db:
+        db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
+    emit(task_id, "patch_rolled_back", {"summary": "Isolated candidate workspace was discarded; original project snapshot remains unchanged."})
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PerfPilot/0.1"
 
@@ -6386,54 +6447,22 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/tasks/([\w-]+)/patch/apply", path)
             if match:
                 task_id = match.group(1)
-                task = task_row(task_id)
-                if not task: return self.reply(404, {"error": "task_not_found"})
-                if task["status"] not in {"PLAN_REVIEW", "FINAL_REVIEW"}: return self.reply(409, {"error": "start_build_before_applying_patch"})
                 if data.get("approve") is not True: return self.reply(400, {"error": "explicit_patch_approval_required"})
-                proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
-                if not proposal_rows or proposal_rows[0]["status"] != "proposed": return self.reply(409, {"error": "patch_proposal_required"})
-                project = project_row(task["project_id"])
-                if not project or not Path(project["source"]).is_dir(): return self.reply(409, {"error": "project_snapshot_unavailable"})
-                proposal = json.loads(proposal_rows[0]["proposal_json"])
-                unified_diff = proposal["unified_diff"].replace("\r\n", "\n").rstrip("\n") + "\n"
-                changed_files = validate_unified_diff(unified_diff, Path(project["source"]))
-                destination = candidate_root(task_id)
-                if destination.exists(): return self.reply(409, {"error": "candidate_workspace_already_exists"})
-                temporary = CANDIDATES / f"{task_id}-{uuid.uuid4().hex}"
                 try:
-                    snapshot_directory(Path(project["source"]), temporary)
-                    check = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], cwd=temporary,
-                                           input=unified_diff.encode("utf-8"), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, shell=False, timeout=15)
-                    if check.returncode != 0:
-                        detail = (check.stderr or check.stdout).decode("utf-8", "replace").strip()[:400]
-                        raise ValueError("Patch 未通过 Git 上下文校验，未应用任何改动。" + (f"\n{detail}" if detail else ""))
-                    applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=temporary,
-                                             input=unified_diff.encode("utf-8"), stdout=subprocess.PIPE,
-                                             stderr=subprocess.PIPE, shell=False, timeout=15)
-                    if applied.returncode != 0: raise ValueError("Patch 应用失败，候选副本未创建。")
-                    validate_patch_candidate_scope(Path(project["source"]), temporary, changed_files)
-                    temporary.replace(destination)
-                except FileNotFoundError as exc:
-                    raise ValueError("应用 Patch 需要本机安装 Git。") from exc
-                finally:
-                    if temporary.exists(): shutil.rmtree(temporary, ignore_errors=True)
-                with connect() as db:
-                    db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("applied", task_id))
-                emit(task_id, "patch_applied", {"title": proposal["title"], "changed_files": changed_files,
-                                                  "summary": "Patch approved and applied only to the isolated candidate workspace."})
+                    changed_files = run_task_operation(task_id, lambda: apply_proposed_patch(task_id))
+                except ValueError as exc:
+                    status = 404 if str(exc) == "task_not_found" else 409
+                    return self.reply(status, {"error": str(exc)})
                 return self.reply(200, {"status": "applied", "candidate_files": changed_files})
             match = re.fullmatch(r"/api/tasks/([\w-]+)/patch/rollback", path)
             if match:
                 task_id = match.group(1)
-                if not task_row(task_id): return self.reply(404, {"error": "task_not_found"})
                 if data.get("rollback") is not True: return self.reply(400, {"error": "explicit_rollback_confirmation_required"})
-                proposal = rows("SELECT status FROM patch_proposals WHERE task_id=?", (task_id,))
-                if not proposal or proposal[0]["status"] != "applied": return self.reply(409, {"error": "no_applied_candidate_patch"})
-                destination = candidate_root(task_id)
-                if destination.exists(): shutil.rmtree(destination)
-                with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
-                emit(task_id, "patch_rolled_back", {"summary": "Isolated candidate workspace was discarded; original project snapshot remains unchanged."})
+                try:
+                    run_task_operation(task_id, lambda: rollback_candidate_patch(task_id))
+                except ValueError as exc:
+                    status = 404 if str(exc) == "task_not_found" else 409
+                    return self.reply(status, {"error": str(exc)})
                 return self.reply(200, {"status": "rolled_back"})
             if path == "/api/settings":
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()
