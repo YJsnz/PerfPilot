@@ -105,6 +105,53 @@ button, input, textarea, select { font-size: inherit; }
 .start-mode .chat-suggestions > span { font-size: 12px; }
 .start-mode .chat-suggestions button { min-height: 36px; padding-inline: 12px; }
 .start-mode .error-banner { font-size: 13px; }
+.settings-center .settings-section-title p,
+.settings-center .settings-center-heading p,
+.settings-center .settings-field small,
+.settings-center .settings-provider-row small,
+.settings-center .settings-capability-copy small,
+.settings-center .settings-capability-copy code,
+.settings-center .settings-capability-copy em,
+.settings-center .settings-capability-meta > span,
+.settings-center .settings-preference-row small,
+.settings-center .settings-safety-list small,
+.settings-center .settings-safety-note,
+.settings-center .settings-model-test-note,
+.settings-center .settings-model-probe-heading small,
+.settings-center .settings-model-probe-grid article > span,
+.settings-center .settings-model-probe-grid article > b,
+.settings-center .settings-model-probe-grid article > small,
+.settings-center .settings-model-probe > p,
+.settings-center .settings-center-brand small,
+.settings-center .memory-create > div:first-child small,
+.settings-center .memory-list-heading span { font-size: 12px !important; }
+.settings-center .settings-info-banner { font-size: 12px !important; }
+.settings-center .settings-section-title h3 { font-size: 17px; }
+.settings-center .settings-field { font-size: 13px; }
+.settings-center .settings-test-button,
+.settings-center .settings-cancel,
+.settings-center .settings-save { font-size: 13px; }
+.settings-center .settings-safety-list article > span { font-size: 12px; }
+.settings-center .settings-capability-copy b { font-size: 13px; }
+.skill-store .skill-store-kicker,
+.skill-store .skill-section-heading > div > span,
+.skill-store .skill-section-heading > small,
+.skill-store .skill-store-tabs small,
+.skill-store .skill-store-search kbd,
+.skill-store .skill-feature-copy small,
+.skill-store .skill-card-state,
+.skill-store .skill-card-title > span:not([role='heading']),
+.skill-store .skill-card-tags span,
+.skill-store .skill-store-card footer small,
+.skill-store .skill-card-warning,
+.skill-store .skill-store-detail ul,
+.skill-store .skill-detail-placeholder span,
+.skill-store .skill-store-empty span { font-size: 12px !important; }
+.skill-store .skill-store-categories button,
+.skill-store .skill-store-card footer button,
+.skill-store .skill-detail-primary,
+.skill-store .skill-detail-remove { font-size: 13px; }
+.skill-store .skill-card-title > span[role='heading'] { font-size: 15px !important; line-height: 1.4; }
 @media (prefers-reduced-motion: reduce) {
   .start-mode .chat-home { animation: none; }
   .start-mode .chat-compose,
