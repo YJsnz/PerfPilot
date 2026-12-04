@@ -1,6 +1,13 @@
 /* Readability and responsive conversation layout. */
 body { min-width: 0; font-size: 15px; }
 button, input, textarea, select { font-size: inherit; }
+.optimizer-workbench .optimizer-vision-heading .optimizer-kicker,
+.optimizer-workbench .optimizer-vision-empty span,
+.optimizer-workbench .optimizer-vision-footer > small,
+.optimizer-workbench .optimizer-vision-approval { font-size: 12px; }
+.optimizer-workbench .optimizer-vision-heading h3 { font-size: 15px; }
+.optimizer-workbench .optimizer-vision-device { font-size: 12px; }
+.optimizer-workbench .optimizer-vision-footer button { font-size: 13px; }
 .breadcrumbs, .search, .nav-item, .tree-heading, .tree-section, .project-tree-row, .project-file-row, .task-tree-row, .runner-card, .user-row, .quiet-button, .panel-heading p, .task-col h4, .config-fields label, .approval-check, .comparison-result span, .preflight-ribbon, .module-title-row p, .module-card p, .module-card label, .project-picker, .attach-project, .send-goal, .chat-suggestions button, .agent-composer-tools select, .agent-model-chip, .agent-local-chip, .agent-composer-footer button, .progress-check b, .entrypoint-picks button {
   font-size: clamp(13px, .86vw, 15px);
 }
@@ -75,6 +82,9 @@ button, input, textarea, select { font-size: inherit; }
 .agent-mode .agent-model-chip,
 .agent-mode .agent-local-chip,
 .agent-mode .agent-composer-footer button { font-size: 13px; }
+@media (max-width: 1000px) {
+  body { min-width: 0; }
+}
 @media (max-width: 900px) {
   body { min-width: 0; }
   .agent-mode .page-content { height: calc(100dvh - 44px); padding: 10px; }
