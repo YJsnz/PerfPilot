@@ -152,6 +152,17 @@ button, input, textarea, select { font-size: inherit; }
 .skill-store .skill-detail-primary,
 .skill-store .skill-detail-remove { font-size: 13px; }
 .skill-store .skill-card-title > span[role='heading'] { font-size: 15px !important; line-height: 1.4; }
+.patch-review-head b { font-size: 14px; }
+.patch-review-head small,
+.patch-empty > span,
+.patch-summary { font-size: 13px !important; line-height: 1.55; }
+.patch-state,
+.patch-files span { font-size: 12px !important; }
+.patch-regenerate,
+.patch-empty .quiet-button,
+.patch-approve { min-height: 36px; height: auto; padding-block: 8px; font-size: 13px !important; }
+.patch-title { font-size: 14px; }
+.patch-diff { font-size: 12px; line-height: 1.65; }
 @media (prefers-reduced-motion: reduce) {
   .start-mode .chat-home { animation: none; }
   .start-mode .chat-compose,
