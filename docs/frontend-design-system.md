@@ -14,7 +14,7 @@
 
 ## 设计 Tokens
 
-Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载，提供旧变量别名以便分阶段迁移。共享 `Button` / `IconButton` 原语位于 `apps/web/src/ui/primitives/Button.tsx`，支持 primary/secondary/quiet/danger、紧凑/标准尺寸、图标、必填图标按钮名称、原生 disabled 和自定义 class；设置页 API 测试/记忆操作和优化台开始/停止是首批使用处。
+Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载，提供旧变量别名以便分阶段迁移。共享 `Button` / `IconButton` 原语位于 `apps/web/src/ui/primitives/Button.tsx`，支持 primary/secondary/quiet/danger、紧凑/标准尺寸、图标、必填图标按钮名称、原生 disabled、加载期间的 `aria-busy`/防重复提交/进度图标和自定义 class；设置页模型连接测试、优化台启动及组件预览已使用加载态。加载旋转遵循系统减少动态效果偏好。其他业务页面仍待迁移。
 
 ## 组件预览
 

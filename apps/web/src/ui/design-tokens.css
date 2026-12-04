@@ -160,6 +160,18 @@ select:focus-visible,
   gap: var(--pp-space-2);
 }
 
+.pp-button-spinner {
+  animation: pp-button-spin 900ms linear infinite;
+}
+
+@keyframes pp-button-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-button-spinner { animation: none; }
+}
+
 ::selection {
   color: #17221c;
   background: var(--pp-accent);

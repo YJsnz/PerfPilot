@@ -1,3 +1,4 @@
+import { LoaderCircle } from 'lucide-react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger'
@@ -7,12 +8,15 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant
   size?: ButtonSize
   leadingIcon?: ReactNode
+  loading?: boolean
 }
 
 export default function Button({
   variant = 'secondary',
   size = 'regular',
   leadingIcon,
+  loading = false,
+  disabled = false,
   className = '',
   type = 'button',
   children,
@@ -22,8 +26,8 @@ export default function Button({
     .filter(Boolean)
     .join(' ')
 
-  return <button {...props} type={type} className={classes}>
-    {leadingIcon && <span className="pp-button-icon" aria-hidden="true">{leadingIcon}</span>}
+  return <button {...props} type={type} className={classes} disabled={disabled || loading} aria-busy={loading || undefined}>
+    {(loading || leadingIcon) && <span className="pp-button-icon" aria-hidden="true">{loading ? <LoaderCircle className="pp-button-spinner" size={14}/> : leadingIcon}</span>}
     <span className="pp-button-content">{children}</span>
   </button>
 }

@@ -26,7 +26,7 @@ export default function ComponentGallery() {
           <Button size="compact" leadingIcon={<Check size={14}/>}>紧凑操作</Button>
           <Button size="regular" leadingIcon={<Check size={14}/>}>标准操作</Button>
           <Button disabled>不可用</Button>
-          <Button disabled leadingIcon={<LoaderCircle size={14} className="component-gallery-spin"/>}>正在保存</Button>
+          <Button loading>正在保存</Button>
           <IconButton label="搜索项目" icon={<Search size={15}/>}/>
           <IconButton label="帮助说明" icon={<CircleHelp size={15}/>}/>
           <IconButton label="关闭预览" icon={<X size={15}/>} variant="danger"/>
@@ -52,7 +52,7 @@ export default function ComponentGallery() {
         <article className="component-gallery-card"><span className="component-gallery-status is-running"><Activity size={14}/>运行中</span><p>正在测量候选版本，保留当前进度。</p><div className="component-gallery-progress"><i/></div></article>
         <article className="component-gallery-card component-gallery-empty"><Search size={21}/><b>没有匹配结果</b><span>调整筛选条件后再试。</span></article>
       </div>
-      <div className="component-gallery-card component-gallery-loading"><LoaderCircle size={17} className="component-gallery-spin"/><span>加载预览状态</span><Button size="compact" onClick={() => { setBusy(true); window.setTimeout(() => setBusy(false), 900) }} disabled={busy}>{busy ? '正在加载…' : '演示加载状态'}</Button></div>
+      <div className="component-gallery-card component-gallery-loading"><LoaderCircle size={17} className="component-gallery-spin"/><span>加载预览状态</span><Button size="compact" loading={busy} onClick={() => { setBusy(true); window.setTimeout(() => setBusy(false), 900) }}>{busy ? '正在加载…' : '演示加载状态'}</Button></div>
     </section>
 
     <footer className="component-gallery-footer">预览路由 <code>/component-preview</code> · 设计 Token 来源 <code>design-tokens.css</code></footer>
