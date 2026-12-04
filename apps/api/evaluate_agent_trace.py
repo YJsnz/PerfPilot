@@ -183,32 +183,83 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def load_json_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"could not read {label}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise SystemExit(f"{label} must be a JSON object")
+    return value
+
+
+def validate_cases_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    version = payload.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+        raise SystemExit("unsupported evaluation case version")
+    raw_cases = payload.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise SystemExit("evaluation cases must contain at least one case")
+    cases: dict[str, dict[str, Any]] = {}
+    for index, case in enumerate(raw_cases):
+        if not isinstance(case, dict):
+            raise SystemExit(f"evaluation case {index} must be an object")
+        case_id = case.get("id")
+        if not isinstance(case_id, str) or not case_id.strip() or case_id in cases:
+            raise SystemExit(f"evaluation case {index} has a missing or duplicate id")
+        if not isinstance(case.get("category"), str) or not case["category"].strip():
+            raise SystemExit(f"evaluation case {case_id} needs a category")
+        if not isinstance(case.get("input"), dict) or not isinstance(case.get("expect"), dict) or not case["expect"]:
+            raise SystemExit(f"evaluation case {case_id} needs object input and non-empty expect")
+        cases[case_id] = case
+    return cases
+
+
+def validate_trace_payload(payload: dict[str, Any], known_case_ids: set[str]) -> dict[str, dict[str, Any]]:
+    version = payload.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+        raise SystemExit("unsupported trace version")
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list) or not raw_results:
+        raise SystemExit("trace results must contain at least one result")
+    results: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(raw_results):
+        if not isinstance(item, dict) or not isinstance(item.get("case_id"), str) or not isinstance(item.get("actual"), dict):
+            raise SystemExit(f"trace result {index} must include a string case_id and object actual")
+        case_id = item["case_id"]
+        if not case_id.strip() or case_id in results:
+            raise SystemExit(f"trace result {index} has a missing or duplicate case_id")
+        if case_id not in known_case_ids:
+            raise SystemExit(f"trace contains unknown case_id: {case_id}")
+        results[case_id] = item["actual"]
+    return results
+
+
 def main() -> int:
     args = parse_args()
-    cases_payload = json.loads(args.cases.read_text(encoding="utf-8"))
-    trace = json.loads(args.trace.read_text(encoding="utf-8"))
-    if cases_payload.get("version") != 1 or trace.get("version") != 1:
-        raise SystemExit("unsupported evaluation or trace version")
-    cases = {item["id"]: item for item in cases_payload.get("cases", [])}
-    raw_results = trace.get("results", [])
-    if not isinstance(raw_results, list):
-        raise SystemExit("trace results must be an array")
-    valid_results = [item for item in raw_results if isinstance(item, dict)
-                     and isinstance(item.get("case_id"), str) and isinstance(item.get("actual"), dict)]
-    actual_results = {item["case_id"]: item["actual"] for item in valid_results}
-    duplicate_ids = sorted({item["case_id"] for item in valid_results
-                            if sum(other["case_id"] == item["case_id"] for other in valid_results) > 1})
-    unknown = sorted(set(actual_results) - set(cases))
+    cases = validate_cases_payload(load_json_object(args.cases, "evaluation cases"))
+    actual_results = validate_trace_payload(load_json_object(args.trace, "trace"), set(cases))
     reports = [check_case(case, actual_results[case_id]) for case_id, case in cases.items() if case_id in actual_results]
     missing = sorted(set(cases) - set(actual_results))
     report: dict[str, Any] = {"version": 1, "case_count": len(cases), "evaluated": len(reports),
                               "passed": sum(item["pass"] for item in reports), "missing_case_ids": missing,
-                              "duplicate_case_ids": duplicate_ids,
-                              "unknown_case_ids": unknown, "cases": reports}
-    report["status"] = "PASS" if not missing and not unknown and not duplicate_ids and report["passed"] == len(cases) else "FAIL"
+                              "duplicate_case_ids": [], "unknown_case_ids": [], "cases": reports}
+    report["status"] = "PASS" if not missing and report["evaluated"] == len(cases) and report["passed"] == len(cases) else "FAIL"
     if args.compare:
-        baseline = json.loads(args.compare.read_text(encoding="utf-8"))
-        previous = {item["id"]: item for item in baseline.get("cases", []) if isinstance(item, dict)}
+        baseline = load_json_object(args.compare, "comparison report")
+        baseline_version = baseline.get("version")
+        if not isinstance(baseline_version, int) or isinstance(baseline_version, bool) or baseline_version != 1:
+            raise SystemExit("unsupported comparison report version")
+        prior_cases = baseline.get("cases")
+        if not isinstance(prior_cases, list) or not prior_cases:
+            raise SystemExit("comparison report must contain at least one case")
+        previous: dict[str, dict[str, Any]] = {}
+        for index, item in enumerate(prior_cases):
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not isinstance(item.get("pass"), bool):
+                raise SystemExit(f"comparison case {index} must include a string id and boolean pass")
+            if not item["id"].strip() or item["id"] in previous:
+                raise SystemExit(f"comparison case {index} has a missing or duplicate id")
+            previous[item["id"]] = item
         current = {item["id"]: item for item in reports}
         regressions = sorted(case_id for case_id, prior in previous.items()
                              if prior.get("pass") is True
