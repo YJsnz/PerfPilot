@@ -260,6 +260,7 @@ export default function App() {
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const restoredTaskRef = useRef(false)
   const knowledgeReloadedRef = useRef(false)
+  const eventsPollAtRef = useRef(0)
 
   async function loadProjectTree(id: string) {
     try {
@@ -338,6 +339,11 @@ export default function App() {
         const result = await api(`/tasks/${task.id}/optimization`)
         if (!active || !result.optimization) return
         setOptimization(result.optimization)
+        if (Date.now() - eventsPollAtRef.current >= 3000) {
+          eventsPollAtRef.current = Date.now()
+          const eventResult = await api(`/tasks/${task.id}/events`)
+          if (active) setEvents(eventResult.events || [])
+        }
         if (!knowledgeReloadedRef.current && !['queued', 'knowledge_search'].includes(result.optimization.stage)) {
           knowledgeReloadedRef.current = true
           const knowledge = await api(`/tasks/${task.id}/knowledge`)
@@ -352,6 +358,7 @@ export default function App() {
           setPatchProposal(patchResult.proposal || null); setPatchStatus(patchResult.status || 'none')
           setCpuProfile(profileResult.profile || null); setMemoryProfile(memoryProfileResult.profile || null); setExperimentHistory(experimentResult.experiments || [])
           setEvents(eventResult.events || []); setKnowledgeSources(knowledgeResult.documents || [])
+          eventsPollAtRef.current = Date.now()
         }
       } catch (e) { if (active) setError(String(e)) }
     }
@@ -1145,7 +1152,7 @@ export default function App() {
 
         {task && (activeRail === '全面优化' || (activeRail === 'CUDA 优化台' && hasCudaProjectFiles)) && <OptimizationWorkbench
           taskId={task.id} goal={progress?.optimization_spec.user_goal || goal} projectType={progress?.analysis_summary.diagnostics?.project_type || '项目画像分析中'} primaryMetricLabel={runMetricLabel} objectiveDirection={runObjective} hardConstraints={progress?.optimization_spec.hard_constraints || { preserve_functional_output: true, max_memory_mb: null, max_runtime_ms: null, accuracy_tolerance: null }} diagnostics={progress?.analysis_summary.diagnostics || null} experimentBudget={progress?.optimization_spec.experiment_budget} secondaryObjectives={progress?.optimization_spec.secondary_objectives} objectiveWeights={progress?.optimization_spec.objective_weights} patchProposal={patchProposal} patchStatus={patchStatus}
-          patchBusy={patchBusy} optimization={optimization} cpuProfile={cpuProfile}
+          patchBusy={patchBusy} optimization={optimization} agentPlan={agentPlan} onViewAgentPlan={() => { setActiveRail('全面优化'); setOptimizationTab('计划') }} cpuProfile={cpuProfile}
           experimentHistory={experimentHistory} events={events}
           executionTargetInfo={executionTargetInfo} selectedExecutionTarget={activeRail === 'CUDA 优化台' ? 'gpu' : selectedExecutionTarget} fixedExecutionTarget={activeRail === 'CUDA 优化台' ? 'gpu' : undefined}
           onSelectExecutionTarget={target => void selectExecutionTarget(target)}

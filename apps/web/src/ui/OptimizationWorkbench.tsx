@@ -7,6 +7,7 @@ type CpuProfile = { hotspots?: { function: string; calls: number; self_seconds: 
 type Iteration = { iteration: number; title: string; summary: string; hypothesis?: string; technique?: string | null; execution_trace?: { step: string; tool: string; status: string; detail?: string }[]; status: string; median: number | null; improvement_percent: number | null; correctness_status: string; constraint_status?: string; pareto_status?: string; changed_files: string[]; unified_diff?: string }
 type DiagnosticHypothesis = { category: string; title: string; confidence: string; evidence: string[]; validation: string[]; prerequisites: string[]; falsifiers: string[]; expected_benefit: string; engineering_cost: string; risks: string[]; evidence_level: string }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
+type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
 type OptimizationState = { status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'; stage: string; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string; source_kind?: string; path?: string; line_start?: number; line_end?: number; metadata?: { published_at?: string; modified_at?: string; version_hint?: string; license_hint?: string; technology_versions?: string[]; verification?: string; applicability?: { technology: string; page_version: string; status: string; detail: string }[] } }
@@ -21,6 +22,8 @@ type Props = {
   patchStatus: string
   patchBusy: boolean
   optimization: OptimizationState | null
+  agentPlan?: AgentPlan | null
+  onViewAgentPlan?: () => void
   cpuProfile: CpuProfile | null
   experimentHistory: any[]
   events: { type: string; payload: any; created_at: string }[]
@@ -102,6 +105,8 @@ function iterationDiff(item: Iteration, proposal: PatchProposal | null) {
   return item.unified_diff || (item.status === 'best' && item.title === proposal?.title ? proposal.unified_diff : '')
 }
 const techniqueLabels: Record<string, string> = { algorithm_change: '算法与复杂度', cpu_optimization: 'CPU 与并行', gpu_offloading: 'GPU 迁移', cuda_kernel: 'CUDA Kernel', memory_optimization: '内存与布局', io_optimization: 'I/O 与流水线' }
+const agentActionLabels: Record<string, string> = { configure_run: '配置运行入口', run_comparison: '运行基线与候选', profile_cpu: '采集 CPU 热点', profile_memory: '采集内存快照', gpu_migration_assessment: '评估 GPU 迁移', cuda_correctness_debug: '运行 CUDA 正确性检查', cuda_kernel_profiling: '采集 Kernel 指标', pipeline_profiling: '采集系统时间线', generate_candidate_patch: '生成候选 Patch', review_results: '复核实验结果', request_more_evidence: '补充需求证据' }
+const taskActivityLabels: Record<string, string> = { agent_plan_created: 'Agent 计划已生成', optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_iteration_completed: '候选迭代已完成', optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过', memory_profile_completed: '内存快照采集完成', gpu_migration_assessed: 'GPU 路线评估完成', cuda_profile_completed: 'CUDA Kernel 采集完成', cuda_sanitizer_completed: 'CUDA 正确性检查完成', system_profile_completed: '系统时间线采集完成', knowledge_search_completed: '知识检索完成', knowledge_search_failed: '知识检索失败', patch_proposed: '候选 Patch 已生成', patch_applied: '候选 Patch 已应用', patch_rolled_back: '候选 Patch 已回滚', patch_generation_failed: '候选 Patch 生成失败', preflight_completed: '构建/测试预检完成', preflight_failed: '构建/测试预检失败', runner_failed: 'Runner 执行失败', comparison_ready: '实验对照结果已就绪', execution_approved: '项目执行已批准', build_approved: '构建/测试已批准' }
 
 export default function OptimizationWorkbench(props: Props) {
   const { optimization, patchProposal, patchStatus } = props
@@ -115,6 +120,10 @@ export default function OptimizationWorkbench(props: Props) {
   const sampleBudget = optimization?.samples_per_candidate ?? props.experimentBudget?.samples_per_candidate ?? 5
   const warmupBudget = optimization?.warmup_runs ?? props.experimentBudget?.warmup_runs ?? 1
   const adaptiveExtraBudget = props.experimentBudget?.adaptive_extra_samples ?? 0
+  const recentActivities = props.events
+    .filter(event => taskActivityLabels[event.type])
+    .slice(-5)
+    .reverse()
   const routeLabel = props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'
   const activeConstraints = [
     props.hardConstraints.preserve_functional_output ? '保持功能正确性' : '按退出码检查正确性',
@@ -181,6 +190,29 @@ export default function OptimizationWorkbench(props: Props) {
 
     <div className="optimizer-layout">
       <main className="optimizer-main">
+        <section className="optimizer-agent-activity">
+          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">AGENT PLAN · TASK ACTIVITY</span><h3>当前计划与最近活动</h3></div><span>{recentActivities.length} 条记录</span></div>
+          <div className="optimizer-agent-activity-grid">
+            <article className="optimizer-agent-plan-summary">
+              <div className="optimizer-agent-activity-title"><Sparkles size={15}/><b>Agent 下一步计划</b></div>
+              {props.agentPlan ? <>
+                <div className="optimizer-agent-plan-meta"><span>第 {props.agentPlan.iteration} 轮规划</span><span>{props.agentPlan.model_source?.startsWith('local_evidence_router') ? '本地证据路由' : props.agentPlan.model_source || 'Agent'}</span><span>{props.agentPlan.confidence} 置信度</span></div>
+                <b className="optimizer-agent-action">{agentActionLabels[props.agentPlan.action_id] || props.agentPlan.action_id}</b>
+                {props.agentPlan.hypothesis && <p><strong>待验证假设：</strong>{props.agentPlan.hypothesis}</p>}
+                <p>{props.agentPlan.rationale}</p>
+                <small>预期信号：{props.agentPlan.expected_signal}</small>
+                <button className="optimizer-agent-plan-link" onClick={props.onViewAgentPlan}>查看计划与审批 <ArrowRight size={13}/></button>
+              </> : <div className="optimizer-agent-activity-empty">完成至少一次分析或实验后，Agent 计划会显示在这里。</div>}
+            </article>
+            <div className="optimizer-recent-activity">
+              <div className="optimizer-agent-activity-title"><Activity size={15}/><b>最近工具与任务活动</b></div>
+              {recentActivities.length ? <ol>{recentActivities.map((event, index) => {
+                const detail = event.payload?.summary || event.payload?.reason || event.payload?.note || event.payload?.action_id || event.payload?.status || ''
+                return <li key={`${event.type}:${event.created_at}:${index}`}><i className={/failed|skipped|cancelled/.test(event.type) ? 'attention' : ''}/><div><b>{taskActivityLabels[event.type]}</b>{detail && <small>{String(detail).slice(0, 220)}</small>}</div><time>{new Date(event.created_at).toLocaleTimeString()}</time></li>
+              })}</ol> : <div className="optimizer-agent-activity-empty">项目分析、工具调用、候选与实验状态会按实际事件记录在这里。</div>}
+            </div>
+          </div>
+        </section>
         {props.diagnostics?.primary_hypothesis && <section className="optimizer-diagnosis-card">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">DIAGNOSIS &amp; RECOMMENDATION</span><h3>诊断与推荐方向</h3></div><span className="optimizer-diagnosis-confidence">{props.diagnostics.measured ? '包含实测证据' : '静态推断'} · {props.diagnostics.project_type_confidence} 置信度</span></div>
           <article className="optimizer-diagnosis-primary">
