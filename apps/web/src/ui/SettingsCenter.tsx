@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BookOpen, Brain, Check, Cpu, KeyRound, Layers3, LockKeyhole, Pencil, Plus, Settings2, ShieldCheck, Sparkles, Trash2, Wrench, X } from 'lucide-react'
 import Button, { IconButton } from './primitives/Button'
+import { useDialogFocusTrap } from './useDialogFocusTrap'
 
 export type SettingsCapabilities = {
   provider: 'deepseek' | 'local_openai_compatible'
@@ -69,6 +70,7 @@ function Toggle({ checked, onChange, label, disabled = false }: { checked: boole
 }
 
 export default function SettingsCenter(props: Props) {
+  const dialogRef = useDialogFocusTrap<HTMLElement>(true)
   const [section, setSection] = useState<string>('model')
   const [memoryDraft, setMemoryDraft] = useState('')
   const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global')
@@ -94,7 +96,7 @@ export default function SettingsCenter(props: Props) {
   const title = sections.find(item => item.id === section)?.label || '全面设置'
 
   return <div className="modal-backdrop settings-backdrop" onClick={props.onClose}>
-    <section className="settings-center" role="dialog" aria-modal="true" aria-label="全面设置" onClick={event => event.stopPropagation()}>
+    <section ref={dialogRef} tabIndex={-1} className="settings-center" role="dialog" aria-modal="true" aria-label="全面设置" onClick={event => event.stopPropagation()}>
       <header className="settings-center-header">
         <div className="settings-center-brand"><span><Settings2 size={17}/></span><div><b>设置</b><small>PerfPilot · 本地工作区</small></div></div>
         <div className="settings-center-heading"><h2>{title}</h2><p>统一管理 Agent、工具、Skills 与知识库行为。</p></div>
