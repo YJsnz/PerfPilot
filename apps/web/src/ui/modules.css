@@ -43,7 +43,16 @@
 .work-mode[data-module="SkillHub"] .agent-conversation,.work-mode[data-module="SkillHub"] .agent-trial-panel{display:none}
 .work-mode[data-module="SkillHub"] .optimizer-workbench{display:none}
 .app-shell[data-module="总览"] .module-screen{display:none}
-.module-screen+.welcome-row{display:none}
+.app-shell[data-module]:not([data-module="总览"]) .welcome-row,
+.app-shell[data-module]:not([data-module="总览"]) .hero-card,
+.app-shell[data-module]:not([data-module="总览"]) .overview-heading,
+.app-shell[data-module]:not([data-module="总览"]) .stats-grid,
+.app-shell[data-module]:not([data-module="总览"]) .lower-grid,
+.app-shell[data-module]:not([data-module="总览"]) .page-content>footer{display:none}
+.app-shell[data-module="项目中心"] .agent-trial-panel{display:none}
+.app-shell[data-module="项目中心"] .optimizer-workbench,
+.app-shell[data-module="SkillHub"] .optimizer-workbench{display:none}
+.agent-mode[data-module="项目中心"] .page-content{display:block;overflow:auto}
 @keyframes module-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 .skill-open{align-self:center;flex:0 0 auto;height:28px;padding:0 9px;border:1px solid #42544a;border-radius:5px;background:#29352f;color:#b8e5cb;font-size:9px}.skill-open:hover:not(:disabled){border-color:#78ae8b;background:#31443a}.skill-open:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:800px){.module-card{padding:16px}.skill-hub-head{display:grid}.skill-hub-head label,.skill-hub-head input{width:100%}.task-heading-actions{flex-wrap:wrap;justify-content:flex-end}.profile-row{grid-template-columns:minmax(0,1fr) 55px 85px;gap:7px}.tool-availability{flex-wrap:wrap}.agent-plan-head,.system-profile-heading{display:grid}.agent-plan-head>.primary{width:max-content}}
