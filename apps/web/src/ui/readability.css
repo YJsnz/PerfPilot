@@ -28,6 +28,7 @@ button, input, textarea, select { font-size: inherit; }
 .message-author { font-size: 12px; margin-bottom: 8px; }
 .message-author time { font-size: 12px; }
 .message-bubble { padding: 17px 20px; border-radius: 5px 12px 12px 12px; font-size: 15px; line-height: 1.8; white-space: normal; }
+.agent-mode .message-bubble { font-size: 15px; }
 .chat-message.user .message-bubble { border-radius: 12px 5px 12px 12px; }
 .agent-markdown > :first-child { margin-top: 0; }
 .agent-markdown > :last-child { margin-bottom: 0; }
@@ -80,6 +81,7 @@ button, input, textarea, select { font-size: inherit; }
   .agent-heading { padding-inline: 13px; }
   .message-content, .chat-message.user .message-content { max-width: calc(100% - 42px); }
   .message-bubble { padding: 13px 14px; font-size: 15px; }
+  .agent-mode .message-bubble { font-size: 15px; }
   .agent-compose-area { padding: 10px; }
   .progress-top { grid-template-columns: auto minmax(50px, 1fr); }
   .progress-checks { gap: 6px; }
