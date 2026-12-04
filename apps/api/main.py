@@ -7110,10 +7110,27 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = match.group(1)
                 task = task_row(task_id)
                 if not task: return self.reply(404, {"error": "task_not_found"})
+                trace = {"operation_id": None, "started": 0.0, "closed": False}
+                approval_state: dict[str, bool] = {}
+                def finish_comparison_trace(event_type: str, summary: str, error_type: str | None = None,
+                                            result_status: str | None = None) -> None:
+                    if not trace["operation_id"] or trace["closed"]: return
+                    trace["closed"] = True
+                    payload: dict[str, Any] = {"operation_id": trace["operation_id"], "operation": "run_comparison",
+                                               "tool_id": "run_comparison", "approvals": approval_state,
+                                               "duration_ms": round((time.monotonic() - trace["started"]) * 1000),
+                                               "summary": summary}
+                    if error_type: payload["error_type"] = error_type
+                    if result_status: payload["result_status"] = result_status
+                    try: emit(task_id, event_type, payload)
+                    except Exception: pass
                 def comparison_response(payload: dict[str, Any]):
                     output_errors = validate_tool_output("run_comparison", payload)
                     if output_errors:
+                        finish_comparison_trace("tool_operation_failed", "对照 Runner 返回值未通过注册 Schema。", "ToolOutputContractViolation")
                         return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "run_comparison", "details": output_errors})
+                    finish_comparison_trace("tool_operation_completed", f"对照 Runner 流程结束：{payload['status']}。",
+                                            result_status=payload["status"])
                     return self.reply(200, payload)
                 if data.get("execution_approved") is not True:
                     return self.reply(400, {"error": "explicit_execution_approval_required"})
@@ -7132,7 +7149,15 @@ class Handler(BaseHTTPRequestHandler):
                     if task_id in ACTIVE_RUNS or task_id in ACTIVE_OPTIMIZERS:
                         return self.reply(409, {"error": "task_already_running"})
                     ACTIVE_RUNS.add(task_id)
+                approval_state = {"execution_approved": data.get("execution_approved") is True,
+                                  "build_approval_required": requires_build_approval(saved_config),
+                                  "build_approved": data.get("build_approved") is True}
+                trace["operation_id"] = uuid.uuid4().hex[:12]
+                trace["started"] = time.monotonic()
                 try:
+                    emit(task_id, "tool_operation_started", {"operation_id": trace["operation_id"], "operation": "run_comparison",
+                                                               "tool_id": "run_comparison", "approvals": approval_state,
+                                                               "summary": "基线与候选对照已开始。"})
                     saved = rows("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,))
                     if not saved: return self.reply(409, {"error": "run_config_required"})
                     config = json.loads(saved[0]["config_json"])
@@ -7213,12 +7238,14 @@ class Handler(BaseHTTPRequestHandler):
                                             "candidate": candidate, "comparison": comparison, "preflight": preflight,
                                             "cpu_profile": cpu_profile})
                 except Exception as exc:
+                    finish_comparison_trace("tool_operation_failed", "基线与候选对照失败。", type(exc).__name__)
                     current = task_row(task_id)
                     if current and current["status"] == "EXPERIMENTING":
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
                         emit(task_id, "runner_failed", {"tool_id": "run_comparison", "summary": "Runner failed; inspect local API logs for details.", "error_type": type(exc).__name__})
                     return self.reply(500, {"error": "runner_failed", "detail": str(exc)})
                 finally:
+                    finish_comparison_trace("tool_operation_failed", "对照 Runner 在生成最终结果前提前结束。", "OperationIncomplete")
                     with LOCK: ACTIVE_RUNS.discard(task_id)
             cancel_match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/cancel", path)
             if cancel_match:
