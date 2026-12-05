@@ -4414,10 +4414,11 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(resource_limits, dict):
         errors.append("resource_limits must be an object")
     else:
-        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_process_tree_cpu_seconds",
+        unexpected_limits = set(resource_limits) - {"max_output_mb", "max_cpu_seconds", "max_rss_mb", "max_process_tree_cpu_seconds",
                                                      "max_process_tree_rss_mb", "max_working_tree_mb", "max_process_count"}
         if unexpected_limits: errors.append("resource_limits contains unsupported keys: " + ", ".join(sorted(unexpected_limits)))
-        for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536),
+        for key, minimum, maximum in (("max_output_mb", 0.0625, 2),
+                                      ("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536),
                                       ("max_process_tree_cpu_seconds", 0.1, 3600),
                                       ("max_process_tree_rss_mb", 64, 65536), ("max_working_tree_mb", 64, 262144)):
             value = resource_limits.get(key)
@@ -5111,6 +5112,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
                 "duration_ms": 0.0, "stdout": "", "stderr": "", "process_resources": None}
     limits = resource_limits if isinstance(resource_limits, dict) else {}
+    configured_output_mb = limits.get("max_output_mb")
+    output_limit_bytes = min(MAX_OUTPUT_BYTES, int(float(configured_output_mb) * 1024 * 1024)) if configured_output_mb is not None else MAX_OUTPUT_BYTES
     max_working_tree_mb = limits.get("max_working_tree_mb")
     working_tree_peak_bytes: int | None = None
     process_count_peak: int | None = None
@@ -5234,7 +5237,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             if cancel_event and cancel_event.is_set():
                 cancelled = True
                 break
-            if os.fstat(out_file.fileno()).st_size + os.fstat(err_file.fileno()).st_size > MAX_OUTPUT_BYTES:
+            if os.fstat(out_file.fileno()).st_size + os.fstat(err_file.fileno()).st_size > output_limit_bytes:
                 output_limit_exceeded = True
                 break
             remaining = deadline - time.monotonic()
@@ -5302,11 +5305,11 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
                 "stderr": redact_sensitive_text(stderr)}
-    output_limit_exceeded = output_limit_exceeded or output_size + error_size > MAX_OUTPUT_BYTES
+    output_limit_exceeded = output_limit_exceeded or output_size + error_size > output_limit_bytes
     if timed_out or output_limit_exceeded:
         return {"ok": False, "timed_out": timed_out, "output_limit_exceeded": output_limit_exceeded,
                 "error": "output_limit_exceeded" if output_limit_exceeded else "timeout",
-                "captured_output_bytes": output_size + error_size,
+                "captured_output_bytes": output_size + error_size, "output_limit_bytes": output_limit_bytes,
                 "exit_code": proc.returncode, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "process_resources": process_resources, "stdout": redact_sensitive_text(stdout[-output_tail_bytes:]),
                 "stderr": redact_sensitive_text(stderr)}
@@ -5886,7 +5889,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "benchmark_environment_signature": environment_signature,
               "comparison_status": comparison_status,
               "timeout_seconds": config["timeout_seconds"],
-              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None,
+              "resource_limits": config.get("resource_limits", {"max_output_mb": None,
+                                                                   "max_cpu_seconds": None, "max_rss_mb": None,
                                                                    "max_process_tree_cpu_seconds": None,
                                                                    "max_process_tree_rss_mb": None,
                                                                    "max_working_tree_mb": None, "max_process_count": None}),
@@ -8311,7 +8315,8 @@ class Handler(BaseHTTPRequestHandler):
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
                               "readiness_marker": "",
                               "objective": spec["objective"], "timeout_seconds": 300,
-                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None,
+                              "resource_limits": {"max_output_mb": None,
+                                                   "max_cpu_seconds": None, "max_rss_mb": None,
                                                    "max_process_tree_cpu_seconds": None,
                                                    "max_process_tree_rss_mb": None,
                                                    "max_working_tree_mb": None, "max_process_count": None},
@@ -8345,7 +8350,8 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("metric", "total_runtime_ms")
                 data.setdefault("objective", "minimize")
                 data.setdefault("timeout_seconds", 60)
-                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None,
+                data.setdefault("resource_limits", {"max_output_mb": None,
+                                                     "max_cpu_seconds": None, "max_rss_mb": None,
                                                      "max_process_tree_cpu_seconds": None,
                                                      "max_process_tree_rss_mb": None,
                                                      "max_working_tree_mb": None, "max_process_count": None})

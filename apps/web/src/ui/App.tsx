@@ -198,6 +198,7 @@ export default function App() {
   const [isolationBackend, setIsolationBackend] = useState<'process_copy' | 'wsl_bubblewrap'>('process_copy')
   const [isolationBackends, setIsolationBackends] = useState<any[]>([])
   const [maxCpuSeconds, setMaxCpuSeconds] = useState(0)
+  const [maxOutputMb, setMaxOutputMb] = useState(0)
   const [maxProcessRssMb, setMaxProcessRssMb] = useState(0)
   const [maxProcessTreeCpuSeconds, setMaxProcessTreeCpuSeconds] = useState(0)
   const [maxProcessTreeRssMb, setMaxProcessTreeRssMb] = useState(0)
@@ -539,6 +540,7 @@ export default function App() {
       setReadinessMarker(config.readiness_marker || '')
       setIsolationBackend(config.isolation_backend === 'wsl_bubblewrap' ? 'wsl_bubblewrap' : 'process_copy')
       setMaxCpuSeconds(config.resource_limits?.max_cpu_seconds || 0)
+      setMaxOutputMb(config.resource_limits?.max_output_mb || 0)
       setMaxProcessRssMb(config.resource_limits?.max_rss_mb || 0)
       setMaxProcessTreeCpuSeconds(config.resource_limits?.max_process_tree_cpu_seconds || 0)
       setMaxProcessTreeRssMb(config.resource_limits?.max_process_tree_rss_mb || 0)
@@ -691,6 +693,7 @@ export default function App() {
         setReadinessMarker(result.config.readiness_marker || '')
         setIsolationBackend(result.config.isolation_backend === 'wsl_bubblewrap' ? 'wsl_bubblewrap' : 'process_copy')
         setMaxCpuSeconds(result.config.resource_limits?.max_cpu_seconds || 0)
+        setMaxOutputMb(result.config.resource_limits?.max_output_mb || 0)
         setMaxProcessRssMb(result.config.resource_limits?.max_rss_mb || 0)
         setMaxProcessTreeCpuSeconds(result.config.resource_limits?.max_process_tree_cpu_seconds || 0)
         setMaxProcessTreeRssMb(result.config.resource_limits?.max_process_tree_rss_mb || 0)
@@ -729,7 +732,8 @@ export default function App() {
         test_command: testCommand.trim() ? parseCommand(testCommand, '测试命令') : [],
         metric: runMetric, metric_label: runMetricLabel, readiness_marker: readinessMarker, objective: runObjective, timeout_seconds: runTimeoutSeconds,
         isolation_backend: isolationBackend, execution_target: selectedExecutionTarget,
-        resource_limits: { max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
+        resource_limits: { max_output_mb: maxOutputMb > 0 ? maxOutputMb : null,
+          max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
           max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null,
           max_process_tree_cpu_seconds: maxProcessTreeCpuSeconds > 0 ? maxProcessTreeCpuSeconds : null,
           max_process_tree_rss_mb: maxProcessTreeRssMb > 0 ? maxProcessTreeRssMb : null,
@@ -1299,6 +1303,7 @@ export default function App() {
           runMetric={runMetric} setRunMetric={value => { setRunMetric(value); setRunMetricLabel(value === 'startup_time_ms' ? '启动至就绪时间（ms）' : value === 'latency_ms' ? '请求级 P95 延迟（ms）' : value === 'total_runtime_ms' ? '端到端运行时间' : value === 'throughput' ? '吞吐量（items/s）' : value === 'io_requests_per_second' ? 'I/O 请求吞吐（requests/s）' : value === 'read_bytes' ? '进程读取字节' : value === 'write_bytes' ? '进程写入字节' : value === 'peak_memory_mb' ? '进程峰值 RSS' : value === 'peak_vram_gb' ? '进程峰值显存（GiB）' : value === 'vision_fps' ? '视觉项目 FPS' : '程序输出指标'); setConfigSaved(false) }} runMetricLabel={runMetricLabel} setRunMetricLabel={value => { setRunMetricLabel(value); setConfigSaved(false) }} readinessMarker={readinessMarker} setReadinessMarker={value => { setReadinessMarker(value); setConfigSaved(false); setExecutionApproved(false) }} runObjective={runObjective} setRunObjective={value => { setRunObjective(value); setConfigSaved(false) }}
           runTimeoutSeconds={runTimeoutSeconds} setRunTimeoutSeconds={value => { setRunTimeoutSeconds(value); setConfigSaved(false) }}
           isolationBackend={isolationBackend} setIsolationBackend={value => { setIsolationBackend(value); setConfigSaved(false); setExecutionApproved(false); if (value === 'wsl_bubblewrap') { setMaxCpuSeconds(0); setMaxProcessRssMb(0); setMaxProcessTreeCpuSeconds(0); setMaxProcessTreeRssMb(0); setMaxProcessCount(0); if (runMetric === 'peak_memory_mb' || runMetric === 'peak_vram_gb') { setRunMetric('total_runtime_ms'); setRunMetricLabel('端到端运行时间') } } }} isolationBackends={isolationBackends}
+          maxOutputMb={maxOutputMb} setMaxOutputMb={value => { setMaxOutputMb(value); setConfigSaved(false); setExecutionApproved(false) }}
           maxCpuSeconds={maxCpuSeconds} setMaxCpuSeconds={value => { setMaxCpuSeconds(value); setConfigSaved(false) }}
           maxProcessRssMb={maxProcessRssMb} setMaxProcessRssMb={value => { setMaxProcessRssMb(value); setConfigSaved(false) }}
           maxProcessTreeCpuSeconds={maxProcessTreeCpuSeconds} setMaxProcessTreeCpuSeconds={value => { setMaxProcessTreeCpuSeconds(value); setConfigSaved(false) }}
