@@ -25,6 +25,7 @@ import './ui/workbench-polish.css'
 import './ui/cuda-lab-polish.css'
 import './ui/skillhub-polish.css'
 import './ui/settings-polish.css'
+import './ui/explorer-polish.css'
 
 type GuardState = { error: Error | null }
 

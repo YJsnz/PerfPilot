@@ -1,0 +1,37 @@
+/* The project tree is the user's map of the codebase, so paths get the space. */
+.explorer-tree { padding: 12px 4px 10px; }
+.tree-heading { min-height: 44px; padding-inline: 10px; font: 650 15px/1.3 var(--pp-font-display); }
+.tree-heading button, .tree-section button { width: 30px; height: 30px; border-radius: 8px; }
+.tree-section { min-height: 38px; padding-inline: 10px; gap: 8px; }
+.project-tree-entry { gap: 4px; padding: 2px; border-radius: 10px; }
+.project-tree-row { min-height: 40px; padding-inline: 10px; gap: 9px; border-radius: 8px; font-size: 14px; }
+.project-tree-row > svg:first-child { color: #a3aaa7; }
+.project-tree-row > svg:nth-child(2) { color: #b6c0bb; }
+.project-tree-row.selected { background: #303435; box-shadow: inset 2px 0 var(--pp-accent); }
+.project-delete { width: 32px; height: 32px; flex-basis: 32px; border-radius: 8px; }
+.project-delete:hover { background: #3b2d2b; color: #efad9e; }
+.project-file-tree { padding-block: 3px 7px; }
+.project-file-row { min-height: 34px; padding-block: 4px; gap: 8px; border-radius: 7px; font-size: 13px; }
+.project-file-row:hover { background: #292c2d; }
+.project-file-row[aria-current='page'] { color: #e8f0ec; background: #2c3031; box-shadow: inset 2px 0 var(--pp-accent); }
+.project-file-row .file-icon-code { color: #8fc6db; }
+.project-file-row .file-icon-json, .project-file-row .file-icon-config { color: #d9bd81; }
+.project-file-row .file-icon-text { color: #a8b9ad; }
+.project-file-row .file-icon-image { color: #a8a4e4; }
+.project-file-row .file-icon-default { color: #9aaca2; }
+.tree-empty { padding: 20px 14px; border: 1px dashed var(--pp-border-strong); border-radius: 11px; text-align: left; }
+.tree-empty button { min-height: 38px; margin-block: 8px; padding-inline: 11px; border-radius: 8px; background: #2a302d; }
+.task-tree { padding: 8px 4px 10px; }
+.task-tree-row { min-height: 42px; padding-inline: 10px; border-radius: 9px; font-size: 13px; }
+.task-tree-row:hover { background: #292c2d; }
+.task-tree-row[aria-current='page'] { background: #2a302d; box-shadow: inset 2px 0 var(--pp-accent); }
+.tree-heading :focus-visible, .tree-section :focus-visible, .project-tree-row:focus-visible,
+.project-file-row:focus-visible, .task-tree-row:focus-visible, .project-delete:focus-visible {
+  outline: 2px solid var(--pp-focus);
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .tree-heading { min-height: 38px; font-size: 13px; }
+  .project-tree-row { min-height: 36px; font-size: 12px; }
+  .project-file-row { min-height: 32px; font-size: 12px; }
+}
