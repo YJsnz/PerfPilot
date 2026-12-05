@@ -3717,26 +3717,31 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
     wall_clock = metric == "total_runtime_ms"
     vision_fps = metric == "fps" and profile_id == "vision_armor"
     startup_marker = metric == "startup_time_ms"
+    latency_report = metric == "latency_ms"
     throughput_report = metric == "throughput"
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
-            "adapter_id": ("runner_throughput_report" if throughput_report else
+            "adapter_id": ("runner_latency_report" if latency_report else
+                           "runner_throughput_report" if throughput_report else
                            "runner_startup_marker" if startup_marker else
                            "runner_wall_clock" if wall_clock else
                            "runner_process_rss" if metric == "peak_memory_mb" else
                            "vision_armor_fps" if vision_fps else "stdout_numeric"),
-            "value_source": ("runner_validated_target_reported_items_and_elapsed_ms" if throughput_report else
+            "value_source": ("runner_validated_target_reported_request_latency_samples" if latency_report else
+                             "runner_validated_target_reported_items_and_elapsed_ms" if throughput_report else
                              "runner_first_configured_readiness_marker" if startup_marker else
                              "runner_duration_ms" if wall_clock else
                              "runner_process_peak_working_set" if metric == "peak_memory_mb" else
                              "vision_armor_verified_fps_stdout" if vision_fps else "target_program_last_stdout_line"),
-            "semantic_validation": ("positive_items_and_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if throughput_report else
+            "semantic_validation": ("positive_finite_request_latency_samples_from_single_versioned_stdout_record; target-reported scope is not independently verified" if latency_report else
+                                     "positive_items_and_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if throughput_report else
                                      "elapsed_time_from_process_launch_to_user_configured_marker" if startup_marker else
                                      "runner_measured_elapsed_time" if wall_clock else
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
                                      "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
-            "validity": ("all requested runs must emit exactly one valid PERFPILOT_THROUGHPUT v1 record before exit" if throughput_report else
+            "validity": ("all requested runs must emit exactly one valid PERFPILOT_LATENCY v1 record before exit" if latency_report else
+                         "all requested runs must emit exactly one valid PERFPILOT_THROUGHPUT v1 record before exit" if throughput_report else
                          "all requested runs must emit the configured readiness marker before exit" if startup_marker else
                          "all requested runs must yield a wall-clock sample" if wall_clock else
                          "all requested runs must yield a process RSS sample" if metric == "peak_memory_mb" else
@@ -4362,7 +4367,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "throughput", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, throughput, stdout_numeric, peak_memory_mb, or vision_fps")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, latency_ms, throughput, stdout_numeric, peak_memory_mb, or vision_fps")
     readiness_marker = config.get("readiness_marker", "")
     if not isinstance(readiness_marker, str) or len(readiness_marker) > 256 or "\x00" in readiness_marker:
         errors.append("readiness_marker must be a string up to 256 characters without NUL")
@@ -4382,6 +4387,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
             if config.get("metric_contract") != expected_contract: errors.append("metric_contract does not match the requested primary metric")
             expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_startup_marker": "startup_time_ms",
+                                      "runner_latency_report": "latency_ms",
                                       "runner_throughput_report": "throughput",
                                       "runner_process_rss": "peak_memory_mb",
                                       "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
@@ -4676,6 +4682,41 @@ def parse_throughput_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
             "independently_verified": False}, "measured"
 
 
+def parse_latency_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
+    """Parse a single target-reported request-latency distribution and summarize its percentiles."""
+    stdout = stdout.replace("\r\n", "\n")
+    records = re.findall(r"(?m)^PERFPILOT_LATENCY=(\{[^\r\n]*\})[ \t]*$", stdout)
+    declared = re.findall(r"(?m)^PERFPILOT_LATENCY=", stdout)
+    if not declared:
+        return None, "not_seen"
+    if len(declared) != 1 or len(records) != 1:
+        return None, "invalid"
+    try:
+        payload = json.loads(records[0])
+    except (json.JSONDecodeError, ValueError, OverflowError):
+        return None, "invalid"
+    if not isinstance(payload, dict) or set(payload) != {"schema_version", "samples_ms"}:
+        return None, "invalid"
+    schema_version, samples = payload.get("schema_version"), payload.get("samples_ms")
+    if (not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != 1
+            or not isinstance(samples, list) or not 1 <= len(samples) <= 10000
+            or any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in samples)):
+        return None, "invalid"
+    try:
+        values = [float(value) for value in samples]
+    except (ValueError, OverflowError):
+        return None, "invalid"
+    if any(not math.isfinite(value) or value <= 0 for value in values):
+        return None, "invalid"
+    ordered = sorted(values)
+    p95 = ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
+    return {"status": "measured", "schema_version": 1, "sample_count": len(values),
+            "p50_ms": statistics.median(values), "p95_ms": p95,
+            "min_ms": ordered[0], "max_ms": ordered[-1], "unit": "ms",
+            "scope": "target_reported_request_latency_samples",
+            "independently_verified": False}, "measured"
+
+
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
@@ -4881,6 +4922,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         numeric_value = process_resources.get("peak_rss_mb")
     vision_fps_evidence = None
     throughput_evidence = None
+    latency_evidence = None
     vision_stage_evidence = None
     execution_backend_evidence = None
     if metric == "vision_fps" and proc.returncode == 0:
@@ -4933,6 +4975,12 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = throughput_evidence["items_per_second"]
     else:
         throughput_status = "not_configured"
+    if metric == "latency_ms" and proc.returncode == 0:
+        latency_evidence, latency_status = parse_latency_report(stdout)
+        if latency_evidence:
+            numeric_value = latency_evidence["p95_ms"]
+    else:
+        latency_status = "not_configured"
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
     if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
@@ -4950,15 +4998,20 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     elif throughput_evidence:
         verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
                                            if not line.startswith("PERFPILOT_THROUGHPUT=")).strip()
+    elif latency_evidence:
+        verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
+                                           if not line.startswith("PERFPILOT_LATENCY=")).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
             "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
             "startup_time_ms": round(readiness_measurement["time_ms"], 3) if readiness_measurement["time_ms"] is not None else None,
             "startup_marker_status": "measured" if readiness_measurement["time_ms"] is not None else "not_seen" if marker_bytes is not None else "not_configured",
             "throughput_status": throughput_status,
+            "latency_status": latency_status,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "throughput_evidence": throughput_evidence,
+            "latency_evidence": latency_evidence,
             "vision_stage_evidence": vision_stage_evidence,
             "execution_backend_evidence": execution_backend_evidence,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
@@ -5095,6 +5148,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         if (result.get("ok") and config.get("metric") == "startup_time_ms"
                 and result.get("startup_marker_status") != "measured"):
             result = {**result, "ok": False, "error": "程序未在标准输出中写出就绪标记，请检查标记文本并确认程序已 flush。"}
+        if (result.get("ok") and config.get("metric") == "latency_ms"
+                and result.get("latency_status") != "measured"):
+            reason = "未找到延迟分布记录。" if result.get("latency_status") == "not_seen" else "延迟分布记录格式或数据无效。"
+            result = {**result, "ok": False,
+                      "error": f"{reason}请输出一行 PERFPILOT_LATENCY={{\"schema_version\":1,\"samples_ms\":[1.2,2.4,3.1]}}。"}
         if (result.get("ok") and config.get("metric") == "throughput"
                 and result.get("throughput_status") != "measured"):
             reason = "未找到吞吐量记录。" if result.get("throughput_status") == "not_seen" else "吞吐量记录格式或数据无效。"
@@ -5112,6 +5170,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 output_metric_evidence.append(result["vision_fps_evidence"])
             if result.get("throughput_evidence"):
                 output_metric_evidence.append(result["throughput_evidence"])
+            if result.get("latency_evidence"):
+                output_metric_evidence.append(result["latency_evidence"])
             if result.get("execution_backend_evidence"):
                 execution_backend_samples.append(result["execution_backend_evidence"])
             if result.get("vision_stage_evidence", {}).get("status") == "measured":
@@ -5125,12 +5185,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             except (TypeError, json.JSONDecodeError):
                 pass
             value = result.get("startup_time_ms") if config["metric"] == "startup_time_ms" else \
-                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps", "throughput"} else result["duration_ms"]
+                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps", "throughput", "latency_ms"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
                 elif config["metric"] == "vision_fps":
                     error = "vision_armor output must include a PASS frame-count sentinel and a positive FPS value"
+                elif config["metric"] == "latency_ms":
+                    error = "target output must include one valid PERFPILOT_LATENCY v1 request-latency report"
                 else:
                     error = "last stdout line must be numeric for stdout_numeric metric"
                 errors.append({"run": index, "error": error, **result})
@@ -5154,9 +5216,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
     vision_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("reported_fps") is not None)
     throughput_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("items_per_second") is not None)
+    latency_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("p95_ms") is not None)
     metric_status = ("unavailable" if not valid else
                      "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_startup_marker", "runner_process_rss"} else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and vision_metric_evidence_count == len(samples) else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "runner_latency_report" and latency_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_throughput_report" and throughput_metric_evidence_count == len(samples) else
                      "inconclusive")
     sample_count = len(samples)
@@ -5323,6 +5387,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             result["correctness_status"] = "PASS" if stable else "INCONCLUSIVE"
             method = ("stable stdout excluding the numeric performance line" if config.get("metric") == "stdout_numeric" else
                       "stable stdout excluding the validated throughput report" if config.get("metric") == "throughput" else
+                      "stable stdout excluding the validated request-latency report" if config.get("metric") == "latency_ms" else
                       "baseline output stability across measured runs")
             result["correctness_evidence"] = {"method": method, "stable": stable,
                                                "non_empty_output": non_empty_output,
@@ -5337,6 +5402,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             result["correctness_status"] = "PASS" if same_non_empty else ("INCONCLUSIVE" if matched == len(output_fingerprints) else "FAIL")
             method = ("stable stdout excluding the numeric performance line against baseline" if config.get("metric") == "stdout_numeric" else
                       "exact normalized stdout match excluding the validated throughput report" if config.get("metric") == "throughput" else
+                      "exact normalized stdout match excluding the validated request-latency report" if config.get("metric") == "latency_ms" else
                       "exact normalized stdout match against baseline")
             result["correctness_evidence"] = {"method": method, "matching_runs": matched,
                                                "run_count": len(output_fingerprints)}
@@ -7660,12 +7726,13 @@ class Handler(BaseHTTPRequestHandler):
                     command_source = "ONNX 视频视觉项目配置"
                 if command:
                     metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动至就绪时间（ms）",
-                              "latency_ms": "延迟（程序输出）", "fps": "处理速度 FPS", "throughput": "程序报告吞吐量（items/s）",
+                              "latency_ms": "请求级 P95 延迟（ms）", "fps": "处理速度 FPS", "throughput": "程序报告吞吐量（items/s）",
                                      "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
                     metric_profile_id = "vision_armor" if vision_project else None
                     metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
                               "startup_time_ms" if spec["primary_metric"] == "startup_time_ms" else
+                              "latency_ms" if spec["primary_metric"] == "latency_ms" else
                               "throughput" if spec["primary_metric"] == "throughput" else
                               "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
                               "vision_fps" if vision_project and spec["primary_metric"] == "fps" else "stdout_numeric")
@@ -7720,6 +7787,7 @@ class Handler(BaseHTTPRequestHandler):
                     metric_profile_id = "vision_armor" if is_onnx_video_project(task["project_id"]) else None
                     expected_contract = optimization_metric_contract(requested_metric, metric_profile_id)
                     expected_runner_metric = {"runner_wall_clock": "total_runtime_ms", "runner_startup_marker": "startup_time_ms",
+                                              "runner_latency_report": "latency_ms",
                                               "runner_throughput_report": "throughput",
                                               "runner_process_rss": "peak_memory_mb",
                                               "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
