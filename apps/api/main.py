@@ -4918,7 +4918,12 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     duration_ms = (time.perf_counter() - started) * 1000
     numeric_value = None
     if metric == "stdout_numeric" and proc.returncode == 0:
-        try: numeric_value = float(stdout.strip().splitlines()[-1])
+        numeric_lines = stdout.strip().splitlines()
+        if collect_throughput:
+            numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_THROUGHPUT=")]
+        if collect_latency:
+            numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_LATENCY=")]
+        try: numeric_value = float(numeric_lines[-1])
         except (ValueError, IndexError): pass
     elif metric == "peak_memory_mb" and proc.returncode == 0:
         numeric_value = process_resources.get("peak_rss_mb")
@@ -4999,12 +5004,10 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 line = re.sub(r";cpu_parity_frames=\d+\s*$", ";cpu_parity=validated", line)
             stable_lines.append(line)
         verification_stdout = "\n".join(stable_lines).strip()
-    elif throughput_evidence:
+    elif throughput_evidence or latency_evidence:
         verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
-                                           if not line.startswith("PERFPILOT_THROUGHPUT=")).strip()
-    elif latency_evidence:
-        verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
-                                           if not line.startswith("PERFPILOT_LATENCY=")).strip()
+                                           if not (throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="))
+                                           and not (latency_evidence and line.startswith("PERFPILOT_LATENCY="))).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
             "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
