@@ -199,6 +199,8 @@ export default function App() {
   const [isolationBackends, setIsolationBackends] = useState<any[]>([])
   const [maxCpuSeconds, setMaxCpuSeconds] = useState(0)
   const [maxProcessRssMb, setMaxProcessRssMb] = useState(0)
+  const [maxProcessTreeCpuSeconds, setMaxProcessTreeCpuSeconds] = useState(0)
+  const [maxProcessTreeRssMb, setMaxProcessTreeRssMb] = useState(0)
   const [maxWorkingTreeMb, setMaxWorkingTreeMb] = useState(0)
   const [maxProcessCount, setMaxProcessCount] = useState(0)
   const [runMetric, setRunMetric] = useState<'total_runtime_ms' | 'startup_time_ms' | 'latency_ms' | 'throughput' | 'io_requests_per_second' | 'read_bytes' | 'write_bytes' | 'stdout_numeric' | 'peak_memory_mb' | 'peak_vram_gb' | 'vision_fps'>('total_runtime_ms')
@@ -538,6 +540,8 @@ export default function App() {
       setIsolationBackend(config.isolation_backend === 'wsl_bubblewrap' ? 'wsl_bubblewrap' : 'process_copy')
       setMaxCpuSeconds(config.resource_limits?.max_cpu_seconds || 0)
       setMaxProcessRssMb(config.resource_limits?.max_rss_mb || 0)
+      setMaxProcessTreeCpuSeconds(config.resource_limits?.max_process_tree_cpu_seconds || 0)
+      setMaxProcessTreeRssMb(config.resource_limits?.max_process_tree_rss_mb || 0)
       setMaxWorkingTreeMb(config.resource_limits?.max_working_tree_mb || 0)
       setMaxProcessCount(config.resource_limits?.max_process_count || 0)
       setMeasureRuns(config.measure_runs || 10); setConfigSaved(Boolean(config.baseline_command && config.candidate_command && (config.metric !== 'startup_time_ms' || config.readiness_marker)))
@@ -688,6 +692,8 @@ export default function App() {
         setIsolationBackend(result.config.isolation_backend === 'wsl_bubblewrap' ? 'wsl_bubblewrap' : 'process_copy')
         setMaxCpuSeconds(result.config.resource_limits?.max_cpu_seconds || 0)
         setMaxProcessRssMb(result.config.resource_limits?.max_rss_mb || 0)
+        setMaxProcessTreeCpuSeconds(result.config.resource_limits?.max_process_tree_cpu_seconds || 0)
+        setMaxProcessTreeRssMb(result.config.resource_limits?.max_process_tree_rss_mb || 0)
         setMaxWorkingTreeMb(result.config.resource_limits?.max_working_tree_mb || 0)
         setMaxProcessCount(result.config.resource_limits?.max_process_count || 0)
         setRunMetric(result.config.metric === 'startup_time_ms' ? 'startup_time_ms' : result.config.metric === 'latency_ms' ? 'latency_ms' : result.config.metric === 'throughput' ? 'throughput' : result.config.metric === 'io_requests_per_second' ? 'io_requests_per_second' : result.config.metric === 'read_bytes' ? 'read_bytes' : result.config.metric === 'write_bytes' ? 'write_bytes' : result.config.metric === 'vision_fps' ? 'vision_fps' : result.config.metric === 'peak_memory_mb' ? 'peak_memory_mb' : result.config.metric === 'peak_vram_gb' ? 'peak_vram_gb' : result.config.metric === 'stdout_numeric' ? 'stdout_numeric' : 'total_runtime_ms')
@@ -725,6 +731,8 @@ export default function App() {
         isolation_backend: isolationBackend, execution_target: selectedExecutionTarget,
         resource_limits: { max_cpu_seconds: maxCpuSeconds > 0 ? maxCpuSeconds : null,
           max_rss_mb: maxProcessRssMb > 0 ? maxProcessRssMb : null,
+          max_process_tree_cpu_seconds: maxProcessTreeCpuSeconds > 0 ? maxProcessTreeCpuSeconds : null,
+          max_process_tree_rss_mb: maxProcessTreeRssMb > 0 ? maxProcessTreeRssMb : null,
           max_working_tree_mb: maxWorkingTreeMb > 0 ? maxWorkingTreeMb : null,
           max_process_count: maxProcessCount > 0 ? maxProcessCount : null },
         warmup_runs: progress?.optimization_spec.experiment_budget.warmup_runs ?? 1,
@@ -1290,9 +1298,11 @@ export default function App() {
           knowledgeBusy={knowledgeBusy} knowledgeMessage={knowledgeMessage} onSearchKnowledge={() => void searchProjectKnowledge()}
           runMetric={runMetric} setRunMetric={value => { setRunMetric(value); setRunMetricLabel(value === 'startup_time_ms' ? '启动至就绪时间（ms）' : value === 'latency_ms' ? '请求级 P95 延迟（ms）' : value === 'total_runtime_ms' ? '端到端运行时间' : value === 'throughput' ? '吞吐量（items/s）' : value === 'io_requests_per_second' ? 'I/O 请求吞吐（requests/s）' : value === 'read_bytes' ? '进程读取字节' : value === 'write_bytes' ? '进程写入字节' : value === 'peak_memory_mb' ? '进程峰值 RSS' : value === 'peak_vram_gb' ? '进程峰值显存（GiB）' : value === 'vision_fps' ? '视觉项目 FPS' : '程序输出指标'); setConfigSaved(false) }} runMetricLabel={runMetricLabel} setRunMetricLabel={value => { setRunMetricLabel(value); setConfigSaved(false) }} readinessMarker={readinessMarker} setReadinessMarker={value => { setReadinessMarker(value); setConfigSaved(false); setExecutionApproved(false) }} runObjective={runObjective} setRunObjective={value => { setRunObjective(value); setConfigSaved(false) }}
           runTimeoutSeconds={runTimeoutSeconds} setRunTimeoutSeconds={value => { setRunTimeoutSeconds(value); setConfigSaved(false) }}
-          isolationBackend={isolationBackend} setIsolationBackend={value => { setIsolationBackend(value); setConfigSaved(false); setExecutionApproved(false); if (value === 'wsl_bubblewrap') { setMaxCpuSeconds(0); setMaxProcessRssMb(0); setMaxProcessCount(0); if (runMetric === 'peak_memory_mb' || runMetric === 'peak_vram_gb') { setRunMetric('total_runtime_ms'); setRunMetricLabel('端到端运行时间') } } }} isolationBackends={isolationBackends}
+          isolationBackend={isolationBackend} setIsolationBackend={value => { setIsolationBackend(value); setConfigSaved(false); setExecutionApproved(false); if (value === 'wsl_bubblewrap') { setMaxCpuSeconds(0); setMaxProcessRssMb(0); setMaxProcessTreeCpuSeconds(0); setMaxProcessTreeRssMb(0); setMaxProcessCount(0); if (runMetric === 'peak_memory_mb' || runMetric === 'peak_vram_gb') { setRunMetric('total_runtime_ms'); setRunMetricLabel('端到端运行时间') } } }} isolationBackends={isolationBackends}
           maxCpuSeconds={maxCpuSeconds} setMaxCpuSeconds={value => { setMaxCpuSeconds(value); setConfigSaved(false) }}
           maxProcessRssMb={maxProcessRssMb} setMaxProcessRssMb={value => { setMaxProcessRssMb(value); setConfigSaved(false) }}
+          maxProcessTreeCpuSeconds={maxProcessTreeCpuSeconds} setMaxProcessTreeCpuSeconds={value => { setMaxProcessTreeCpuSeconds(value); setConfigSaved(false) }}
+          maxProcessTreeRssMb={maxProcessTreeRssMb} setMaxProcessTreeRssMb={value => { setMaxProcessTreeRssMb(value); setConfigSaved(false) }}
           maxWorkingTreeMb={maxWorkingTreeMb} setMaxWorkingTreeMb={value => { setMaxWorkingTreeMb(value); setConfigSaved(false) }}
           maxProcessCount={maxProcessCount} setMaxProcessCount={value => { setMaxProcessCount(value); setConfigSaved(false) }}
           verificationType={verificationType} setVerificationType={value => { setVerificationType(value); setConfigSaved(false) }}

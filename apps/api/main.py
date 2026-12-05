@@ -4414,10 +4414,12 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(resource_limits, dict):
         errors.append("resource_limits must be an object")
     else:
-        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_working_tree_mb", "max_process_count"}
+        unexpected_limits = set(resource_limits) - {"max_cpu_seconds", "max_rss_mb", "max_process_tree_cpu_seconds",
+                                                     "max_process_tree_rss_mb", "max_working_tree_mb", "max_process_count"}
         if unexpected_limits: errors.append("resource_limits contains unsupported keys: " + ", ".join(sorted(unexpected_limits)))
         for key, minimum, maximum in (("max_cpu_seconds", 0.1, 3600), ("max_rss_mb", 64, 65536),
-                                      ("max_working_tree_mb", 64, 262144)):
+                                      ("max_process_tree_cpu_seconds", 0.1, 3600),
+                                      ("max_process_tree_rss_mb", 64, 65536), ("max_working_tree_mb", 64, 262144)):
             value = resource_limits.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
                                       not math.isfinite(value) or not minimum <= value <= maximum):
@@ -4426,7 +4428,8 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
         if process_count_limit is not None and (not isinstance(process_count_limit, int) or isinstance(process_count_limit, bool)
                                                  or not 1 <= process_count_limit <= 512):
             errors.append("resource_limits.max_process_count must be an integer between 1 and 512")
-        if isolation_backend == "wsl_bubblewrap" and (resource_limits.get("max_cpu_seconds") is not None or resource_limits.get("max_rss_mb") is not None):
+        if isolation_backend == "wsl_bubblewrap" and any(resource_limits.get(key) is not None for key in (
+                "max_cpu_seconds", "max_rss_mb", "max_process_tree_cpu_seconds", "max_process_tree_rss_mb")):
             errors.append("WSL bubblewrap does not yet enforce guest CPU-time or peak-RSS quotas; clear those limits or use project-copy execution")
         if isolation_backend == "wsl_bubblewrap" and resource_limits.get("max_process_count") is not None:
             errors.append("WSL bubblewrap guest process counts are not yet collected; clear max_process_count or use project-copy execution")
@@ -4793,8 +4796,9 @@ class ProcessResourceSampler:
                     except (OSError, IndexError, ValueError):
                         continue
                 if self.pid not in records:
-                    self.tree_status = "unavailable"
-                    self.tree_unavailable_reason = "本次采样时命令进程已退出。"
+                    if self.tree_sample_count == 0:
+                        self.tree_status = "unavailable"
+                        self.tree_unavailable_reason = "本次采样时命令进程已退出。"
                     return
                 children: dict[int, list[int]] = {}
                 for pid, (parent, _, _, _) in records.items():
@@ -4850,8 +4854,9 @@ class ProcessResourceSampler:
                 return
         pids = process_tree_pids(self.pid)
         if pids is None:
-            self.tree_status = "unavailable"
-            self.tree_unavailable_reason = "无法读取命令进程树。"
+            if self.tree_sample_count == 0:
+                self.tree_status = "unavailable"
+                self.tree_unavailable_reason = "无法读取命令进程树。"
             return
         if os.name == "nt" and self.kernel and self.psapi:
             current_cpu: dict[tuple[int, int], float] = {}
@@ -5183,6 +5188,20 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                     resource_limit_unavailable = "peak_rss"
                 elif resource_sampler.peak_rss_bytes > float(limits["max_rss_mb"]) * 1024 * 1024:
                     resource_limit_exceeded = "max_rss_mb"
+            for limit_key, value_attr, unavailable_key in (
+                    ("max_process_tree_cpu_seconds", "tree_cpu_time_seconds", "process_tree_cpu_time"),
+                    ("max_process_tree_rss_mb", "tree_peak_rss_bytes", "process_tree_peak_rss")):
+                limit_value = limits.get(limit_key)
+                if limit_value is None: continue
+                tree_status = resource_sampler.tree_status if resource_sampler else "unavailable"
+                observed_value = getattr(resource_sampler, value_attr, None) if resource_sampler else None
+                if isolated or resource_sampler is None or tree_status != "measured" or observed_value is None:
+                    resource_limit_unavailable = unavailable_key
+                elif value_attr == "tree_peak_rss_bytes":
+                    if observed_value > float(limit_value) * 1024 * 1024:
+                        resource_limit_exceeded = limit_key
+                elif observed_value > float(limit_value):
+                    resource_limit_exceeded = limit_key
             if limits.get("max_process_count") is not None:
                 if isolated:
                     resource_limit_unavailable = "process_count"
@@ -5867,7 +5886,10 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "benchmark_environment_signature": environment_signature,
               "comparison_status": comparison_status,
               "timeout_seconds": config["timeout_seconds"],
-              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None}),
+              "resource_limits": config.get("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None,
+                                                                   "max_process_tree_cpu_seconds": None,
+                                                                   "max_process_tree_rss_mb": None,
+                                                                   "max_working_tree_mb": None, "max_process_count": None}),
               "sample_plan": {"warmup_requested": config["warmup_runs"],
                               "warmup_attempted": warmup_attempted,
                               "warmup_completed": warmup_completed,
@@ -8289,7 +8311,10 @@ class Handler(BaseHTTPRequestHandler):
                               "metric_label": metric_labels.get(spec["primary_metric"], "程序输出指标"),
                               "readiness_marker": "",
                               "objective": spec["objective"], "timeout_seconds": 300,
-                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None},
+                              "resource_limits": {"max_cpu_seconds": None, "max_rss_mb": None,
+                                                   "max_process_tree_cpu_seconds": None,
+                                                   "max_process_tree_rss_mb": None,
+                                                   "max_working_tree_mb": None, "max_process_count": None},
                               "warmup_runs": spec["experiment_budget"]["warmup_runs"],
                               "measure_runs": spec["experiment_budget"]["samples_per_candidate"],
                               "verification_type": spec["correctness"]["mode"],
@@ -8320,7 +8345,10 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("metric", "total_runtime_ms")
                 data.setdefault("objective", "minimize")
                 data.setdefault("timeout_seconds", 60)
-                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None, "max_working_tree_mb": None})
+                data.setdefault("resource_limits", {"max_cpu_seconds": None, "max_rss_mb": None,
+                                                     "max_process_tree_cpu_seconds": None,
+                                                     "max_process_tree_rss_mb": None,
+                                                     "max_working_tree_mb": None, "max_process_count": None})
                 data.setdefault("warmup_runs", 1)
                 data.setdefault("measure_runs", 10)
                 data.setdefault("verification_type", "match_baseline_output")
