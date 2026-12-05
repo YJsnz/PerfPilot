@@ -1,0 +1,107 @@
+/* A quieter hierarchy for the performance loop: context, route, evidence, action. */
+.optimizer-workbench {
+  --wb-bg: var(--pp-canvas);
+  --wb-panel: #232526;
+  --wb-panel-raised: #292c2d;
+  --wb-line: #3b3f40;
+  --wb-text: #eceeed;
+  --wb-muted: #b4b9b7;
+  --wb-subtle: #969d9a;
+  --wb-mint: #9bdabc;
+  gap: clamp(16px, 1.8vw, 24px);
+  padding: clamp(16px, 2vw, 28px) clamp(14px, 2.6vw, 38px) 48px;
+}
+.optimizer-header { align-items: center; padding-bottom: 20px; }
+.optimizer-header h2 { font-family: var(--pp-font-display); font-size: clamp(25px, 2.2vw, 32px); letter-spacing: -.04em; }
+.optimizer-eyebrow, .optimizer-kicker { font-size: 11px; letter-spacing: .12em; }
+.optimizer-header-actions { gap: 9px; }
+.optimizer-icon-button, .optimizer-secondary { min-height: 40px; border-radius: 9px; }
+.optimizer-status { min-height: 36px; }
+
+.optimizer-context-strip {
+  top: 56px;
+  gap: 1px;
+  border-radius: 12px;
+  background: #404445;
+  box-shadow: 0 9px 22px rgb(0 0 0 / 20%);
+}
+.optimizer-context-field { min-height: 62px; padding: 9px 13px; background: #242728; }
+.optimizer-context-field > span { color: #aab0ad; font-size: 12px; }
+.optimizer-context-field > b { font-size: 14px; }
+.optimizer-context-goal > b { font-size: 14px; }
+.optimizer-workflow-nav { gap: 8px; padding: 2px 0; }
+.optimizer-workflow-step { min-height: 64px; padding: 10px 12px; border-radius: 11px; background: #222526; }
+.optimizer-workflow-index { width: 30px; height: 30px; flex-basis: 30px; font-size: 12px; }
+.optimizer-workflow-copy b { font-size: 14px; }
+.optimizer-workflow-copy small { font-size: 12px; }
+.optimizer-workflow-step.is-current { background: #29312d; border-color: #628c78; box-shadow: inset 0 0 0 1px rgb(155 218 188 / 12%); }
+
+.optimizer-target-card { padding: clamp(17px, 2vw, 24px); border-radius: 13px; background: radial-gradient(ellipse at 4% 0%, rgb(155 218 188 / 8%), transparent 44%), #232627; }
+.optimizer-target-title h3 { font-size: 20px; }
+.optimizer-target-main > p { font-size: 14px; line-height: 1.65; }
+.optimizer-target-evidence span { padding: 5px 9px; border-radius: 8px; font-size: 12px; }
+.optimizer-target-choices { gap: 9px; }
+.optimizer-target-choices button { min-height: 74px; border-radius: 10px; padding: 11px 13px; }
+.optimizer-target-choices b { font-size: 14px; }
+.optimizer-target-choices small { font-size: 12px; line-height: 1.45; }
+
+.optimizer-layout { grid-template-columns: minmax(0, 1fr) minmax(300px, 344px); gap: clamp(14px, 1.7vw, 22px); }
+.optimizer-main, .optimizer-side { gap: 15px; }
+.optimizer-side { top: 132px; }
+.optimizer-agent-activity, .optimizer-evidence-audit, .optimizer-scoreboard,
+.optimizer-loop-card, .optimizer-history-card, .optimizer-best-card,
+.optimizer-control-card, .optimizer-knowledge-card, .optimizer-config-card,
+.optimizer-pareto-card, .optimizer-diagnosis-card {
+  border-radius: 13px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 9%);
+}
+.optimizer-agent-activity { padding: 19px; }
+.optimizer-section-heading h3 { font-family: var(--pp-font-display); font-size: 19px; }
+.optimizer-agent-activity-grid { gap: 14px; }
+.optimizer-agent-plan-summary, .optimizer-recent-activity { padding: 15px; border-radius: 10px; }
+.optimizer-agent-action { font-size: 15px; line-height: 1.5; }
+.optimizer-agent-plan-summary > p { font-size: 13px; }
+.optimizer-recent-activity li { padding-block: 10px; }
+.optimizer-recent-activity li b { font-size: 13px; }
+.optimizer-recent-activity li small, .optimizer-recent-activity li time { font-size: 12px; line-height: 1.5; }
+.optimizer-evidence-audit { padding-inline: 18px; }
+.optimizer-evidence-audit > summary { min-height: 62px; }
+
+.optimizer-scoreboard { overflow: hidden; border-radius: 13px; }
+.optimizer-score-primary { padding: 20px 22px; }
+.optimizer-score-primary strong { font-size: clamp(28px, 3vw, 38px); letter-spacing: -.035em; }
+.optimizer-score-cell { min-height: 118px; padding: 20px 15px; }
+.optimizer-score-cell b { font-size: 21px; }
+.optimizer-loop-card, .optimizer-history-card { padding: 20px; }
+.optimizer-history-card > .optimizer-section-heading { margin-bottom: 6px; }
+.optimizer-iteration-body { padding: 17px; border-radius: 11px; }
+.optimizer-iteration-heading h4 { font-size: 16px; line-height: 1.45; }
+.optimizer-iteration-body > p { font-size: 14px; line-height: 1.7; }
+.optimizer-iteration-meta { gap: 9px 14px; }
+.optimizer-iteration-diff { border-radius: 10px; }
+.optimizer-iteration-diff pre { font-size: 12px; line-height: 1.65; }
+.optimizer-best-card, .optimizer-control-card, .optimizer-knowledge-card, .optimizer-config-card { padding: 18px; }
+.optimizer-control-card { gap: 13px; }
+.optimizer-start { min-height: 46px; border-radius: 10px; font-size: 14px; }
+.optimizer-approval { min-height: 64px; padding: 12px; border-radius: 10px; }
+.optimizer-hint { line-height: 1.6; }
+.optimizer-knowledge-search { min-height: 40px; border-radius: 9px; }
+.optimizer-knowledge-list > a { padding: 12px; border-radius: 9px; }
+
+@container optimizer-workbench (max-width: 1000px) {
+  .optimizer-context-strip { top: 50px; }
+  .optimizer-side { top: auto; }
+}
+@media (max-width: 760px) {
+  .optimizer-workbench { gap: 15px; padding: 14px 10px 28px; }
+  .optimizer-header { align-items: flex-start; }
+  .optimizer-header-actions { flex-wrap: wrap; }
+  .optimizer-context-strip { position: static; }
+  .optimizer-workflow-step { min-height: 58px; padding: 8px; }
+  .optimizer-agent-activity, .optimizer-loop-card, .optimizer-history-card { padding: 15px 12px; }
+  .optimizer-iteration-body { padding: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .optimizer-context-strip, .optimizer-agent-activity, .optimizer-history-card,
+  .optimizer-best-card, .optimizer-control-card { box-shadow: none; }
+}
