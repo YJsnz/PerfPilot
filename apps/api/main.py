@@ -3873,15 +3873,20 @@ def build_task_report(task_id: str) -> str:
         report_metric = "total_runtime_ms" if config.get("metric") == "total_runtime_ms" else None
     report_unit = (config.get("metric_contract") or optimization_metric_contract(report_metric))["unit"] if report_metric else "未验证单位"
     if experiments:
-        lines.extend([f"| 类型 | 指标状态 | Median ({report_unit}) | P95 ({report_unit}) | CV | 正确性 |", "|---|---|---:|---:|---:|---|"])
+        lines.extend([f"| 类型 | 指标状态 | Median ({report_unit}) | 中位数 95% Bootstrap 参考区间 ({report_unit}) | P95 ({report_unit}) | CV | 正确性 |", "|---|---|---:|---:|---:|---:|---|"])
         for item in experiments:
             summary = item.get("sample_summary") or {}
             variation = summary.get("coefficient_variation_percent")
             variation_text = f"{variation:.2f}%" if isinstance(variation, (int, float)) else "—"
-            lines.append(f"| {item.get('kind')} | {item.get('metric_status', item.get('performance_status'))} | {item.get('median') if item.get('median') is not None else '—'} | {item.get('p95') if item.get('p95') is not None else '—'} | {variation_text} | {item.get('correctness_status')} |")
+            interval = summary.get("median_bootstrap_95")
+            interval_text = (f"[{interval['lower']:.6g}, {interval['upper']:.6g}]" if isinstance(interval, dict)
+                             and isinstance(interval.get("lower"), (int, float))
+                             and isinstance(interval.get("upper"), (int, float)) else "—")
+            lines.append(f"| {item.get('kind')} | {item.get('metric_status', item.get('performance_status'))} | {item.get('median') if item.get('median') is not None else '—'} | {interval_text} | {item.get('p95') if item.get('p95') is not None else '—'} | {variation_text} | {item.get('correctness_status')} |")
             if item.get("errors"):
                 lines.append("")
                 lines.extend(f"- {error.get('error') or error.get('stderr') or '运行失败'}" for error in item["errors"][:3])
+        lines.extend(["", "Bootstrap 区间仅为至少 5 个本轮样本的探索性参考，不参与候选晋级判定；小样本或旧记录没有区间时显示 `—`。"])
         lines.extend(["", "### 运行时 Provider 配置", "", "该记录来自视觉程序回执中的 ONNX Runtime Session 配置。严格 GPU 模式会禁用 CPU EP 节点回退和 session.run 失败后的 Provider 回退；仍未采集逐节点 Profile。", "", "| 类型 | 状态 | 选中设备 | Session Providers | CPU EP 回退 | 算子设备落点 |", "|---|---|---|---|---|---|"])
         backend_labels = {"cuda_provider_configured": "CUDA Provider 已配置", "cpu_provider_configured": "CPU Provider 已配置",
                           "provider_configuration_mismatch": "设备与 Provider 不一致", "mixed": "样本间配置不一致",
