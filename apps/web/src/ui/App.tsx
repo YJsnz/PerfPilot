@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm'
 import OptimizationWorkbench from './OptimizationWorkbench'
 import SettingsCenter, { type AgentMemory, type ModelCapabilityProbe, type SettingsCapabilities } from './SettingsCenter'
 import GlobalSearch from './GlobalSearch'
+import DestructiveConfirmationDialog from './primitives/DestructiveConfirmationDialog'
 const ExecutionTargetSelect = lazy(() => import('./ExecutionTargetSelect'))
 const HighlightedCode = lazy(() => import('./HighlightedCode'))
 
@@ -1400,33 +1401,13 @@ export default function App() {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
-    <Dialog.Root open={Boolean(pendingConfirmation)} onOpenChange={open => { if (!open) setPendingConfirmation(null) }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="confirmation-dialog-overlay"/>
-        <Dialog.Content className="confirmation-dialog" onCloseAutoFocus={event => {
-          event.preventDefault()
-          requestAnimationFrame(() => {
-            const original = confirmationReturnFocusRef.current
-            if (original?.isConnected) original.focus()
-            else document.querySelector<HTMLElement>('.tree-heading button')?.focus()
-          })
-        }}>
-          <div className="confirmation-dialog-icon"><TriangleAlert size={20}/></div>
-          <Dialog.Title className="confirmation-dialog-title">{pendingConfirmation?.title}</Dialog.Title>
-          <Dialog.Description className="confirmation-dialog-description">{pendingConfirmation?.description}</Dialog.Description>
-          <div className="confirmation-dialog-actions">
-            <Dialog.Close asChild><button className="quiet-button">取消</button></Dialog.Close>
-            <button className="confirmation-dialog-danger" onClick={() => {
-              const action = pendingConfirmation
-              if (!action || confirmationBusyRef.current) return
-              confirmationBusyRef.current = true
-              setPendingConfirmation(null)
-              void Promise.resolve().then(() => action.onConfirm()).catch(cause => setError(String(cause))).finally(() => { confirmationBusyRef.current = false })
-            }}>{pendingConfirmation?.confirmLabel || '确认'}</button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <DestructiveConfirmationDialog open={Boolean(pendingConfirmation)} title={pendingConfirmation?.title || ''} description={pendingConfirmation?.description || ''} confirmLabel={pendingConfirmation?.confirmLabel || '确认'} returnFocusRef={confirmationReturnFocusRef} fallbackFocusSelector=".tree-heading button" onCancel={() => setPendingConfirmation(null)} onConfirm={() => {
+      const action = pendingConfirmation
+      if (!action || confirmationBusyRef.current) return
+      confirmationBusyRef.current = true
+      setPendingConfirmation(null)
+      void Promise.resolve().then(() => action.onConfirm()).catch(cause => setError(String(cause))).finally(() => { confirmationBusyRef.current = false })
+    }}/>
     <GlobalSearch open={globalSearchOpen} projects={projects} tasks={taskRecords} onClose={() => setGlobalSearchOpen(false)} onSelectProject={project => { selectProject(project.id); setActiveRail('项目中心') }} onSelectTask={record => { void openTask(record) }}/>
     {showSettings && <SettingsCenter config={settingsDraft} apiKeyDraft={apiKeyDraft} setApiKeyDraft={setApiKeyDraft} settingsBusy={settingsBusy} settingsMessage={settingsMessage} modelProbe={modelProbe} onUpdate={setSettingsDraft} onSave={() => void saveAgentSettings()} onTest={() => void testAgentConnection()} onRunShadow={() => void runModelShadowEvaluation()} shadowBusy={shadowEvalBusy} memories={agentMemories} projectId={projectId} projectName={projects.find(project => project.id === projectId)?.name || ''} onCreateMemory={createAgentMemory} onUpdateMemory={updateAgentMemory} onDeleteMemory={deleteAgentMemory} onClose={() => setShowSettings(false)}/>}
   </div>

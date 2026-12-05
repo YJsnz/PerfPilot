@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Activity, ArrowLeft, Check, CircleHelp, LoaderCircle, Plus, Search, TriangleAlert, X } from 'lucide-react'
 import Button, { IconButton } from './primitives/Button'
+import DestructiveConfirmationDialog from './primitives/DestructiveConfirmationDialog'
 import GlobalSearch from './GlobalSearch'
 
 const variants = ['primary', 'secondary', 'quiet', 'danger'] as const
@@ -10,6 +11,8 @@ export default function ComponentGallery() {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [confirmationOpen, setConfirmationOpen] = useState(false)
+  const confirmationTriggerRef = useRef<HTMLElement | null>(null)
 
   return <main className="component-gallery">
     <header className="component-gallery-header">
@@ -62,7 +65,13 @@ export default function ComponentGallery() {
       <div className="component-gallery-card component-gallery-loading"><Search size={17}/><span>示例数据：两个本地项目与两个任务</span><Button size="compact" leadingIcon={<Search size={14}/>} onClick={() => setSearchOpen(true)}>打开搜索面板</Button></div>
     </section>
 
+    <section className="component-gallery-section">
+      <div className="component-gallery-title"><div><span>05 · DESTRUCTIVE ACTION</span><h2>危险操作确认</h2></div><p>通过共享 Radix Dialog 呈现操作影响、取消与危险确认；支持 Escape 关闭和关闭后的焦点恢复。</p></div>
+      <div className="component-gallery-card component-gallery-loading"><TriangleAlert size={17}/><span>确认操作不会删除组件预览中的真实数据。</span><Button size="compact" variant="danger" onClick={event => { confirmationTriggerRef.current = event.currentTarget; setConfirmationOpen(true) }}>预览删除确认</Button></div>
+    </section>
+
     <footer className="component-gallery-footer">预览路由 <code>/component-preview</code> · 设计 Token 来源 <code>design-tokens.css</code></footer>
     <GlobalSearch open={searchOpen} projects={[{ id: 'demo-sobel', name: 'vision-sobel' }, { id: 'demo-armor', name: 'vision-armor' }]} tasks={[{ id: 'demo-task-1', project_id: 'demo-sobel', status: 'FINAL_REVIEW', created_at: '', goal_json: JSON.stringify({ user_goal: '优化 Sobel 边缘检测的端到端耗时' }) }, { id: 'demo-task-2', project_id: 'demo-armor', status: 'PLAN_REVIEW', created_at: '', goal_json: JSON.stringify({ user_goal: '比较 ONNX 视觉推理的 CPU 与 CUDA 路线' }) }]} onClose={() => setSearchOpen(false)} onSelectProject={project => setNotice(`示例选择项目：${project.name}`)} onSelectTask={task => setNotice(`示例打开任务：${task.id}`)}/>
+    <DestructiveConfirmationDialog open={confirmationOpen} title="删除此示例？" description="这只会重置组件预览中的演示状态，不会删除项目或修改真实文件。" confirmLabel="确认演示" returnFocusRef={confirmationTriggerRef} onCancel={() => setConfirmationOpen(false)} onConfirm={() => { setConfirmationOpen(false); setNotice('已完成确认弹窗交互演示，未修改任何项目数据。') }}/>
   </main>
 }
