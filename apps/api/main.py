@@ -3747,12 +3747,13 @@ OPTIMIZATION_METRIC_DIRECTIONS = {
     "total_runtime_ms": "minimize", "startup_time_ms": "minimize", "latency_ms": "minimize",
     "fps": "maximize", "throughput": "maximize", "peak_memory_mb": "minimize",
     "peak_vram_gb": "minimize", "io_requests_per_second": "maximize",
+    "read_bytes": "minimize", "write_bytes": "minimize",
     "accuracy": "maximize", "energy_j": "minimize",
 }
 OPTIMIZATION_METRIC_UNITS = {
     "total_runtime_ms": "ms", "startup_time_ms": "ms", "latency_ms": "ms", "fps": "frames/s",
     "throughput": "items/s", "peak_memory_mb": "MiB", "peak_vram_gb": "GiB",
-    "io_requests_per_second": "requests/s",
+    "io_requests_per_second": "requests/s", "read_bytes": "bytes", "write_bytes": "bytes",
     "accuracy": "ratio", "energy_j": "J",
 }
 PARETO_SECONDARY_METRICS = {
@@ -3777,11 +3778,13 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
     throughput_report = metric == "throughput"
     gpu_memory = metric == "peak_vram_gb"
     io_request_rate = metric == "io_requests_per_second"
+    process_io_bytes = metric in {"read_bytes", "write_bytes"}
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
             "adapter_id": ("runner_latency_report" if latency_report else
                            "runner_throughput_report" if throughput_report else
                            "runner_io_report" if io_request_rate else
+                           "runner_process_io" if process_io_bytes else
                            "runner_nvidia_smi_process_vram" if gpu_memory else
                            "runner_startup_marker" if startup_marker else
                            "runner_wall_clock" if wall_clock else
@@ -3790,6 +3793,7 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
             "value_source": ("runner_validated_target_reported_request_latency_samples" if latency_report else
                              "runner_validated_target_reported_items_and_elapsed_ms" if throughput_report else
                              "runner_validated_target_reported_io_requests_and_elapsed_ms" if io_request_rate else
+                             "runner_direct_process_io_transfer_delta" if process_io_bytes else
                              "runner_nvidia_smi_process_attributed_gpu_memory" if gpu_memory else
                              "runner_first_configured_readiness_marker" if startup_marker else
                              "runner_duration_ms" if wall_clock else
@@ -3799,12 +3803,14 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
                                      "positive_items_and_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if throughput_report else
                                      "nonnegative_requests_and_positive_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if io_request_rate else
                                      "sampled_per-process NVIDIA compute memory via nvidia-smi; short-lived peaks may be missed and non-NVIDIA/WDDM process attribution may be unavailable" if gpu_memory else
+                                     "direct-command-process OS I/O transfer counter delta; platform counter semantics differ and child processes are excluded" if process_io_bytes else
                                      "elapsed_time_from_process_launch_to_user_configured_marker" if startup_marker else
                                      "runner_measured_elapsed_time" if wall_clock else
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
                                      "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
             "validity": ("nvidia-smi must return process-attributed GPU memory for every measured invocation; otherwise the sample is unavailable" if gpu_memory else
+                         "all requested runs must expose the selected direct-process I/O byte counter; otherwise the sample is unavailable" if process_io_bytes else
                          "each requested run must emit exactly one valid PERFPILOT_IO v1 record with a positive elapsed_ms; otherwise the sample is unavailable" if io_request_rate else
                          "all requested runs must emit exactly one valid PERFPILOT_LATENCY v1 record before exit" if latency_report else
                          "all requested runs must emit exactly one valid PERFPILOT_THROUGHPUT v1 record before exit" if throughput_report else
@@ -4433,7 +4439,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "io_requests_per_second", "stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, latency_ms, throughput, io_requests_per_second, stdout_numeric, peak_memory_mb, peak_vram_gb, or vision_fps")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "io_requests_per_second", "read_bytes", "write_bytes", "stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, latency_ms, throughput, io_requests_per_second, read_bytes, write_bytes, stdout_numeric, peak_memory_mb, peak_vram_gb, or vision_fps")
     readiness_marker = config.get("readiness_marker", "")
     if not isinstance(readiness_marker, str) or len(readiness_marker) > 256 or "\x00" in readiness_marker:
         errors.append("readiness_marker must be a string up to 256 characters without NUL")
@@ -4456,6 +4462,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
                                       "runner_latency_report": "latency_ms",
                                       "runner_throughput_report": "throughput",
                                       "runner_io_report": "io_requests_per_second",
+                                      "runner_process_io": requested_metric,
                                       "runner_process_rss": "peak_memory_mb",
                                       "runner_nvidia_smi_process_vram": "peak_vram_gb",
                                       "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
@@ -5139,6 +5146,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     elif metric == "peak_vram_gb" and proc.returncode == 0:
         gpu_memory = process_resources.get("gpu_memory", {})
         numeric_value = gpu_memory.get("peak_vram_gb") if gpu_memory.get("status") == "measured" else None
+    elif metric in {"read_bytes", "write_bytes"} and proc.returncode == 0:
+        numeric_value = process_resources.get(metric)
     vision_fps_evidence = None
     throughput_evidence = None
     latency_evidence = None
@@ -5424,7 +5433,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             except (TypeError, json.JSONDecodeError):
                 pass
             value = result.get("startup_time_ms") if config["metric"] == "startup_time_ms" else \
-                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "throughput", "latency_ms", "io_requests_per_second"} else result["duration_ms"]
+                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "throughput", "latency_ms", "io_requests_per_second", "read_bytes", "write_bytes"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
@@ -5437,6 +5446,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 elif config["metric"] == "io_requests_per_second":
                     error = ("target output must include exactly one valid PERFPILOT_IO v1 record with a positive elapsed_ms"
                              if result.get("io_report_status") != "measured" else "PERFPILOT_IO request rate is unavailable")
+                elif config["metric"] in {"read_bytes", "write_bytes"}:
+                    error = result.get("process_resources", {}).get("unavailable_reason") or "direct-process OS I/O byte counter unavailable"
                 else:
                     error = "last stdout line must be numeric for stdout_numeric metric"
                 errors.append({"run": index, "error": error, **result})
@@ -5454,7 +5465,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
-    elif requested_metric is None and config.get("metric") in {"peak_memory_mb", "peak_vram_gb", "io_requests_per_second"}:
+    elif requested_metric is None and config.get("metric") in {"peak_memory_mb", "peak_vram_gb", "io_requests_per_second", "read_bytes", "write_bytes"}:
         requested_metric = config["metric"]
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
@@ -5472,6 +5483,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_latency_report" and latency_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_throughput_report" and throughput_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_io_report" and io_request_rate_evidence_count == len(samples) else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "runner_process_io" and sum(1 for item in process_resource_samples if item.get(config["metric"]) is not None) == len(samples) else
                      "inconclusive")
     sample_count = len(samples)
     resources_complete = len(process_resource_samples) == sample_count and all(item.get("status") == "measured" for item in process_resource_samples)
@@ -8029,6 +8041,7 @@ class Handler(BaseHTTPRequestHandler):
                     metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动至就绪时间（ms）",
                               "latency_ms": "请求级 P95 延迟（ms）", "fps": "处理速度 FPS", "throughput": "程序报告吞吐量（items/s）",
                               "io_requests_per_second": "I/O 请求吞吐（requests/s）",
+                              "read_bytes": "进程读取字节", "write_bytes": "进程写入字节",
                                      "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "进程峰值显存（GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
                     metric_profile_id = "vision_armor" if vision_project else None
@@ -8037,6 +8050,7 @@ class Handler(BaseHTTPRequestHandler):
                               "latency_ms" if spec["primary_metric"] == "latency_ms" else
                               "throughput" if spec["primary_metric"] == "throughput" else
                               "io_requests_per_second" if spec["primary_metric"] == "io_requests_per_second" else
+                              spec["primary_metric"] if spec["primary_metric"] in {"read_bytes", "write_bytes"} else
                               "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
                               "peak_vram_gb" if spec["primary_metric"] == "peak_vram_gb" else
                               "vision_fps" if vision_project and spec["primary_metric"] == "fps" else "stdout_numeric")
@@ -8094,6 +8108,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "runner_latency_report": "latency_ms",
                                               "runner_throughput_report": "throughput",
                                               "runner_io_report": "io_requests_per_second",
+                                              "runner_process_io": requested_metric,
                                               "runner_process_rss": "peak_memory_mb",
                                               "runner_nvidia_smi_process_vram": "peak_vram_gb",
                                               "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]

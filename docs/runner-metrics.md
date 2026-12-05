@@ -2,6 +2,10 @@
 
 This page describes program-output protocols consumed by PerfPilot's local Runner. A protocol defines how a value is parsed; it does not automatically prove that the target program's measurement is truthful or comparable.
 
+## OS process I/O byte metrics
+
+Select **进程读取字节** or **进程写入字节** as a minimizing primary metric to compare the direct command process's OS-reported transfer-counter delta across repeated runs. Windows uses process I/O transfer counters; Linux uses `/proc/<pid>/io` storage I/O byte fields. Each requested sample must expose the chosen counter or the run fails closed. These platform counters have different semantics, are not directly comparable across operating systems, do not necessarily equal physical disk traffic, and currently exclude child processes. For target-reported workload bytes, use the separate `PERFPILOT_IO` protocol below.
+
 ## Generic throughput: `PERFPILOT_THROUGHPUT` v1
 
 Select **通用吞吐量（items/s）** as the primary metric, or add it as a Pareto secondary objective in the optimization workbench. Each baseline and candidate invocation must print exactly one record to standard output for the measurement to count as a throughput sample:
