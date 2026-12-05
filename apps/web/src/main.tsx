@@ -20,6 +20,7 @@ import './ui/workbench-container.css'
 import './ui/global-search.css'
 import './ui/readability.css'
 import './ui/frontend-foundation.css'
+import './ui/agent-redesign.css'
 
 type GuardState = { error: Error | null }
 
