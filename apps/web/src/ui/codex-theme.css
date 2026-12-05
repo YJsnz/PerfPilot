@@ -60,3 +60,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 ::selection{background:#6da98b66;color:#fff}
 @keyframes select-in{from{opacity:0;transform:translateY(3px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* Keep the long-running Agent conversation readable at the same scale as the workbench. */
+.agent-mode .agent-conversation :is(small,time,.message-author,.agent-session,.agent-thinking,.entrypoint-picks>span,.agent-composer-footer>span,.agent-project-tech,.agent-diagnostic-card>div>span,.agent-diagnostic-card>p,.agent-diagnostic-card details,.agent-trial-live,.agent-trial-history>div,.optimization-spec-fields label,.optimization-spec-footer>span,.optimization-secondary-objectives>b,.optimization-secondary-objectives label,.optimization-secondary-objectives>small,.optimization-technique-options>b,.optimization-technique-options label,.optimization-technique-options>small,.optimization-objective-weights>b,.optimization-objective-weights>small,.optimization-objective-weights label){font-size:12px}
+.agent-mode .agent-conversation .agent-heading-copy b{font-size:14px}
+.agent-mode .agent-conversation .agent-heading-copy span{font-size:12px}
+.agent-mode .agent-conversation .message-bubble{font-size:14px;line-height:1.7}
+.agent-mode .agent-conversation .message-avatar{font-size:12px}
+.agent-mode .agent-conversation .progress-summary b,.agent-mode .agent-conversation .progress-check b,.agent-mode .agent-conversation .progress-check small,.agent-mode .agent-conversation .agent-diagnostic-card details strong,.agent-mode .agent-conversation .agent-trial-history>div>b{font-size:12px}
+.agent-mode .agent-conversation .build-button,.agent-mode .agent-conversation .agent-composer-footer button{min-height:36px;font-size:13px}
+.agent-mode .agent-conversation .agent-model-chip,.agent-mode .agent-conversation .agent-local-chip,.agent-mode .agent-conversation .slash-skill-copy small{font-size:12px}
