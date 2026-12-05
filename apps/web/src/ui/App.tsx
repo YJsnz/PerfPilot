@@ -14,6 +14,7 @@ const SEARCH_SHORTCUT_LABEL = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ 
 type Project = { id: string; name: string; source: string; created_at: string }
 type ProjectFileNode = { name: string; path: string; directory: boolean; children: ProjectFileNode[] }
 type ProjectFilePreview = { path: string; content: string; language: string; bytes: number }
+type PendingConfirmation = { title: string; description: string; confirmLabel: string; onConfirm: () => void | Promise<void> }
 
 function SkillHubPanel({ skills, query, onQueryChange, onActivate, onInstall, onConfigure }: {
   skills: any[]
@@ -175,6 +176,7 @@ export default function App() {
   const [events, setEvents] = useState<EventItem[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null)
   const [showImport, setShowImport] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
@@ -257,6 +259,12 @@ export default function App() {
   const knowledgeReloadedRef = useRef(false)
   const eventsPollAtRef = useRef(0)
   const agentReplyStartedAtRef = useRef(0)
+  const activeTaskRef = useRef(task)
+  const patchStatusRef = useRef(patchStatus)
+  const confirmationReturnFocusRef = useRef<HTMLElement | null>(null)
+  const confirmationBusyRef = useRef(false)
+  activeTaskRef.current = task
+  patchStatusRef.current = patchStatus
 
   async function loadProjectTree(id: string) {
     try {
@@ -431,9 +439,17 @@ export default function App() {
     if (!projectTrees[id]) void loadProjectTree(id)
   }
 
-  async function deleteProject(project: Project) {
-    const confirmation = `删除“${project.name}”将同时移除 PerfPilot 保存的项目副本、关联任务记录与候选文件。原始导入目录不会被修改。此操作不可撤销。\n\n确定删除吗？`
-    if (!window.confirm(confirmation)) return
+  function deleteProject(project: Project) {
+    confirmationReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setPendingConfirmation({
+      title: `删除项目“${project.name}”？`,
+      description: '这会移除 PerfPilot 保存的项目副本、关联任务记录与候选文件。原始导入目录不会被修改。此操作不可撤销。',
+      confirmLabel: '删除项目',
+      onConfirm: () => performDeleteProject(project),
+    })
+  }
+
+  async function performDeleteProject(project: Project) {
     setError('')
     try {
       await api(`/projects/${project.id}`, { method: 'DELETE' })
@@ -967,13 +983,27 @@ export default function App() {
     } catch (e) { setError(String(e)) } finally { setPatchBusy(false) }
   }
 
-  async function rollbackCandidatePatch() {
-    if (!task || patchStatus !== 'applied' || !window.confirm('回滚会删除 PerfPilot 的候选副本，原始项目不会改变。要继续吗？')) return
+  function rollbackCandidatePatch() {
+    if (!task || patchStatus !== 'applied') return
+    const taskId = task.id
+    confirmationReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setPendingConfirmation({
+      title: '回滚当前候选版本？',
+      description: '回滚会删除 PerfPilot 的当前候选副本并恢复到上一个状态。原始项目目录不会改变。',
+      confirmLabel: '回滚候选版本',
+      onConfirm: () => performRollbackCandidatePatch(taskId),
+    })
+  }
+
+  async function performRollbackCandidatePatch(taskId: string) {
+    if (activeTaskRef.current?.id !== taskId || patchStatusRef.current !== 'applied') return
     setPatchBusy(true); setError('')
     try {
-      await api(`/tasks/${task.id}/patch/rollback`, { method: 'POST', body: JSON.stringify({ rollback: true }) })
+      await api(`/tasks/${taskId}/patch/rollback`, { method: 'POST', body: JSON.stringify({ rollback: true }) })
+      if (activeTaskRef.current?.id !== taskId) return
       setPatchStatus('proposed'); setRunResult(null)
-      const log = await api(`/tasks/${task.id}/events`); setEvents(log.events)
+      const log = await api(`/tasks/${taskId}/events`)
+      if (activeTaskRef.current?.id === taskId) setEvents(log.events)
     } catch (e) { setError(String(e)) } finally { setPatchBusy(false) }
   }
 
@@ -1367,6 +1397,33 @@ export default function App() {
           <div className="import-divider"><span>或上传 ZIP 压缩包</span></div>
           <label>项目 ZIP<input type="file" accept=".zip,application/zip" onChange={e => setZipFile(e.target.files?.[0] || null)}/></label>
           <button className="quiet-button wide" onClick={() => void importZipProject()} disabled={!zipFile || importBusy}>{importBusy ? '正在安全解压…' : '上传 ZIP 并导入'}<ArrowRight size={14}/></button>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+    <Dialog.Root open={Boolean(pendingConfirmation)} onOpenChange={open => { if (!open) setPendingConfirmation(null) }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="confirmation-dialog-overlay"/>
+        <Dialog.Content className="confirmation-dialog" onCloseAutoFocus={event => {
+          event.preventDefault()
+          requestAnimationFrame(() => {
+            const original = confirmationReturnFocusRef.current
+            if (original?.isConnected) original.focus()
+            else document.querySelector<HTMLElement>('.tree-heading button')?.focus()
+          })
+        }}>
+          <div className="confirmation-dialog-icon"><TriangleAlert size={20}/></div>
+          <Dialog.Title className="confirmation-dialog-title">{pendingConfirmation?.title}</Dialog.Title>
+          <Dialog.Description className="confirmation-dialog-description">{pendingConfirmation?.description}</Dialog.Description>
+          <div className="confirmation-dialog-actions">
+            <Dialog.Close asChild><button className="quiet-button">取消</button></Dialog.Close>
+            <button className="confirmation-dialog-danger" onClick={() => {
+              const action = pendingConfirmation
+              if (!action || confirmationBusyRef.current) return
+              confirmationBusyRef.current = true
+              setPendingConfirmation(null)
+              void Promise.resolve().then(() => action.onConfirm()).catch(cause => setError(String(cause))).finally(() => { confirmationBusyRef.current = false })
+            }}>{pendingConfirmation?.confirmLabel || '确认'}</button>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

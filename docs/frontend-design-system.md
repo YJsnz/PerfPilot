@@ -45,7 +45,7 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | 图标 | `lucide-react` | 保留同一图标集和 14/16/18px 常用规格 |
 | Markdown | `react-markdown` + `remark-gfm` | 保留；检查代码块、表格和长内容可读性 |
 | 代码高亮 | `highlight.js` 按语言导入 | 保留；限制支持语言，避免全量语言包 |
-| 弹窗 | 导入、设置和全局搜索使用 `@radix-ui/react-dialog` | Radix 管理模态焦点与读屏语义；导入期间禁用关闭，设置保存与分类交互由业务组件管理 |
+| 弹窗 | 导入、设置、全局搜索、项目删除和候选回滚确认使用 `@radix-ui/react-dialog` | Radix 管理模态焦点与读屏语义；导入期间禁用关闭，破坏性操作显示影响说明及分离的取消/危险确认操作 |
 | 布局、通知、Diff、图表、虚拟列表 | 以页面自定义实现为主 | 按真实缺口分别评估后再引入；避免重复引入完整 UI 套件 |
 
 组件库、依赖许可证与维护状态的正式评估、共享 React 组件目录、组件状态预览页、页面级 Tokens 迁移和多视口视觉基准尚未完成。新增依赖前需记录版本、许可证、无障碍支持、主题能力、包体积与升级策略。
@@ -56,7 +56,7 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 
 | 缺口 | 候选 | 官方信息 | PerfPilot 决定 |
 |---|---|---|---|
-| 选择器、菜单、弹窗、提示 | Radix Select 2.4.1；Dialog 1.3.2 | MIT；官方 Dialog 文档说明模态焦点管理、读屏标题/描述和 Escape 关闭；TypeScript API。 | 搜索弹窗已采用 Dialog；后续逐项评估 Tooltip/Popover，不叠加第二套完整 UI Kit。 |
+| 选择器、菜单、弹窗、提示 | Radix Select 2.4.1；Dialog 1.3.2 | MIT；官方 Dialog 文档说明模态焦点管理、读屏标题/描述和 Escape 关闭；TypeScript API。 | 搜索、导入、设置及破坏性操作确认已采用 Dialog；后续逐项评估 Tooltip/Popover，不叠加第二套完整 UI Kit。 |
 | 可调整工作区分栏 | `react-resizable-panels` | MIT；提供 React 可调整分组面板，仓库保有提交历史与集成示例。 | 候选优先级高；等 P7 布局拆分时引入并检查键盘调整、最小尺寸和持久化。 |
 | 命令面板 | `cmdk` | MIT；无样式 React 命令菜单/组合框，支持键盘导航与筛选；体积和无障碍表现仍需在本应用评估。 | 与现有 Radix Dialog 组合评估；先做全局搜索/命令统一设计，再决定是否新增依赖。 |
 | 代码编辑/差异 | CodeMirror 6 | MIT；模块化编辑器，官方开发已从 GitHub 迁移到维护者站点；GitHub 镜像仓库归档不代表上游停止维护。 | 若只读浏览继续用 highlight.js；在需要编辑、长文件或多语言编辑体验时才引入 CodeMirror packages。Monaco 暂缓，避免首屏体积上升。 |
@@ -70,7 +70,7 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | 依赖 | 版本 | 许可证 | 用途 |
 |---|---:|---|---|
 | `@radix-ui/react-select` | 2.4.1 | MIT | 可访问选择器 |
-| `@radix-ui/react-dialog` | 1.3.2 | MIT | 搜索弹窗、焦点管理与读屏语义 |
+| `@radix-ui/react-dialog` | 1.3.2 | MIT | 搜索/导入/设置弹窗、破坏性操作确认、焦点管理与读屏语义 |
 | `@vitejs/plugin-react` | 6.1.2 | MIT | Vite React 集成 |
 | `highlight.js` | 11.12.0 | BSD-3-Clause | 按语言导入的语法高亮 |
 | `lucide-react` | 1.61.0 | ISC | 图标 |
