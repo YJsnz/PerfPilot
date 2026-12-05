@@ -44,13 +44,13 @@ Runner validates record uniqueness, schema, numeric types, value ranges, and the
 
 ## Generic request latency: `PERFPILOT_LATENCY` v1
 
-Select **请求级 P95 延迟（程序报告）** as the primary metric. Every measured baseline/candidate invocation must print exactly one stdout line containing a JSON object with 1–10,000 request latency samples, in milliseconds:
+Select **请求级 P95 延迟（程序报告）** as the primary metric, or add it as a Pareto secondary objective. Every invocation must print exactly one stdout line containing a JSON object with 1–10,000 request latency samples, in milliseconds, for a latency sample to be collected:
 
 ```text
 PERFPILOT_LATENCY={"schema_version":1,"samples_ms":[1.2,2.4,3.1,4.8,6.2]}
 ```
 
-The object must contain exactly `schema_version` and `samples_ms`. The schema version is integer `1`; each sample must be a finite, positive number (booleans are rejected). Repeated records, extra fields, malformed JSON, empty/oversized arrays, missing records, or invalid values fail the primary latency sample closed.
+The object must contain exactly `schema_version` and `samples_ms`. The schema version is integer `1`; each sample must be a finite, positive number (booleans are rejected). Repeated records, extra fields, malformed JSON, empty/oversized arrays, missing records, or invalid values fail a primary latency sample closed. If latency is only secondary, the primary measurement remains available, but the experiment cannot enter a Pareto frontier requiring latency.
 
 For each program invocation, Runner sorts the samples and uses the nearest-rank method (`ceil(0.95 × N)`, one-based) to calculate P95, which becomes that invocation's optimization value. It also retains P50, P95, minimum, maximum, sample count, and scope as evidence. The optimization workbench compares the repeated per-invocation P95 values and displays the request count plus the median of each run's P50/P95 summaries. The valid latency record is removed from the normalized correctness fingerprint; the full normalized stdout hash remains available separately.
 

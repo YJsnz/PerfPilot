@@ -134,7 +134,7 @@ function iterationMetricResults(item: Iteration, experiments: any[], secondaryOb
   const experiment = experiments.find(candidate => candidate.experiment_id === (item as any).experiment_id)
   if (!experiment) return []
   const metrics: IterationMetric[] = [{ label: experiment.metric_label || experiment.metric || '主指标', median: experiment.median ?? null, unit: experiment.metric_unit || '', status: experiment.metric_status || experiment.performance_status || 'unavailable', sample_count: experiment.samples?.length || 0 }]
-  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', read_bytes: '读取字节', write_bytes: '写入字节', throughput: '吞吐量（目标自报）' }
+  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', read_bytes: '读取字节', write_bytes: '写入字节', latency_ms: '请求 P95 延迟（目标自报）', throughput: '吞吐量（目标自报）' }
   secondaryObjectives.forEach(key => {
     const sourceKey = key === 'peak_memory_mb' ? 'peak_rss_mb' : key
     const value = experiment.secondary_metrics?.[sourceKey]
@@ -396,7 +396,7 @@ export default function OptimizationWorkbench(props: Props) {
           {optimization?.pareto_status === 'incomplete_secondary_metrics' && <small className="optimizer-pareto-note">最近候选缺少所选辅助指标的实测数据，未加入前沿。</small>}
           {optimization?.pareto_frontier?.length ? <div className="optimizer-pareto-list">{optimization.pareto_frontier.map(point => <article className={point.experiment_id === optimization.pareto_recommendation?.experiment_id ? 'preferred' : ''} key={point.experiment_id}>
             <div><b>{point.title}{point.experiment_id === optimization.pareto_recommendation?.experiment_id && <i className="optimizer-preference-badge">权重推荐</i>}</b><small>{point.source === 'baseline' ? '基线' : `第 ${point.iteration || '—'} 轮候选`} · {point.changed_files.join(', ') || '无代码改动'} · 偏好 {point.weighted_score == null ? '—' : `${Math.round(point.weighted_score * 100)} 分`}</small></div>
-            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
+            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'latency_ms' ? '请求 P95 延迟（目标自报）' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
           </article>)}</div> : <div className="optimizer-pareto-empty">基线和候选通过验证后，非支配方案会显示在这里。</div>}
         </section>}
 

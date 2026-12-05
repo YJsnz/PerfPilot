@@ -3707,6 +3707,7 @@ PARETO_SECONDARY_METRICS = {
     "peak_memory_mb": ("peak_rss_mb", "minimize", "MiB"),
     "read_bytes": ("read_bytes", "minimize", "bytes"),
     "write_bytes": ("write_bytes", "minimize", "bytes"),
+    "latency_ms": ("latency_ms", "minimize", "ms"),
     "throughput": ("throughput", "maximize", "items/s"),
 }
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
@@ -4723,7 +4724,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             resource_limits: dict[str, Any] | None = None,
             isolation_backend: str = "process_copy",
             readiness_marker: str | None = None,
-            collect_throughput: bool = False) -> dict[str, Any]:
+            collect_throughput: bool = False,
+            collect_latency: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -4975,9 +4977,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = throughput_evidence["items_per_second"]
     else:
         throughput_status = "not_configured"
-    if metric == "latency_ms" and proc.returncode == 0:
+    if (metric == "latency_ms" or collect_latency) and proc.returncode == 0:
         latency_evidence, latency_status = parse_latency_report(stdout)
-        if latency_evidence:
+        if metric == "latency_ms" and latency_evidence:
             numeric_value = latency_evidence["p95_ms"]
     else:
         latency_status = "not_configured"
@@ -4988,6 +4990,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         stable_lines = []
         for line in output_lines[:-1]:
             if throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="):
+                continue
+            if latency_evidence and line.startswith("PERFPILOT_LATENCY="):
                 continue
             if metric == "vision_fps" and line.startswith("vision_stages="):
                 continue
@@ -5139,7 +5143,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                  command_env=None if execution_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1], cancel_event=cancel_event,
                                  resource_limits=config.get("resource_limits"), isolation_backend=execution_backend,
                                  readiness_marker=config.get("readiness_marker"),
-                                 collect_throughput="throughput" in config.get("secondary_objectives", []))
+                                 collect_throughput="throughput" in config.get("secondary_objectives", []),
+                                 collect_latency="latency_ms" in config.get("secondary_objectives", []))
                 result["isolation_backend"] = execution_backend
         if result.get("cancelled"):
             cancelled = True
@@ -5231,6 +5236,10 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
     throughput_samples = [item["items_per_second"] for item in output_metric_evidence
                           if item.get("status") == "measured" and isinstance(item.get("items_per_second"), (int, float))]
+    latency_samples = [item["p95_ms"] for item in output_metric_evidence
+                       if item.get("status") == "measured" and isinstance(item.get("p95_ms"), (int, float))]
+    latency_p50_samples = [item["p50_ms"] for item in output_metric_evidence
+                           if item.get("status") == "measured" and isinstance(item.get("p50_ms"), (int, float))]
     process_count_values = [item["process_count_peak"] for item in process_resource_samples if item.get("process_count_peak") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
@@ -5284,6 +5293,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                        "median": statistics.median(throughput_samples) if len(throughput_samples) == sample_count and sample_count > 0 else None,
                        "scope": "target_reported_workload_interval", "independently_verified": False,
                        "unavailable_reason": None if len(throughput_samples) == sample_count and sample_count > 0 else "每次测量都需要一个有效的 PERFPILOT_THROUGHPUT v1 记录。"},
+        "latency_ms": {"status": "measured" if len(latency_samples) == sample_count and sample_count > 0 else
+                       "not_configured" if "latency_ms" not in config.get("secondary_objectives", []) and config.get("metric") != "latency_ms" else "unavailable",
+                       "unit": "ms", "samples": latency_samples,
+                       "median": statistics.median(latency_samples) if len(latency_samples) == sample_count and sample_count > 0 else None,
+                       "p50_median": statistics.median(latency_p50_samples) if len(latency_p50_samples) == sample_count and sample_count > 0 else None,
+                       "sample_count": sum(int(item.get("sample_count", 0)) for item in output_metric_evidence if item.get("p95_ms") is not None),
+                       "scope": "target_reported_request_latency_samples", "independently_verified": False,
+                       "unavailable_reason": None if len(latency_samples) == sample_count and sample_count > 0 else "每次测量都需要一个有效的 PERFPILOT_LATENCY v1 记录。"},
         "process_tree_count": {
             "status": "not_configured" if config.get("resource_limits", {}).get("max_process_count") is None else
                       "measured" if len(process_count_values) == sample_count else "unavailable",
