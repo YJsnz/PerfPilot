@@ -4718,6 +4718,67 @@ def parse_latency_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
             "independently_verified": False}, "measured"
 
 
+def parse_io_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
+    """Parse one explicit target-reported I/O summary; values remain auxiliary evidence."""
+    stdout = stdout.replace("\r\n", "\n")
+    records = re.findall(r"(?m)^PERFPILOT_IO=(\{[^\r\n]*\})[ \t]*$", stdout)
+    declared = re.findall(r"(?m)^PERFPILOT_IO=", stdout)
+    if not declared:
+        return None, "not_seen"
+    if len(declared) != 1 or len(records) != 1:
+        return None, "invalid"
+    try:
+        payload = json.loads(records[0])
+    except (json.JSONDecodeError, ValueError, OverflowError):
+        return None, "invalid"
+    expected = {"schema_version", "read_bytes", "write_bytes", "requests", "elapsed_ms", "phase_ms", "cache_state"}
+    if not isinstance(payload, dict) or set(payload) != expected:
+        return None, "invalid"
+    schema_version = payload.get("schema_version")
+    counters = [payload.get(key) for key in ("read_bytes", "write_bytes", "requests")]
+    elapsed_ms, phases, cache_state = payload.get("elapsed_ms"), payload.get("phase_ms"), payload.get("cache_state")
+    if (not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != 1
+            or any(not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > 2**63 - 1 for value in counters)
+            or isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, (int, float))
+            or not isinstance(phases, dict) or not 1 <= len(phases) <= 16
+            or not isinstance(cache_state, str) or cache_state not in {"cold", "warm", "unknown"}):
+        return None, "invalid"
+    try:
+        elapsed = float(elapsed_ms)
+    except (ValueError, OverflowError):
+        return None, "invalid"
+    if not math.isfinite(elapsed) or elapsed <= 0:
+        return None, "invalid"
+    normalized_phases: dict[str, float] = {}
+    for name, value in phases.items():
+        if (not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name)
+                or isinstance(value, bool) or not isinstance(value, (int, float))):
+            return None, "invalid"
+        try:
+            numeric = float(value)
+        except (ValueError, OverflowError):
+            return None, "invalid"
+        if not math.isfinite(numeric) or numeric < 0:
+            return None, "invalid"
+        normalized_phases[name] = numeric
+    read_bytes, write_bytes, requests = counters
+    try:
+        requests_per_second = requests * 1000.0 / elapsed
+        read_bytes_per_second = read_bytes * 1000.0 / elapsed
+        write_bytes_per_second = write_bytes * 1000.0 / elapsed
+    except OverflowError:
+        return None, "invalid"
+    if not all(math.isfinite(value) for value in (requests_per_second, read_bytes_per_second, write_bytes_per_second)):
+        return None, "invalid"
+    return {"status": "measured", "schema_version": 1, "read_bytes": read_bytes,
+            "write_bytes": write_bytes, "requests": requests, "elapsed_ms": elapsed,
+            "requests_per_second": requests_per_second,
+            "read_bytes_per_second": read_bytes_per_second,
+            "write_bytes_per_second": write_bytes_per_second,
+            "phase_ms": normalized_phases, "cache_state": cache_state, "unit": "bytes, requests, ms",
+            "scope": "target_reported_io_workload_interval", "independently_verified": False}, "measured"
+
+
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
@@ -4923,6 +4984,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_THROUGHPUT=")]
         if collect_latency:
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_LATENCY=")]
+        numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_IO=")]
         try: numeric_value = float(numeric_lines[-1])
         except (ValueError, IndexError): pass
     elif metric == "peak_memory_mb" and proc.returncode == 0:
@@ -4930,6 +4992,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     vision_fps_evidence = None
     throughput_evidence = None
     latency_evidence = None
+    io_report_evidence = None
     vision_stage_evidence = None
     execution_backend_evidence = None
     if metric == "vision_fps" and proc.returncode == 0:
@@ -4988,6 +5051,10 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_value = latency_evidence["p95_ms"]
     else:
         latency_status = "not_configured"
+    if proc.returncode == 0:
+        io_report_evidence, io_report_status = parse_io_report(stdout)
+    else:
+        io_report_status = "not_configured"
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
     if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
@@ -4998,16 +5065,19 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 continue
             if latency_evidence and line.startswith("PERFPILOT_LATENCY="):
                 continue
+            if io_report_evidence and line.startswith("PERFPILOT_IO="):
+                continue
             if metric == "vision_fps" and line.startswith("vision_stages="):
                 continue
             if metric == "vision_fps" and line.startswith("verification=PASS;"):
                 line = re.sub(r";cpu_parity_frames=\d+\s*$", ";cpu_parity=validated", line)
             stable_lines.append(line)
         verification_stdout = "\n".join(stable_lines).strip()
-    elif throughput_evidence or latency_evidence:
+    elif throughput_evidence or latency_evidence or io_report_evidence:
         verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
                                            if not (throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="))
-                                           and not (latency_evidence and line.startswith("PERFPILOT_LATENCY="))).strip()
+                                           and not (latency_evidence and line.startswith("PERFPILOT_LATENCY="))
+                                           and not (io_report_evidence and line.startswith("PERFPILOT_IO="))).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
             "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
@@ -5015,10 +5085,12 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "startup_marker_status": "measured" if readiness_measurement["time_ms"] is not None else "not_seen" if marker_bytes is not None else "not_configured",
             "throughput_status": throughput_status,
             "latency_status": latency_status,
+            "io_report_status": io_report_status,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "throughput_evidence": throughput_evidence,
             "latency_evidence": latency_evidence,
+            "io_report_evidence": io_report_evidence,
             "vision_stage_evidence": vision_stage_evidence,
             "execution_backend_evidence": execution_backend_evidence,
             "stdout_sha256": hashlib.sha256(normalized_stdout.encode("utf-8")).hexdigest(),
@@ -5180,6 +5252,11 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 output_metric_evidence.append(result["throughput_evidence"])
             if result.get("latency_evidence"):
                 output_metric_evidence.append(result["latency_evidence"])
+            if result.get("io_report_evidence"):
+                output_metric_evidence.append(result["io_report_evidence"])
+            elif result.get("io_report_status") == "invalid":
+                output_metric_evidence.append({"status": "unavailable", "scope": "target_reported_io_workload_interval",
+                                               "reason": "invalid_or_duplicate_record", "independently_verified": False})
             if result.get("execution_backend_evidence"):
                 execution_backend_samples.append(result["execution_backend_evidence"])
             if result.get("vision_stage_evidence", {}).get("status") == "measured":
@@ -5243,6 +5320,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                        if item.get("status") == "measured" and isinstance(item.get("p95_ms"), (int, float))]
     latency_p50_samples = [item["p50_ms"] for item in output_metric_evidence
                            if item.get("status") == "measured" and isinstance(item.get("p50_ms"), (int, float))]
+    io_reports = [item for item in output_metric_evidence
+                  if item.get("status") == "measured" and isinstance(item.get("requests_per_second"), (int, float))]
     process_count_values = [item["process_count_peak"] for item in process_resource_samples if item.get("process_count_peak") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
@@ -5304,6 +5383,20 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                        "sample_count": sum(int(item.get("sample_count", 0)) for item in output_metric_evidence if item.get("p95_ms") is not None),
                        "scope": "target_reported_request_latency_samples", "independently_verified": False,
                        "unavailable_reason": None if len(latency_samples) == sample_count and sample_count > 0 else "每次测量都需要一个有效的 PERFPILOT_LATENCY v1 记录。"},
+        "io_report": {
+            "status": "measured" if len(io_reports) == sample_count and sample_count > 0 else "partial" if io_reports else "unavailable",
+            "scope": "target_reported_io_workload_interval", "independently_verified": False,
+            "read_bytes_median": statistics.median([item["read_bytes"] for item in io_reports]) if io_reports else None,
+            "write_bytes_median": statistics.median([item["write_bytes"] for item in io_reports]) if io_reports else None,
+            "requests_median": statistics.median([item["requests"] for item in io_reports]) if io_reports else None,
+            "requests_per_second_median": statistics.median([item["requests_per_second"] for item in io_reports]) if io_reports else None,
+            "read_bytes_per_second_median": statistics.median([item["read_bytes_per_second"] for item in io_reports]) if io_reports else None,
+            "write_bytes_per_second_median": statistics.median([item["write_bytes_per_second"] for item in io_reports]) if io_reports else None,
+            "phase_ms_median": {name: statistics.median([item["phase_ms"][name] for item in io_reports if name in item["phase_ms"]])
+                                for name in sorted({name for item in io_reports for name in item["phase_ms"]})},
+            "cache_states": sorted({item["cache_state"] for item in io_reports}),
+            "samples": len(io_reports),
+        },
         "process_tree_count": {
             "status": "not_configured" if config.get("resource_limits", {}).get("max_process_count") is None else
                       "measured" if len(process_count_values) == sample_count else "unavailable",

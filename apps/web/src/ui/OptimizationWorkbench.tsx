@@ -458,8 +458,11 @@ export default function OptimizationWorkbench(props: Props) {
               const workingTree = item.secondary_metrics?.working_tree_mb
               const stages = item.vision_stage_metrics?.stages
               const latencyRuns = (item.output_metric_evidence || []).filter((entry: any) => typeof entry.p50_ms === 'number' && typeof entry.p95_ms === 'number')
+              const ioEvidence = (item.output_metric_evidence || []).filter((entry: any) => entry.scope === 'target_reported_io_workload_interval')
+              const ioRuns = ioEvidence.filter((entry: any) => entry.status === 'measured')
               const requestP50 = medianNumber(latencyRuns.map((entry: any) => entry.p50_ms))
               const requestP95 = medianNumber(latencyRuns.map((entry: any) => entry.p95_ms))
+              const ioRequestRate = medianNumber(ioRuns.map((entry: any) => entry.requests_per_second))
               const samples: number[] = item.metric_status === 'measured' && Array.isArray(item.samples) ? item.samples.filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)) : []
               const domain = sampleDomains.get(String(item.metric || '')) || { min: 0, span: 1 }
               const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}
@@ -467,6 +470,9 @@ export default function OptimizationWorkbench(props: Props) {
                 <span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b>
                 <small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · 工作副本 {typeof workingTree?.peak === 'number' ? `${workingTree.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>
                 {latencyRuns.length > 0 && <small>目标程序自报请求延迟 · {latencyRuns.reduce((sum: number, entry: any) => sum + entry.sample_count, 0).toLocaleString()} 个请求 · 各轮 P50 中位数 {requestP50?.toFixed(3)} ms · 各轮 P95 中位数 {requestP95?.toFixed(3)} ms · 未独立验证计时语义</small>}
+                {ioRuns.length > 0 && <small>目标程序自报 I/O · {ioRuns.length} 次有效报告 · 请求率中位数 {ioRequestRate?.toFixed(2) ?? '—'} req/s · 缓存状态 {[...new Set(ioRuns.map((entry: any) => entry.cache_state))].join(' / ')} · 未独立验证计时和字节语义</small>}
+                {ioEvidence.some((entry: any) => entry.status === 'unavailable') && <small>目标程序 I/O 报告格式无效或重复；该记录未作为证据使用，也未从正确性指纹中排除。</small>}
+                {ioRuns.length > 0 && <div className="optimizer-stage-metrics"><b>I/O 阶段耗时中位数 <span>目标程序自计时 · ms</span></b><div>{Object.entries(item.secondary_metrics?.io_report?.phase_ms_median || {}).map(([key,value]) => <span key={key}><small>{key}</small><strong>{typeof value === 'number' ? value.toFixed(2) : '—'}</strong></span>)}</div></div>}
                 {samples.length > 0 && <div className="optimizer-sample-distribution">
                   <svg viewBox="0 0 240 32" role="img" aria-label={`${item.kind === 'baseline' ? '基线' : '候选'} ${samples.length} 次实测样本分布`}>
                     <line x1="8" y1="16" x2="232" y2="16"/>

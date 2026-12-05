@@ -57,3 +57,19 @@ For each program invocation, Runner sorts the samples and uses the nearest-rank 
 ### Evidence boundary
 
 The target program supplies the latency samples. Runner validates the record and summarizes it, but cannot independently verify request identity/equivalence, when timing starts and ends, or whether every completed request was included. Evidence identifies the scope as `target_reported_request_latency_samples` and sets `independently_verified` to `false`. This is not a service-level load generator or a proof of production tail latency; use a controlled workload and ensure baseline/candidate report the same request population.
+
+## Generic I/O summary: `PERFPILOT_IO` v1
+
+Any measured command may emit one optional I/O summary line. Runner records it as auxiliary evidence; its absence or invalidity does not invalidate the primary metric.
+
+```text
+PERFPILOT_IO={"schema_version":1,"read_bytes":1048576,"write_bytes":4096,"requests":120,"elapsed_ms":250.0,"phase_ms":{"read":40.0,"transform":150.0,"write":25.0},"cache_state":"warm"}
+```
+
+The object must contain exactly `schema_version`, non-negative integer `read_bytes`, `write_bytes`, and `requests`, finite positive `elapsed_ms`, a `phase_ms` object with 1–16 phase names (`[a-z][a-z0-9_]{0,31}`) mapped to finite non-negative millisecond values, and `cache_state` equal to `cold`, `warm`, or `unknown`. Counts are limited to signed 64-bit values. Duplicate, malformed or invalid records are ignored as unavailable evidence and are not removed from the correctness fingerprint. A valid record is excluded from the stable correctness fingerprint; the full normalized stdout hash remains separately available.
+
+Runner derives request/s and read/write bytes/s from the target-reported elapsed interval. It displays the median of each reported phase and cache labels in experiment history. Phase durations can overlap and are not required to sum to `elapsed_ms`.
+
+### Evidence boundary
+
+These values are self-reported by the target program. Runner validates shape and ranges, but cannot verify that bytes correspond to physical storage I/O, requests are equivalent between versions, phases are disjoint, or cache state is accurate. They are not a replacement for OS I/O counters or an external load generator.
