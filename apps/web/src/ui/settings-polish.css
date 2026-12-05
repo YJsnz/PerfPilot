@@ -1,0 +1,45 @@
+/* Settings behaves like a focused editor, with navigation and save state anchored. */
+.settings-backdrop { padding: clamp(10px, 3vw, 30px); background: rgb(9 10 11 / 76%); }
+.settings-center {
+  width: min(1180px, 100%);
+  height: min(860px, calc(100dvh - 56px));
+  border-radius: 16px;
+  background: #202223;
+  box-shadow: 0 28px 100px rgb(0 0 0 / 58%);
+}
+.settings-center-header { min-height: 88px; padding-inline: 24px; }
+.settings-center-brand > span { width: 38px; height: 38px; border-radius: 11px; }
+.settings-center-brand b { font: 650 15px var(--pp-font-display); }
+.settings-center-heading h2 { font: 650 22px/1.25 var(--pp-font-display); }
+.settings-center-heading p { font-size: 14px; line-height: 1.5; }
+.settings-center-close { width: 38px; height: 38px; border-radius: 10px; }
+.settings-center-body { grid-template-columns: 238px minmax(0, 1fr); }
+.settings-center-nav { padding: 20px 13px; }
+.settings-center-nav button { min-height: 46px; margin-block: 3px; border-radius: 9px; font-size: 14px; }
+.settings-center-nav button.selected { box-shadow: inset 2px 0 var(--pp-accent); }
+.settings-center-content { padding: clamp(22px, 3vw, 38px) clamp(24px, 4vw, 54px); }
+.settings-section, .memory-settings { max-width: 860px; }
+.settings-section-title { align-items: center; margin-bottom: 28px; }
+.settings-section-title h3 { font: 650 20px/1.35 var(--pp-font-display); }
+.settings-section-title p { max-width: 68ch; font-size: 14px; line-height: 1.6; }
+.settings-section-icon { width: 42px; height: 42px; border-radius: 12px; }
+.settings-provider-row, .settings-capability-row, .settings-preference-row,
+.settings-safety-list article, .memory-row { border-radius: 11px; }
+.settings-provider-row { margin-bottom: 24px; }
+.settings-field { gap: 9px; margin-block: 22px; font-size: 14px; }
+.settings-field input, .settings-field select, .settings-field textarea { min-height: 44px; border-radius: 9px; font-size: 14px; }
+.settings-field textarea { padding: 11px 12px; line-height: 1.55; }
+.settings-center-message, .settings-info-banner { border-radius: 10px; line-height: 1.6; }
+.settings-test-button, .settings-cancel, .settings-save { min-height: 42px; padding-inline: 15px; border-radius: 9px; }
+.settings-center-footer { min-height: 72px; padding-inline: 24px; }
+.settings-center :focus-visible { outline: 2px solid var(--pp-focus); outline-offset: 3px; }
+@media (max-width: 720px) {
+  .settings-backdrop { padding: 8px; }
+  .settings-center { width: 100%; height: calc(100dvh - 16px); border-radius: 12px; }
+  .settings-center-header { min-height: 74px; padding-inline: 14px; }
+  .settings-center-body { grid-template-columns: minmax(0, 1fr); }
+  .settings-center-nav { padding: 8px; }
+  .settings-center-nav button { min-height: 40px; }
+  .settings-center-content { padding: 20px 14px 26px; }
+  .settings-center-footer { min-height: 64px; padding-inline: 12px; }
+}
