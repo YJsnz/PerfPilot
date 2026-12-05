@@ -17,8 +17,8 @@ import './ui/cuda-lab.css'
 import './ui/design-tokens.css'
 import './ui/component-gallery.css'
 import './ui/workbench-container.css'
-import './ui/readability.css'
 import './ui/global-search.css'
+import './ui/readability.css'
 
 type GuardState = { error: Error | null }
 

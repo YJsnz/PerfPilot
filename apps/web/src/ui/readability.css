@@ -271,3 +271,34 @@ button, input, textarea, select { font-size: inherit; }
 .hljs-deletion { color: #e38d8d; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 700; }
+
+/* Raise compact workbench labels that are rendered as spans/strong/code rather than <small>. */
+.optimizer-workbench .optimizer-target-evidence span,
+.optimizer-workbench .optimizer-iteration-badge,
+.optimizer-workbench .optimizer-preference-badge,
+.optimizer-workbench .optimizer-preference-callout > b,
+.optimizer-workbench .optimizer-pareto-metrics b,
+.optimizer-workbench .optimizer-pareto-empty,
+.optimizer-workbench .optimizer-pareto-note,
+.optimizer-workbench .optimizer-patch-sources > b,
+.optimizer-workbench .optimizer-context-field > span,
+.optimizer-workbench .optimizer-diagnosis-title > span,
+.optimizer-workbench .optimizer-diagnosis-alternatives article > span,
+.optimizer-workbench .optimizer-diagnosis-alternatives article > p,
+.optimizer-workbench .optimizer-diagnosis-confidence,
+.optimizer-workbench .optimizer-sample-distribution > div > span,
+.optimizer-workbench .optimizer-iteration-trace > p > b,
+.optimizer-workbench .optimizer-iteration-trace > div > b,
+.optimizer-workbench .optimizer-iteration-trace strong,
+.optimizer-workbench .optimizer-agent-activity > .optimizer-section-heading > span,
+.optimizer-workbench .optimizer-agent-activity-empty,
+.optimizer-workbench .optimizer-agent-plan-meta span,
+.optimizer-workbench .optimizer-recent-activity li b,
+.optimizer-workbench .optimizer-recent-activity li time,
+.optimizer-workbench .optimizer-iteration-metrics > b,
+.optimizer-workbench .optimizer-iteration-metrics strong,
+.optimizer-workbench .optimizer-evidence-audit li > div span,
+.optimizer-workbench .optimizer-patch-integrity summary,
+.optimizer-workbench .optimizer-patch-integrity > div > span,
+.optimizer-workbench .optimizer-technique-tag,
+.optimizer-workbench .optimizer-patch-integrity code { font-size: max(12px, .85em) !important; }
