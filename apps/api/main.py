@@ -3707,6 +3707,7 @@ PARETO_SECONDARY_METRICS = {
     "peak_memory_mb": ("peak_rss_mb", "minimize", "MiB"),
     "read_bytes": ("read_bytes", "minimize", "bytes"),
     "write_bytes": ("write_bytes", "minimize", "bytes"),
+    "throughput": ("throughput", "maximize", "items/s"),
 }
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
 
@@ -4641,6 +4642,7 @@ def measure_working_tree_bytes(root: Path) -> int:
 
 def parse_throughput_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
     """Parse the one explicit target-program throughput record; never infer from arbitrary stdout numbers."""
+    stdout = stdout.replace("\r\n", "\n")
     records = re.findall(r"(?m)^PERFPILOT_THROUGHPUT=(\{[^\r\n]*\})[ \t]*$", stdout)
     declared = re.findall(r"(?m)^PERFPILOT_THROUGHPUT=", stdout)
     if not declared:
@@ -4679,7 +4681,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             cancel_event: threading.Event | None = None,
             resource_limits: dict[str, Any] | None = None,
             isolation_backend: str = "process_copy",
-            readiness_marker: str | None = None) -> dict[str, Any]:
+            readiness_marker: str | None = None,
+            collect_throughput: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -4924,9 +4927,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                                                  "timing_scope": "target_program_instrumentation"}
                 except (json.JSONDecodeError, TypeError, ValueError):
                     pass
-    if metric == "throughput" and proc.returncode == 0:
+    if (metric == "throughput" or collect_throughput) and proc.returncode == 0:
         throughput_evidence, throughput_status = parse_throughput_report(stdout)
-        if throughput_evidence:
+        if metric == "throughput" and throughput_evidence:
             numeric_value = throughput_evidence["items_per_second"]
     else:
         throughput_status = "not_configured"
@@ -4936,13 +4939,15 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         output_lines = normalized_stdout.splitlines()
         stable_lines = []
         for line in output_lines[:-1]:
+            if throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="):
+                continue
             if metric == "vision_fps" and line.startswith("vision_stages="):
                 continue
             if metric == "vision_fps" and line.startswith("verification=PASS;"):
                 line = re.sub(r";cpu_parity_frames=\d+\s*$", ";cpu_parity=validated", line)
             stable_lines.append(line)
         verification_stdout = "\n".join(stable_lines).strip()
-    elif metric == "throughput" and throughput_evidence:
+    elif throughput_evidence:
         verification_stdout = "\n".join(line for line in normalized_stdout.splitlines()
                                            if not line.startswith("PERFPILOT_THROUGHPUT=")).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
@@ -5080,7 +5085,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 result = run_one(execution_command, worktree, config["timeout_seconds"], config["metric"],
                                  command_env=None if execution_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1], cancel_event=cancel_event,
                                  resource_limits=config.get("resource_limits"), isolation_backend=execution_backend,
-                                 readiness_marker=config.get("readiness_marker"))
+                                 readiness_marker=config.get("readiness_marker"),
+                                 collect_throughput="throughput" in config.get("secondary_objectives", []))
                 result["isolation_backend"] = execution_backend
         if result.get("cancelled"):
             cancelled = True
@@ -5146,9 +5152,12 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         requested_metric = "peak_memory_mb"
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
+    vision_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("reported_fps") is not None)
+    throughput_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("items_per_second") is not None)
     metric_status = ("unavailable" if not valid else
                      "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_startup_marker", "runner_process_rss"} else
-                     "measured" if metric_contract and metric_contract["adapter_id"] in {"vision_armor_fps", "runner_throughput_report"} and len(output_metric_evidence) == len(samples) else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and vision_metric_evidence_count == len(samples) else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "runner_throughput_report" and throughput_metric_evidence_count == len(samples) else
                      "inconclusive")
     sample_count = len(samples)
     resources_complete = len(process_resource_samples) == sample_count and all(item.get("status") == "measured" for item in process_resource_samples)
@@ -5156,6 +5165,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
     io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
+    throughput_samples = [item["items_per_second"] for item in output_metric_evidence
+                          if item.get("status") == "measured" and isinstance(item.get("items_per_second"), (int, float))]
     process_count_values = [item["process_count_peak"] for item in process_resource_samples if item.get("process_count_peak") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
@@ -5203,6 +5214,12 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                         "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == sample_count else None},
         "write_bytes": {"status": "measured" if len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
                          "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == sample_count else None},
+        "throughput": {"status": "measured" if len(throughput_samples) == sample_count and sample_count > 0 else
+                       "not_configured" if "throughput" not in config.get("secondary_objectives", []) and config.get("metric") != "throughput" else "unavailable",
+                       "unit": "items/s", "samples": throughput_samples,
+                       "median": statistics.median(throughput_samples) if len(throughput_samples) == sample_count and sample_count > 0 else None,
+                       "scope": "target_reported_workload_interval", "independently_verified": False,
+                       "unavailable_reason": None if len(throughput_samples) == sample_count and sample_count > 0 else "每次测量都需要一个有效的 PERFPILOT_THROUGHPUT v1 记录。"},
         "process_tree_count": {
             "status": "not_configured" if config.get("resource_limits", {}).get("max_process_count") is None else
                       "measured" if len(process_count_values) == sample_count else "unavailable",
@@ -5304,7 +5321,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
         if kind == "baseline":
             stable = len(set(output_fingerprints)) == 1 and bool(output_fingerprints) and non_empty_output
             result["correctness_status"] = "PASS" if stable else "INCONCLUSIVE"
-            method = "stable stdout excluding the numeric performance line" if config.get("metric") == "stdout_numeric" else "baseline output stability across measured runs"
+            method = ("stable stdout excluding the numeric performance line" if config.get("metric") == "stdout_numeric" else
+                      "stable stdout excluding the validated throughput report" if config.get("metric") == "throughput" else
+                      "baseline output stability across measured runs")
             result["correctness_evidence"] = {"method": method, "stable": stable,
                                                "non_empty_output": non_empty_output,
                                                "run_count": len(output_fingerprints)}
@@ -5316,7 +5335,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             same_non_empty = (len(output_fingerprints) == len(reference_fingerprints) and matched == len(reference_fingerprints)
                               and non_empty_output and all(x != empty_fingerprint for x in reference_fingerprints))
             result["correctness_status"] = "PASS" if same_non_empty else ("INCONCLUSIVE" if matched == len(output_fingerprints) else "FAIL")
-            method = "stable stdout excluding the numeric performance line against baseline" if config.get("metric") == "stdout_numeric" else "exact normalized stdout match against baseline"
+            method = ("stable stdout excluding the numeric performance line against baseline" if config.get("metric") == "stdout_numeric" else
+                      "exact normalized stdout match excluding the validated throughput report" if config.get("metric") == "throughput" else
+                      "exact normalized stdout match against baseline")
             result["correctness_evidence"] = {"method": method, "matching_runs": matched,
                                                "run_count": len(output_fingerprints)}
     elif valid:
@@ -7408,6 +7429,16 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(spec, ensure_ascii=False), task_id))
                     db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
                                (task_id, json.dumps(context, ensure_ascii=False)))
+                    run_config_row = db.execute("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,)).fetchone()
+                    if run_config_row:
+                        try:
+                            saved_run_config = json.loads(run_config_row["config_json"])
+                        except (TypeError, json.JSONDecodeError):
+                            saved_run_config = {}
+                        if isinstance(saved_run_config, dict):
+                            saved_run_config["secondary_objectives"] = secondary_objectives
+                            db.execute("UPDATE run_configs SET config_json=?,created_at=? WHERE task_id=?",
+                                       (json.dumps(saved_run_config, ensure_ascii=False), now(), task_id))
                 save_evidence(task_id, "optimization_spec", "user_confirmation", "confirmed",
                               "用户在任务确认卡中确认了指标、方向、设备路线和正确性策略。",
                               {"schema_version": spec["schema_version"], "primary_metric": metric,
@@ -7701,6 +7732,7 @@ class Handler(BaseHTTPRequestHandler):
                     data["metric_contract"] = expected_contract
                     data["metric_profile_id"] = metric_profile_id
                     data["hard_constraints"] = spec["hard_constraints"]
+                    data["secondary_objectives"] = spec["secondary_objectives"]
                     data["warmup_runs"] = spec["experiment_budget"]["warmup_runs"]
                     data["measure_runs"] = spec["experiment_budget"]["samples_per_candidate"]
                     data["adaptive_extra_runs"] = spec["experiment_budget"]["adaptive_extra_samples"]

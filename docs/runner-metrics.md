@@ -4,7 +4,7 @@ This page describes program-output protocols consumed by PerfPilot's local Runne
 
 ## Generic throughput: `PERFPILOT_THROUGHPUT` v1
 
-Select **通用吞吐量（items/s）** as the primary metric in the optimization workbench. The baseline and candidate commands must each print exactly one record to standard output for every measured invocation:
+Select **通用吞吐量（items/s）** as the primary metric, or add it as a Pareto secondary objective in the optimization workbench. Each baseline and candidate invocation must print exactly one record to standard output for the measurement to count as a throughput sample:
 
 ```text
 PERFPILOT_THROUGHPUT={"schema_version":1,"items":1200,"elapsed_ms":250.0}
@@ -18,7 +18,7 @@ Fields:
 | `items` | integer | Positive completed work units counted for this record. |
 | `elapsed_ms` | number | Finite, positive elapsed milliseconds for those same work units. |
 
-The record must be a single line beginning at column zero. Extra JSON keys, repeated records, malformed JSON, non-positive values, and missing records make that run invalid. The Runner derives `items_per_second = items * 1000 / elapsed_ms` and compares the repeated-run samples using the configured objective direction. Throughput should normally use **maximize**.
+The record must be a single line beginning at column zero. Extra JSON keys, repeated records, malformed JSON, non-positive values, and missing records invalidate the throughput sample. If throughput is the primary objective, the whole run fails closed; if it is only secondary, the primary measurement remains available, but that experiment cannot enter a Pareto frontier that requires throughput. The Runner derives `items_per_second = items * 1000 / elapsed_ms` and compares repeated-run samples using the configured objective direction. Throughput should normally use **maximize**.
 
 ### Example (Python)
 
