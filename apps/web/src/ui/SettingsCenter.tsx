@@ -1,7 +1,7 @@
 import { useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { BookOpen, Brain, Check, Cpu, KeyRound, Layers3, LockKeyhole, Pencil, Plus, Settings2, ShieldCheck, Sparkles, Trash2, Wrench, X } from 'lucide-react'
 import Button, { IconButton } from './primitives/Button'
-import { useDialogFocusTrap } from './useDialogFocusTrap'
 
 export type SettingsCapabilities = {
   provider: 'deepseek' | 'local_openai_compatible'
@@ -74,7 +74,6 @@ function Toggle({ checked, onChange, label, disabled = false }: { checked: boole
 }
 
 export default function SettingsCenter(props: Props) {
-  const dialogRef = useDialogFocusTrap<HTMLElement>(true)
   const [section, setSection] = useState<string>('model')
   const [memoryDraft, setMemoryDraft] = useState('')
   const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global')
@@ -99,12 +98,14 @@ export default function SettingsCenter(props: Props) {
   }
   const title = sections.find(item => item.id === section)?.label || '全面设置'
 
-  return <div className="modal-backdrop settings-backdrop" onClick={props.onClose}>
-    <section ref={dialogRef} tabIndex={-1} className="settings-center" role="dialog" aria-modal="true" aria-label="全面设置" onClick={event => event.stopPropagation()}>
+  return <Dialog.Root open onOpenChange={open => { if (!open) props.onClose() }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-backdrop settings-backdrop" />
+      <Dialog.Content className="settings-center settings-dialog-content">
       <header className="settings-center-header">
         <div className="settings-center-brand"><span><Settings2 size={17}/></span><div><b>设置</b><small>PerfPilot · 本地工作区</small></div></div>
-        <div className="settings-center-heading"><h2>{title}</h2><p>统一管理 Agent、工具、Skills 与知识库行为。</p></div>
-        <button className="settings-center-close" onClick={props.onClose} aria-label="关闭设置"><X size={17}/></button>
+        <div className="settings-center-heading"><Dialog.Title asChild><h2>{title}</h2></Dialog.Title><Dialog.Description asChild><p>统一管理 Agent、工具、Skills 与知识库行为。</p></Dialog.Description></div>
+        <Dialog.Close asChild><button className="settings-center-close" aria-label="关闭设置"><X size={17}/></button></Dialog.Close>
       </header>
       <div className="settings-center-body">
         <nav className="settings-center-nav" aria-label="设置分类">
@@ -171,7 +172,8 @@ export default function SettingsCenter(props: Props) {
           </>}
         </main>
       </div>
-      <footer className="settings-center-footer"><span>设置保存在 PerfPilot 本机</span><div><button className="settings-cancel" onClick={props.onClose}>关闭</button><button className="settings-save" onClick={props.onSave} disabled={!config || props.settingsBusy}>{props.settingsBusy ? '正在保存…' : '保存设置'}</button></div></footer>
-    </section>
-  </div>
+      <footer className="settings-center-footer"><span>设置保存在 PerfPilot 本机</span><div><Dialog.Close asChild><button className="settings-cancel">关闭</button></Dialog.Close><button className="settings-save" onClick={props.onSave} disabled={!config || props.settingsBusy}>{props.settingsBusy ? '正在保存…' : '保存设置'}</button></div></footer>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 }
