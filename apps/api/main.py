@@ -14,6 +14,7 @@ import ipaddress
 import os
 import platform
 import pstats
+import random
 import re
 import shutil
 import shlex
@@ -5299,6 +5300,27 @@ def parse_io_report(stdout: str) -> tuple[dict[str, Any] | None, str]:
             "scope": "target_reported_io_workload_interval", "independently_verified": False}, "measured"
 
 
+def bootstrap_median_interval(samples: list[float], repetitions: int = 2000) -> dict[str, Any] | None:
+    """Return a deterministic percentile-bootstrap interval for exploratory display.
+
+    Small samples are deliberately omitted: the interval is not a candidate gate and
+    should not be read as a population guarantee for noisy or non-independent runs.
+    """
+    if len(samples) < 5 or repetitions < 100:
+        return None
+    ordered_samples = sorted(samples)
+    canonical = json.dumps(ordered_samples, separators=(",", ":"), allow_nan=False).encode("ascii")
+    seed = int.from_bytes(hashlib.sha256(canonical).digest()[:8], "big")
+    rng = random.Random(seed)
+    estimates = sorted(statistics.median(rng.choices(ordered_samples, k=len(ordered_samples))) for _ in range(repetitions))
+    lower_index = max(0, math.ceil(0.025 * repetitions) - 1)
+    upper_index = min(repetitions - 1, math.ceil(0.975 * repetitions) - 1)
+    return {"lower": estimates[lower_index], "upper": estimates[upper_index],
+            "confidence_percent": 95, "method": "percentile_bootstrap_median",
+            "resamples": repetitions, "sample_count": len(samples),
+            "interpretation": "exploratory_small_sample_interval_not_used_for_candidate_acceptance"}
+
+
 def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             command_env: dict[str, str] | None = None, output_tail_bytes: int = 8000,
             cancel_event: threading.Event | None = None,
@@ -6081,6 +6103,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                       "max": max(samples) if valid else None,
                       "population_stddev": sample_stddev,
                       "coefficient_variation_percent": measured_cv,
+                      "median_bootstrap_95": bootstrap_median_interval(samples) if valid else None,
                       "adaptive_cv_threshold_percent": cv_threshold,
                       "adaptive_extra_samples_used": max(0, len(samples) - runs),
                       "adaptive_status": adaptive_status}
