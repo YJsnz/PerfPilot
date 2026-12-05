@@ -403,6 +403,11 @@ def redact_persisted_payload(value: Any) -> Any:
     return value
 
 
+def persisted_json(value: Any) -> str:
+    """Serialize user/model content only after applying the shared persistence redactor."""
+    return json.dumps(redact_persisted_payload(value), ensure_ascii=False)
+
+
 def rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
     with connect() as db:
         return [dict(row) for row in db.execute(query, params).fetchall()]
@@ -1632,13 +1637,13 @@ def requirement_progress(task_id: str) -> dict[str, Any]:
     if not selected and len(choices) == 1:
         selected = choices[0]["path"]
         context["entrypoint"] = selected
-        with connect() as db: db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (json.dumps(context, ensure_ascii=False), task_id))
+        with connect() as db: db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (persisted_json(context), task_id))
     if not selected:
         inferred, _ = infer_project_command(task["project_id"])
         if inferred and inferred[1] in {item["path"] for item in choices}:
             selected = inferred[1]
             context["entrypoint"] = selected
-            with connect() as db: db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (json.dumps(context, ensure_ascii=False), task_id))
+            with connect() as db: db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (persisted_json(context), task_id))
     entrypoint_ready = selected in {item["path"] for item in choices} if choices else False
     items = [
         {"key": "project", "label": "项目内容已读取", "complete": bool(analysis.get("analysis_complete")), "detail": analysis.get("summary", "等待项目分析")},
@@ -4116,9 +4121,9 @@ def save_execution_target(task_id: str, target: str) -> dict[str, Any]:
     context = json.loads(context_rows[0]["context_json"]) if context_rows else {}
     context["execution_target"] = target
     with connect() as db:
-        db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(goal, ensure_ascii=False), task_id))
+        db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (persisted_json(goal), task_id))
         db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
-                   (task_id, json.dumps(context, ensure_ascii=False)))
+                   (task_id, persisted_json(context)))
     emit(task_id, "execution_target_selected", {"target": target, "summary": f"本轮优化目标环境已选择：{target.upper()}。"})
     return execution_target_for_task(task_id)
 
@@ -8306,9 +8311,9 @@ class Handler(BaseHTTPRequestHandler):
                 if target == "auto": context.pop("execution_target", None)
                 else: context["execution_target"] = target
                 with connect() as db:
-                    db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(spec, ensure_ascii=False), task_id))
+                    db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (persisted_json(spec), task_id))
                     db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET context_json=excluded.context_json",
-                               (task_id, json.dumps(context, ensure_ascii=False)))
+                               (task_id, persisted_json(context)))
                     run_config_row = db.execute("SELECT config_json FROM run_configs WHERE task_id=?", (task_id,)).fetchone()
                     if run_config_row:
                         try:
@@ -8415,8 +8420,8 @@ class Handler(BaseHTTPRequestHandler):
                 goal = parse_goal(initial_text)
                 context = {"requirement_text": initial_text, "entrypoint": None}
                 with connect() as db:
-                    db.execute("UPDATE tasks SET goal_json=?,status=? WHERE id=?", (json.dumps(goal, ensure_ascii=False), "UNDERSTANDING", task_id))
-                    db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?)", (task_id, json.dumps(context, ensure_ascii=False)))
+                    db.execute("UPDATE tasks SET goal_json=?,status=? WHERE id=?", (persisted_json(goal), "UNDERSTANDING", task_id))
+                    db.execute("INSERT INTO task_context(task_id,context_json) VALUES(?,?)", (task_id, persisted_json(context)))
                 save_evidence(task_id, "static_analysis", "project_scanner",
                               "complete" if analysis["analysis_complete"] else "partial", analysis["summary"],
                               {"file_count": analysis["file_count"], "text_file_count": analysis["text_file_count"],
@@ -8489,8 +8494,8 @@ class Handler(BaseHTTPRequestHandler):
                             context["entrypoint"] = choice["path"]
                             break
                 with connect() as db:
-                    db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (json.dumps(context, ensure_ascii=False), task_id))
-                    db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (json.dumps(parse_goal(context["requirement_text"]), ensure_ascii=False), task_id))
+                    db.execute("UPDATE task_context SET context_json=? WHERE task_id=?", (persisted_json(context), task_id))
+                    db.execute("UPDATE tasks SET goal_json=? WHERE id=?", (persisted_json(parse_goal(context["requirement_text"])), task_id))
                 parsed_goal = normalize_optimization_spec(json.loads(task_row(task_id)["goal_json"]))
                 save_evidence(task_id, "optimization_goal", "goal_parser", "inferred",
                               "对话更新后重新解析目标；需再次由用户确认。",
