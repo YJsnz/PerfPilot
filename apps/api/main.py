@@ -1431,11 +1431,11 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
         if manifest_name == "requirements.txt":
             for line in content.splitlines():
                 if line.lstrip().startswith(("#", "-")): continue
-                match = re.match(r"\s*([A-Za-z0-9_.-]+)(?:\[[^]]+\])?\s*(===|==|~=|!=|<=|>=|<|>)?\s*([^;\s,]+)?", line)
+                match = re.match(r"\s*([A-Za-z0-9_.-]+)(?:\[[^]]+\])?\s*(.*?)(?:\s*;.*)?(?:\s+#.*)?$", line)
                 if not match: continue
-                name, operator, version = match.groups()
+                name, specifiers = match.groups()
                 declared_dependencies.add(name)
-                if operator and version:
+                for operator, version in re.findall(r"(===|==|~=|!=|<=|>=|<|>)\s*([^,\s]+)", specifiers):
                     version_constraints.append({"name": name.lower().replace("_", "-").replace(".", "-"),
                                                 "constraint": operator + version, "manifest": manifest})
         elif manifest_name == "package.json":
@@ -2274,10 +2274,72 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
     return analysis_hash
 
 
+def _numeric_version_tuple(value: str) -> tuple[int, int, int] | None:
+    """Parse a deliberately small numeric version subset; reject suffixes and unknown syntax."""
+    if not re.fullmatch(r"\d+(?:\.\d+){0,2}", value):
+        return None
+    parts = [int(part) for part in value.split(".")]
+    return tuple((parts + [0, 0, 0])[:3])  # type: ignore[return-value]
+
+
+def _version_constraint_hint(version: str, constraint: str, ecosystem: str) -> bool | None:
+    """Return a comparison hint only for common, explicitly supported numeric constraints."""
+    candidate = _numeric_version_tuple(version)
+    if candidate is None:
+        return None
+    constraint = constraint.strip()
+    if ecosystem == "python":
+        match = re.fullmatch(r"(===|==|~=|!=|<=|>=|<|>)\s*(\d+(?:\.\d+){0,2})", constraint)
+        if not match:
+            wildcard = re.fullmatch(r"==\s*(\d+(?:\.\d+)?)\.\*", constraint)
+            if wildcard:
+                prefix = tuple(int(part) for part in wildcard.group(1).split("."))
+                return candidate[:len(prefix)] == prefix
+            return None
+        operator, raw_target = match.groups()
+        target = _numeric_version_tuple(raw_target)
+        if target is None:
+            return None
+        if operator == "~=":
+            parts = raw_target.split(".")
+            upper = (target[0] + 1, 0, 0) if len(parts) == 2 else (target[0], target[1] + 1, 0)
+            return target <= candidate < upper
+    else:
+        if constraint.startswith(("^", "~")):
+            operator, raw_target = constraint[0], constraint[1:]
+            target = _numeric_version_tuple(raw_target)
+            if target is None:
+                return None
+            if operator == "^":
+                if target[0] > 0: upper = (target[0] + 1, 0, 0)
+                elif target[1] > 0: upper = (0, target[1] + 1, 0)
+                else: upper = (0, 0, target[2] + 1)
+            else:
+                upper = (target[0] + 1, 0, 0) if len(raw_target.split(".")) == 1 else (target[0], target[1] + 1, 0)
+            return target <= candidate < upper
+        wildcard = re.fullmatch(r"(?:=)?(\d+(?:\.\d+)?)\.[xX*]", constraint)
+        if wildcard:
+            prefix = tuple(int(part) for part in wildcard.group(1).split("."))
+            return candidate[:len(prefix)] == prefix
+        # npm ranges can be OR sets, tags, URLs, or compound expressions. Keep those unresolved.
+        match = re.fullmatch(r"(=|==|>=|>|<=|<)?\s*(\d+(?:\.\d+){0,2})", constraint)
+        if not match:
+            return None
+        operator, raw_target = match.groups()
+        operator = operator or "="
+        if operator == "==": operator = "="
+        target = _numeric_version_tuple(raw_target)
+        if target is None:
+            return None
+    return {"=": candidate == target, "===": candidate == target, "==": candidate == target,
+            "!=": candidate != target, ">": candidate > target, ">=": candidate >= target,
+            "<": candidate < target, "<=": candidate <= target}[operator]
+
+
 def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str, Any]) -> list[dict[str, str]]:
-    """Compare page version signals with exact project pins; never claim compatibility from a range or inference."""
+    """Compare page version signals against common declared ranges; results remain unverified hints."""
     aliases = {
-        "pytorch": {"torch", "torchvision", "torchaudio"},
+        "pytorch": {"torch"},
         "tensorflow": {"tensorflow", "tensorflow-cpu", "tensorflow-gpu"},
         "onnx runtime": {"onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"},
         "onnx": {"onnx"}, "numba": {"numba"}, "opencv": {"opencv-python", "opencv-python-headless"},
@@ -2288,7 +2350,12 @@ def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str
     if version_hint:
         versions.append(str(version_hint))
     pins = ((analysis.get("project_profile") or {}).get("dependencies") or {}).get("version_constraints") or []
-    normalized_pins = {str(pin.get("name", "")).lower(): str(pin.get("constraint", "")) for pin in pins if isinstance(pin, dict)}
+    normalized_pins: dict[str, list[tuple[str, str]]] = {}
+    for pin in pins:
+        if isinstance(pin, dict):
+            name = str(pin.get("name", "")).lower()
+            ecosystem = "npm" if Path(str(pin.get("manifest", ""))).name.lower() == "package.json" else "python"
+            normalized_pins.setdefault(name, []).append((str(pin.get("constraint", "")), ecosystem))
     results: list[dict[str, str]] = []
     for signal in versions[:16]:
         match = re.search(r"\b(Python|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", str(signal), re.IGNORECASE)
@@ -2296,18 +2363,20 @@ def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str
             continue
         technology, version = match.group(1).lower(), match.group(2)
         packages = aliases.get(technology, set())
-        constraints = [normalized_pins[name] for name in packages if name in normalized_pins]
-        exact = [(constraint[3:] if constraint.startswith("===") else constraint[2:])
-                 for constraint in constraints if constraint.startswith(("==", "===")) and not constraint.endswith(".*")]
-        if exact:
-            status = "pin_match_unverified" if version in exact else "pin_differs_unverified"
-            detail = f"项目精确锁定 {', '.join(sorted(set(exact)))}；网页版本线索 {version}，均未核验"
+        constraints = [(constraint, ecosystem) for name in packages for constraint, ecosystem in normalized_pins.get(name, [])]
+        comparisons = [(constraint, _version_constraint_hint(version, constraint, ecosystem)) for constraint, ecosystem in constraints]
+        resolved = [(constraint, matches) for constraint, matches in comparisons if matches is not None]
+        if resolved and len(resolved) == len(comparisons):
+            matched = all(matches for _, matches in resolved)
+            exact_only = all(constraint.startswith(("==", "===")) and not constraint.endswith(".*") for constraint, _ in resolved)
+            status = ("pin_match_unverified" if matched else "pin_differs_unverified") if exact_only else ("range_match_unverified" if matched else "range_differs_unverified")
+            detail = f"项目声明约束 {', '.join(sorted(set(constraint for constraint, _ in resolved)))}；网页版本线索 {version} {'落在' if matched else '不满足'}已解析约束，均未核验"
         elif constraints:
             status = "range_unresolved"
-            detail = f"项目约束 {', '.join(sorted(set(constraints)))}；无法仅凭网页版本线索判定适用性"
+            detail = f"项目约束 {', '.join(sorted(set(constraint for constraint, _ in constraints)))}；部分约束语法不在支持范围内，或无法仅凭网页版本线索判定"
         else:
             status = "no_project_pin"
-            detail = "项目未发现可匹配的精确依赖锁定；适用性未知"
+            detail = "项目未发现可匹配的依赖版本约束；适用性未知"
         results.append({"technology": match.group(1), "page_version": version, "status": status, "detail": detail})
     return results
 
