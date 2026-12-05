@@ -60,7 +60,7 @@ The target program supplies the latency samples. Runner validates the record and
 
 ## Generic I/O summary: `PERFPILOT_IO` v1
 
-Any measured command may emit one optional I/O summary line. Runner records it as auxiliary evidence; its absence or invalidity does not invalidate the primary metric.
+Any measured command may emit one I/O summary line. It can remain optional auxiliary evidence, be selected as a Pareto secondary objective, or be selected as the primary metric **I/O 请求吞吐（PERFPILOT_IO v1）**. As a primary metric, every formal baseline/candidate invocation must emit exactly one valid record; missing, duplicate, or invalid records fail that sample closed. When it is only auxiliary or secondary, missing data leaves the primary measurement available, but incomplete secondary samples prevent the experiment from entering a Pareto frontier requiring this metric.
 
 ```text
 PERFPILOT_IO={"schema_version":1,"read_bytes":1048576,"write_bytes":4096,"requests":120,"elapsed_ms":250.0,"phase_ms":{"read":40.0,"transform":150.0,"write":25.0},"cache_state":"warm"}
