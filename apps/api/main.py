@@ -2288,6 +2288,18 @@ def _version_constraint_hint(version: str, constraint: str, ecosystem: str) -> b
     if candidate is None:
         return None
     constraint = constraint.strip()
+    if ecosystem != "python" and re.search(r"\s|,|\|\|", constraint):
+        alternatives = re.split(r"\s*\|\|\s*", constraint)
+        evaluated: list[bool] = []
+        for alternative in alternatives:
+            terms = [term for term in re.split(r"[\s,]+", alternative.strip()) if term]
+            if not terms:
+                return None
+            term_results = [_version_constraint_hint(version, term, "npm") for term in terms]
+            if any(result is None for result in term_results):
+                return None
+            evaluated.append(all(term_results))
+        return any(evaluated)
     if ecosystem == "python":
         match = re.fullmatch(r"(===|==|~=|!=|<=|>=|<|>)\s*(\d+(?:\.\d+){0,2})", constraint)
         if not match:
@@ -2321,7 +2333,7 @@ def _version_constraint_hint(version: str, constraint: str, ecosystem: str) -> b
         if wildcard:
             prefix = tuple(int(part) for part in wildcard.group(1).split("."))
             return candidate[:len(prefix)] == prefix
-        # npm ranges can be OR sets, tags, URLs, or compound expressions. Keep those unresolved.
+        # npm tags, URLs, hyphen ranges, and prerelease forms remain unresolved.
         match = re.fullmatch(r"(=|==|>=|>|<=|<)?\s*(\d+(?:\.\d+){0,2})", constraint)
         if not match:
             return None

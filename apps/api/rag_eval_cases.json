@@ -129,6 +129,12 @@
       "expected_status": "range_differs_unverified"
     },
     {
+      "id": "npm-or-range-matches-one-declared-alternative",
+      "metadata": {"technology_versions": ["ONNX 2.2.0"]},
+      "version_constraints": [{"name": "onnx", "constraint": "^1.16.0 || ^2.1.0", "manifest": "package.json"}],
+      "expected_status": "range_match_unverified"
+    },
+    {
       "id": "missing-pin-remains-unknown",
       "metadata": {"technology_versions": ["PyTorch 2.6.0"]},
       "version_constraints": [],
