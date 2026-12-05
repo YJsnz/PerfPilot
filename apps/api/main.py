@@ -2834,6 +2834,28 @@ def candidate_root(task_id: str) -> Path:
     return root
 
 
+def candidate_versions_root(task_id: str) -> Path:
+    root = (CANDIDATES / f"{task_id}-versions").resolve()
+    if not root.is_relative_to(CANDIDATES.resolve()): raise ValueError("invalid_candidate_versions_path")
+    return root
+
+
+def candidate_version_proposal(state: dict[str, Any], selection: dict[str, Any]) -> dict[str, Any] | None:
+    experiment_id = selection.get("experiment_id")
+    for iteration in state.get("iterations", []):
+        if iteration.get("experiment_id") != experiment_id or iteration.get("status") not in {"best", "superseded"}:
+            continue
+        unified_diff = iteration.get("unified_diff")
+        if not isinstance(unified_diff, str) or not unified_diff.strip(): return None
+        proposal = {"title": iteration.get("title") or "候选版本",
+                    "summary": iteration.get("summary") or "已验证的候选版本。",
+                    "changed_files": iteration.get("changed_files") or [],
+                    "unified_diff": unified_diff}
+        if iteration.get("technique"): proposal["technique"] = iteration["technique"]
+        return proposal
+    return None
+
+
 def ffmpeg_executable() -> str | None:
     configured = os.environ.get("FFMPEG_BINARY", "").strip()
     if configured and Path(configured).is_file(): return str(Path(configured).resolve())
@@ -6188,18 +6210,162 @@ def write_optimization_state(task_id: str, state: dict[str, Any]) -> None:
                    (task_id, json.dumps(state, ensure_ascii=False), state["updated_at"]))
 
 
-def promote_optimizer_candidate(task_id: str, trial_root: Path) -> Path:
+def archive_active_optimizer_candidate(task_id: str, state: dict[str, Any],
+                                      _proposal: dict[str, Any] | None) -> dict[str, Any] | None:
+    active_root = candidate_root(task_id)
+    selection = state.get("current_best_selection")
+    if not active_root.is_dir() or not isinstance(selection, dict) or selection.get("source") != "candidate":
+        return None
+    active_record = state.get("active_candidate_version") or {}
+    version_id = active_record.get("version_id")
+    if not isinstance(version_id, str) or not re.fullmatch(r"[0-9a-f]{32}", version_id):
+        version_id = uuid.uuid4().hex
+    versions_root = candidate_versions_root(task_id)
+    versions_root.mkdir(parents=True, exist_ok=True)
+    archived_root = (versions_root / version_id).resolve()
+    if not archived_root.is_relative_to(versions_root) or archived_root.exists():
+        version_id = uuid.uuid4().hex
+        archived_root = versions_root / version_id
+    active_root.replace(archived_root)
+    record = {"version_id": version_id, "selection": selection, "archived_at": now()}
+    versions = state.setdefault("candidate_versions", [])
+    versions.append(record)
+    for iteration in state.get("iterations", []):
+        if iteration.get("experiment_id") == selection.get("experiment_id"):
+            iteration["candidate_version_id"] = version_id
+            break
+    state["active_candidate_version"] = None
+    return record
+
+
+def activate_optimizer_candidate_version(task_id: str, state: dict[str, Any],
+                                         selection: dict[str, Any],
+                                         version_id: str) -> None:
+    state["active_candidate_version"] = {"version_id": version_id, "selection": selection}
+    for iteration in state.get("iterations", []):
+        if iteration.get("experiment_id") == selection.get("experiment_id"):
+            iteration["candidate_version_id"] = version_id
+            break
+
+
+def promote_optimizer_candidate(task_id: str, trial_root: Path, state: dict[str, Any],
+                                previous_proposal: dict[str, Any] | None) -> Path:
     destination = candidate_root(task_id)
     backup = CANDIDATES / f"{task_id}-best-backup-{uuid.uuid4().hex}"
+    archived = archive_active_optimizer_candidate(task_id, state, previous_proposal) if destination.exists() else None
     if destination.exists():
-        destination.replace(backup)
+        if archived is None:
+            destination.replace(backup)
     try:
         trial_root.replace(destination)
     except OSError:
-        if backup.exists() and not destination.exists(): backup.replace(destination)
+        if archived:
+            archived_path = candidate_versions_root(task_id) / archived["version_id"]
+            if archived_path.exists() and not destination.exists(): archived_path.replace(destination)
+            state["candidate_versions"].remove(archived)
+            state["active_candidate_version"] = {"version_id": archived["version_id"],
+                                                 "selection": archived["selection"]}
+            for iteration in state.get("iterations", []):
+                if iteration.get("candidate_version_id") == archived["version_id"]:
+                    iteration.pop("candidate_version_id", None)
+                    iteration["status"] = "best"
+        elif backup.exists() and not destination.exists():
+            backup.replace(destination)
         raise
     if backup.exists(): shutil.rmtree(backup, ignore_errors=True)
     return destination
+
+
+def select_optimizer_candidate_version(task_id: str, version_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", version_id):
+        raise ValueError("invalid_candidate_version_id")
+    task = task_row(task_id)
+    if not task: raise ValueError("task_not_found")
+    state = read_optimization_state(task_id)
+    if not state: raise ValueError("optimization_history_not_found")
+    if state.get("status") in {"queued", "running", "pausing", "paused"}:
+        raise ValueError("optimization_active")
+    versions = state.get("candidate_versions")
+    if not isinstance(versions, list): raise ValueError("candidate_version_not_found")
+    target = next((item for item in versions if isinstance(item, dict) and item.get("version_id") == version_id), None)
+    if not target or not isinstance(target.get("selection"), dict):
+        raise ValueError("candidate_version_not_found")
+    selected_selection = target["selection"]
+    selected_proposal = candidate_version_proposal(state, selected_selection)
+    if not selected_proposal: raise ValueError("candidate_version_proposal_missing")
+    versions_root = candidate_versions_root(task_id)
+    archived_root = (versions_root / version_id).resolve()
+    if not archived_root.is_relative_to(versions_root) or not archived_root.is_dir():
+        raise ValueError("candidate_version_snapshot_missing")
+    active_root = candidate_root(task_id)
+    swap_root = CANDIDATES / f"{task_id}-version-swap-{uuid.uuid4().hex}"
+    active_record = state.get("active_candidate_version")
+    if active_root.exists(): active_root.replace(swap_root)
+    try:
+        archived_root.replace(active_root)
+    except OSError:
+        if swap_root.exists() and not active_root.exists(): swap_root.replace(active_root)
+        raise
+    new_versions = [item for item in versions if item is not target]
+    discarded_active_snapshot: Path | None = None
+    previous_active_archive: Path | None = None
+    if swap_root.exists():
+        old_id = active_record.get("version_id") if isinstance(active_record, dict) else None
+        if not isinstance(old_id, str) or not re.fullmatch(r"[0-9a-f]{32}", old_id) or old_id == version_id:
+            old_id = uuid.uuid4().hex
+        versions_root.mkdir(parents=True, exist_ok=True)
+        old_archive = versions_root / old_id
+        if old_archive.exists(): old_id = uuid.uuid4().hex; old_archive = versions_root / old_id
+        try:
+            swap_root.replace(old_archive)
+        except OSError:
+            active_root.replace(archived_root)
+            swap_root.replace(active_root)
+            raise
+        previous_active_archive = old_archive
+        old_selection = active_record.get("selection") if isinstance(active_record, dict) else None
+        if not isinstance(old_selection, dict): old_selection = state.get("current_best_selection")
+        if isinstance(old_selection, dict) and old_selection.get("source") == "candidate":
+            new_versions.append({"version_id": old_id, "selection": old_selection, "archived_at": now()})
+            for iteration in state.get("iterations", []):
+                if iteration.get("experiment_id") == old_selection.get("experiment_id"):
+                    iteration["candidate_version_id"] = old_id
+                    break
+        else:
+            discarded_active_snapshot = old_archive
+    state["candidate_versions"] = new_versions
+    state["current_best_selection"] = selected_selection
+    state["best_median"] = selected_selection.get("value")
+    state["best_improvement_percent"] = selected_selection.get("improvement_percent")
+    activate_optimizer_candidate_version(task_id, state, selected_selection, version_id)
+    for iteration in state.get("iterations", []):
+        if iteration.get("experiment_id") == selected_selection.get("experiment_id"):
+            iteration["status"] = "best"
+        elif iteration.get("status") == "best":
+            iteration["status"] = "superseded"
+    try:
+        with connect() as db:
+            db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) "
+                       "ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
+                       (task_id, json.dumps(selected_proposal, ensure_ascii=False), "applied", now()))
+            cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
+            if cancel_event and cancel_event.is_set(): state["cancel_requested"] = True
+            state["updated_at"] = now()
+            db.execute("INSERT INTO optimization_states(task_id,state_json,updated_at) VALUES(?,?,?) "
+                       "ON CONFLICT(task_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at",
+                       (task_id, json.dumps(state, ensure_ascii=False), state["updated_at"]))
+    except Exception:
+        if active_root.exists() and not archived_root.exists(): active_root.replace(archived_root)
+        if previous_active_archive and previous_active_archive.exists() and not active_root.exists():
+            previous_active_archive.replace(active_root)
+        raise
+    if discarded_active_snapshot and discarded_active_snapshot.exists():
+        shutil.rmtree(discarded_active_snapshot, ignore_errors=True)
+    emit(task_id, "candidate_version_selected", {"experiment_id": selected_selection.get("experiment_id"),
+                                                    "iteration": selected_selection.get("iteration"),
+                                                    "changed_files": selected_selection.get("changed_files", []),
+                                                    "summary": "已切换 PerfPilot 隔离工作区中的候选版本；原始项目目录未修改。"})
+    return {"optimization": state, "proposal": selected_proposal, "status": "applied"}
 
 
 def apply_trial_patch(source_root: Path, trial_root: Path, unified_diff: str) -> dict[str, Any]:
@@ -6579,7 +6745,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                          "detail": str((measured.get("sample_summary") or {}).get("count", 0)) + " 个有效样本"},
                         {"step": "正确性门槛", "tool": "verify_correctness", "status": measured.get("correctness_status", "NOT_RUN"),
                          "detail": "候选输出与确认标准的比较结果"}],
-                    "changed_files": (starting_proposal or {}).get("changed_files", [])}
+                    "changed_files": (starting_proposal or {}).get("changed_files", []),
+                    "unified_diff": (starting_proposal or {}).get("unified_diff", ""),
+                    "technique": (starting_proposal or {}).get("technique")}
             if constraint_violation:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留基线版本。"
             elif environment_drift:
@@ -6594,12 +6762,20 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 best_proposal = starting_proposal
                 current_improvement = objective_improvement_percent(float(baseline["median"]), best_median,
                                                                      config.get("objective", "minimize"))
+                selection = current_best_selection(
+                    "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
+                    config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
+                    current_iteration, (starting_proposal or {}).get("changed_files", []))
                 state.update(best_median=best_median,
                              best_improvement_percent=round(current_improvement or 0.0, 3),
-                             current_best_selection=current_best_selection(
-                                 "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
-                                 config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
-                                 current_iteration, (starting_proposal or {}).get("changed_files", [])))
+                             current_best_selection=selection)
+                active_version = state.get("active_candidate_version")
+                active_selection = active_version.get("selection") if isinstance(active_version, dict) else None
+                version_id = (active_version.get("version_id") if isinstance(active_version, dict)
+                              and isinstance(active_selection, dict)
+                              and active_selection.get("experiment_id") == measured["experiment_id"]
+                              else uuid.uuid4().hex)
+                activate_optimizer_candidate_version(task_id, state, selection, version_id)
             else:
                 shutil.rmtree(best_root_path, ignore_errors=True)
                 with connect() as db: db.execute("UPDATE patch_proposals SET status=? WHERE task_id=?", ("proposed", task_id))
@@ -6789,19 +6965,21 @@ def autonomous_optimization_worker(task_id: str) -> None:
             if accepted:
                 for previous in state["iterations"][:-1]:
                     if previous.get("status") == "best": previous["status"] = "superseded"
-                best_root = promote_optimizer_candidate(task_id, trial_root)
+                best_root = promote_optimizer_candidate(task_id, trial_root, state, best_proposal)
                 best_median = float(measured["median"])
                 best_fingerprints = measured["output_fingerprints"]
                 best_proposal = proposal
                 no_improvement = 0
                 current_improvement = objective_improvement_percent(float(baseline["median"]), best_median,
                                                                      config.get("objective", "minimize"))
+                selection = current_best_selection(
+                    "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
+                    config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
+                    current_iteration, changed_files)
                 state.update(best_median=best_median,
                              best_improvement_percent=round(current_improvement or 0.0, 3),
-                             current_best_selection=current_best_selection(
-                                 "candidate", measured["experiment_id"], best_median, float(baseline["median"]),
-                                 config.get("objective", "minimize"), current_improvement, measured["constraint_status"],
-                                 current_iteration, changed_files))
+                             current_best_selection=selection)
+                activate_optimizer_candidate_version(task_id, state, selection, uuid.uuid4().hex)
                 with connect() as db:
                     db.execute("INSERT INTO patch_proposals(task_id,proposal_json,status,created_at) VALUES(?,?,?,?) "
                                "ON CONFLICT(task_id) DO UPDATE SET proposal_json=excluded.proposal_json,status=excluded.status,created_at=excluded.created_at",
@@ -7320,6 +7498,8 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in task_ids:
                     candidate = candidate_root(task_id)
                     if candidate.exists(): shutil.rmtree(candidate)
+                    candidate_versions = candidate_versions_root(task_id)
+                    if candidate_versions.exists(): shutil.rmtree(candidate_versions)
                     preview = (TASK_PREVIEWS / task_id).resolve()
                     if preview.is_relative_to(TASK_PREVIEWS.resolve()) and preview.exists(): shutil.rmtree(preview)
                 if task_ids:
@@ -7917,6 +8097,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(status, {"error": str(exc)})
                 output_errors = validate_tool_output("rollback_candidate_patch", result)
                 if output_errors: return self.reply(502, {"error": "tool_output_contract_violation", "tool_id": "rollback_candidate_patch", "details": output_errors})
+                return self.reply(200, result)
+            match = re.fullmatch(r"/api/tasks/([\w-]+)/optimization/select-version", path)
+            if match:
+                task_id = match.group(1)
+                version_id = data.get("version_id")
+                if not isinstance(version_id, str) or not re.fullmatch(r"[0-9a-f]{32}", version_id):
+                    return self.reply(400, {"error": "invalid_candidate_version_id"})
+                try:
+                    result = run_task_operation(task_id,
+                                                lambda: select_optimizer_candidate_version(task_id, version_id),
+                                                "select_candidate_version")
+                except ValueError as exc:
+                    status = 404 if str(exc) in {"task_not_found", "optimization_history_not_found", "candidate_version_not_found", "candidate_version_snapshot_missing"} else 409
+                    return self.reply(status, {"error": str(exc)})
                 return self.reply(200, result)
             if path == "/api/settings":
                 model = str(data.get("model", DEEPSEEK_MODEL)).strip()

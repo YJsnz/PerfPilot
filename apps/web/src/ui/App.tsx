@@ -977,6 +977,21 @@ export default function App() {
     } catch (e) { setError(String(e)) } finally { setPatchBusy(false) }
   }
 
+  async function selectCandidateVersion(versionId: string) {
+    if (!task || patchBusy || runnerBusy) return
+    setPatchBusy(true); setError('')
+    try {
+      const result = await api(`/tasks/${task.id}/optimization/select-version`, {
+        method: 'POST', body: JSON.stringify({ version_id: versionId })
+      })
+      setOptimization(result.optimization)
+      setPatchProposal(result.proposal || null)
+      setPatchStatus(result.status || 'applied')
+      setRunResult(null)
+      const log = await api(`/tasks/${task.id}/events`); setEvents(log.events)
+    } catch (e) { setError(String(e)) } finally { setPatchBusy(false) }
+  }
+
   async function profileCpu() {
     if (!task || !configSaved || !executionApproved || runnerBusy) return
     setRunnerBusy(true); setError('')
@@ -1322,7 +1337,7 @@ export default function App() {
           runnerBusy={runnerBusy} onStartOptimization={() => void startAutonomousOptimization(activeRail === 'CUDA 优化台' ? 'gpu' : undefined)} onCancelOptimization={() => void cancelAutonomousOptimization()}
           onPauseOptimization={() => void controlAutonomousOptimization('pause')} onResumeOptimization={() => void controlAutonomousOptimization('resume')}
           onSaveConfig={() => void saveRunConfig()} onGeneratePatch={() => void generateCandidatePatch()}
-          onRollback={() => void rollbackCandidatePatch()} onExport={() => void downloadTaskReport()}
+          onRollback={() => void rollbackCandidatePatch()} onSelectCandidateVersion={versionId => void selectCandidateVersion(versionId)} onExport={() => void downloadTaskReport()}
           onExportProject={() => void downloadOptimizedProject()} exportProjectBusy={projectExportBusy} exportProjectMessage={projectExportMessage}
           visionPreviewAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionMetricsAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionPreviewUrl={visionPreviewUrl}
           visionPreviewBusy={visionPreviewBusy} visionPreviewMessage={visionPreviewMessage} onRunVisionPreview={() => void runVisionPreview()}
