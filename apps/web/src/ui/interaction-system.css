@@ -45,3 +45,20 @@
 @media (prefers-reduced-motion: reduce) {
   :where(button, [role='button'], input, textarea, select) { scroll-behavior: auto; }
 }
+
+@media (max-width: 600px) {
+  /* On phones, keep the conversation usable; project selection stays in its composer. */
+  .start-mode .sidebar, .agent-mode .sidebar { display: none; }
+  .start-mode .main-area, .agent-mode .main-area { flex: 0 0 calc(100vw - 46px); width: calc(100vw - 46px); max-width: calc(100vw - 46px); margin-left: 46px !important; overflow-x: hidden; }
+  .start-mode .page-content, .agent-mode .page-content { width: 100%; min-width: 0; box-sizing: border-box; }
+  .start-mode .chat-home, .start-mode .chat-home > * { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+  .start-mode .chat-home { flex: 0 1 auto; align-self: stretch; margin-inline: 0; }
+  .start-mode .chat-home h1 { display: block; width: 100%; margin-inline: auto; font-size: clamp(21px, 6.2vw, 27px); letter-spacing: -.04em; white-space: normal; overflow-wrap: anywhere; word-break: break-word; text-wrap: balance; }
+  .start-mode .page-content { padding-inline: 14px; }
+  .agent-mode .page-content { padding-inline: 10px; }
+  .start-mode .chat-home, .start-mode .chat-compose, .start-mode .chat-compose-footer,
+  .start-mode .chat-context, .start-mode .chat-intro { width: 100%; min-width: 0; }
+  .start-mode .local-note { min-width: 0; white-space: normal; }
+  .start-mode .context-divider { display: none; }
+  .start-mode .error-banner span { min-width: 0; overflow-wrap: anywhere; }
+}
