@@ -108,6 +108,27 @@
       "expected_status": "range_unresolved"
     },
     {
+      "id": "python-comparator-range-match-is-unverified",
+      "metadata": {"technology_versions": ["OpenCV 4.13.1"]},
+      "version_constraints": [
+        {"name": "opencv-python", "constraint": ">=4.12", "manifest": "requirements.txt"},
+        {"name": "opencv-python", "constraint": "<5", "manifest": "requirements.txt"}
+      ],
+      "expected_status": "range_match_unverified"
+    },
+    {
+      "id": "python-compatible-release-range-match-is-unverified",
+      "metadata": {"technology_versions": ["NumPy 2.3.1"]},
+      "version_constraints": [{"name": "numpy", "constraint": "~=2.2", "manifest": "requirements.txt"}],
+      "expected_status": "range_match_unverified"
+    },
+    {
+      "id": "npm-caret-range-mismatch-is-not-proof",
+      "metadata": {"technology_versions": ["ONNX 2.0.0"]},
+      "version_constraints": [{"name": "onnx", "constraint": "^1.16.0", "manifest": "package.json"}],
+      "expected_status": "range_differs_unverified"
+    },
+    {
       "id": "missing-pin-remains-unknown",
       "metadata": {"technology_versions": ["PyTorch 2.6.0"]},
       "version_constraints": [],
