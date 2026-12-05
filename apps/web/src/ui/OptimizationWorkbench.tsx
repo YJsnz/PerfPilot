@@ -264,6 +264,12 @@ export default function OptimizationWorkbench(props: Props) {
     ? [...new Set(backendEvidence.samples.flatMap((sample: any) => Array.isArray(sample.session_providers) ? sample.session_providers : []))].join(', ')
     : ''
   const renderToolReadiness = (readiness?: DiagnosticToolReadiness) => readiness && <div className="optimizer-diagnosis-tools"><div><small>本机工具探测</small><span className={`readiness-${readiness.status}`}>{readiness.status === 'ready' ? '候选工具齐备' : readiness.status === 'partial' ? '部分工具可用' : '工具尚不可用'} · {readiness.available_count}/{readiness.required_count}</span></div><ul>{readiness.tools.map(tool => <li key={tool.id} className={tool.available ? 'available' : 'unavailable'}><b>{diagnosticToolLabels[tool.id] || tool.id}</b><span>{tool.available ? '本机已检测到' : tool.unavailable_reason || '本机未检测到'}</span></li>)}</ul><p>{readiness.note}</p></div>
+  const renderToolReadinessSummary = (readiness?: DiagnosticToolReadiness) => readiness && <div className={`optimizer-alternative-readiness readiness-${readiness.status}`} aria-label="该诊断方向的本机工具探测">
+    <b>本机工具 {readiness.available_count}/{readiness.required_count}</b>
+    <span>{readiness.status === 'ready' ? '候选工具齐备' : readiness.status === 'partial' ? '部分可用' : '不可用'}</span>
+    {readiness.tools.some(tool => !tool.available) && <small>缺少：{readiness.tools.filter(tool => !tool.available).map(tool => `${diagnosticToolLabels[tool.id] || tool.id}（${tool.unavailable_reason || '未检测到'}）`).join(' · ')}</small>}
+    <small>仅代表主机探测状态</small>
+  </div>
   const sampleDomains = new Map<string, { min: number; max: number; span: number }>()
   samplesByMetric.forEach((values, metricKey) => {
     const rawMin = Math.min(...values)
@@ -375,7 +381,11 @@ export default function OptimizationWorkbench(props: Props) {
               <div><small>风险与反证信号</small><ul>{[...props.diagnostics.primary_hypothesis.risks, ...props.diagnostics.primary_hypothesis.falsifiers].slice(0, 4).map((item, index) => <li key={`r-${index}`}>{item}</li>)}</ul></div>
             </div>
           </article>
-          {props.diagnostics.hypotheses.length > 1 && <details className="optimizer-diagnosis-alternatives"><summary>查看其他待验证方向（{props.diagnostics.hypotheses.length - 1}）</summary><div>{props.diagnostics.hypotheses.slice(1).map(item => <article key={item.category}><b>{item.title}</b><span>{item.confidence} 置信度 · {item.evidence_level}</span><p>{item.evidence.slice(0, 2).join(' · ')}</p><details><summary>方向详情、验证与工具</summary><div className="optimizer-alternative-facts"><section><small>预期收益 · 待验证</small><p>{item.expected_benefit}</p></section><section><small>工程成本</small><p>{item.engineering_cost}</p></section><section><small>验证与前置条件</small><ul>{[...item.validation, ...item.prerequisites].slice(0, 5).map((value, index) => <li key={`alt-v-${index}`}>{value}</li>)}</ul></section><section><small>风险与反证</small><ul>{[...item.risks, ...item.falsifiers].slice(0, 5).map((value, index) => <li key={`alt-r-${index}`}>{value}</li>)}</ul></section></div>{renderToolReadiness(item.tool_readiness)}</details></article>)}</div></details>}
+          {props.diagnostics.hypotheses.length > 1 && <details className="optimizer-diagnosis-alternatives"><summary>查看其他待验证方向（{props.diagnostics.hypotheses.length - 1}）</summary><div>{props.diagnostics.hypotheses.slice(1).map(item => <article key={item.category}>
+            <b>{item.title}</b><span>{item.confidence} 置信度 · {item.evidence_level}</span><p>{item.evidence.slice(0, 2).join(' · ')}</p>
+            {renderToolReadinessSummary(item.tool_readiness)}
+            <details><summary>方向详情、验证与工具</summary><div className="optimizer-alternative-facts"><section><small>预期收益 · 待验证</small><p>{item.expected_benefit}</p></section><section><small>工程成本</small><p>{item.engineering_cost}</p></section><section><small>验证与前置条件</small><ul>{[...item.validation, ...item.prerequisites].slice(0, 5).map((value, index) => <li key={`alt-v-${index}`}>{value}</li>)}</ul></section><section><small>风险与反证</small><ul>{[...item.risks, ...item.falsifiers].slice(0, 5).map((value, index) => <li key={`alt-r-${index}`}>{value}</li>)}</ul></section></div>{renderToolReadiness(item.tool_readiness)}</details>
+          </article>)}</div></details>}
         </section>}
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">
