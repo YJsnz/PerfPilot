@@ -50,8 +50,8 @@ type Props = {
   knowledgeBusy: boolean
   knowledgeMessage: string
   onSearchKnowledge: () => void
-  runMetric: 'total_runtime_ms' | 'startup_time_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'
-  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'startup_time_ms' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>>
+  runMetric: 'total_runtime_ms' | 'startup_time_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'
+  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'startup_time_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>>
   runMetricLabel: string
   setRunMetricLabel: Dispatch<SetStateAction<string>>
   readinessMarker: string
@@ -114,7 +114,7 @@ const stages: Record<string, string> = {
   complete: '迭代完成', failed: '需要处理'
 }
 
-function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' ? ' ms' : unit ? ` ${unit}` : label ? ` ${label}` : ''}` }
+function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' ? ' ms' : unit ? ` ${unit}` : kind === 'throughput' ? ' items/s' : label ? ` ${label}` : ''}` }
 function metricStatus(status?: string) { return status === 'measured' ? '已测量' : status === 'inferred' ? '推断' : status === 'unavailable' ? '不可用' : status === 'inconclusive' ? '指标语义未验证' : status || '状态未知' }
 function diffCounts(diff = '') {
   const lines = diff.split('\n')
@@ -373,7 +373,7 @@ export default function OptimizationWorkbench(props: Props) {
         </section>}
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">
-            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'startup_time_ms' || optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' ? (optimization.metric_label || '程序输出指标') : '端到端中位数'}</span>
+            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'startup_time_ms' || optimization?.metric === 'throughput' || optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' ? (optimization.metric_label || (optimization.metric === 'throughput' ? '吞吐量' : '程序输出指标')) : '端到端中位数'}</span>
             <strong>{metric(best ?? baseline, optimization?.metric, optimization?.metric_label)}</strong>
             <small>{optimization?.best_improvement_percent ? `较基线改善 ${optimization.best_improvement_percent.toFixed(2)}%` : '基线已记录，等待更快且正确的候选'}</small>
             {optimization?.current_best_selection && <small className="optimizer-best-reason">依据：{optimization.current_best_selection.reason} · {optimization.current_best_selection.source === 'baseline' ? '基线版本' : `第 ${optimization.current_best_selection.iteration || '—'} 轮候选`}</small>}
@@ -516,8 +516,9 @@ export default function OptimizationWorkbench(props: Props) {
 
         <details id="optimizer-run-config" className="optimizer-config-card">
           <summary><span><GitBranch size={15}/>运行配置</span><small>Agent 自动推断 · 可调整</small></summary>
-          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'startup_time_ms' ? '启动至就绪时间（ms）' : next === 'peak_memory_mb' ? '进程峰值 RSS' : next === 'vision_fps' ? '视觉项目 FPS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="startup_time_ms">启动到就绪时间（毫秒）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标</option>{props.visionMetricsAvailable && <option value="vision_fps">内置视觉项目 FPS（需验证帧数标记）</option>}</select></label><label>优化方向<select value={props.runObjective} onChange={event => setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
+          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'startup_time_ms' ? '启动至就绪时间（ms）' : next === 'throughput' ? '吞吐量（items/s）' : next === 'peak_memory_mb' ? '进程峰值 RSS' : next === 'vision_fps' ? '视觉项目 FPS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="startup_time_ms">启动到就绪时间（毫秒）</option><option value="throughput">通用吞吐量（items/s）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标（语义未验证）</option>{props.visionMetricsAvailable && <option value="vision_fps">内置视觉项目 FPS（需验证帧数标记）</option>}</select></label><label>优化方向<select value={props.runObjective} onChange={event => setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
           {props.runMetric === 'startup_time_ms' && <><label>程序就绪标记<input value={props.readinessMarker} maxLength={256} onChange={event => props.setReadinessMarker(event.target.value)} placeholder="例如 READY" aria-describedby="startup-marker-help"/></label><small id="startup-marker-help" className="optimizer-hint">程序启动完成时需将该固定文本写入标准输出并及时 flush。Runner 从启动进程计时，到首次读到标记为止；未出现标记的样本不计入结果。</small></>}
+          {props.runMetric === 'throughput' && <><label>指标名称<input value={props.runMetricLabel} onChange={event => props.setRunMetricLabel(event.target.value)} placeholder="例如 frames/s、requests/s"/></label><small className="optimizer-hint">每次基线和候选运行都必须向标准输出写出且只写一行：PERFPILOT_THROUGHPUT={'{"schema_version":1,"items":N,"elapsed_ms":T}'}。items 为完成的工作量，elapsed_ms 为完成这批工作所用的正数毫秒；Runner 按 items ÷ 秒换算。该值由目标程序自报，Runner 校验格式和范围，但不能独立证明其计时范围真实、两版本工作量等价。</small></>}
           {props.runMetric === 'stdout_numeric' && <label>指标名称与单位<input value={props.runMetricLabel} onChange={event => props.setRunMetricLabel(event.target.value)} placeholder="例如 FPS、内存峰值 MB、吞吐量"/></label>}
           {props.runMetric === 'stdout_numeric' && <small className="optimizer-hint">Runner 会把程序标准输出最后一行解析为数字，并按上方方向比较。请确保两种命令输出同一指标。</small>}
           {props.runMetric === 'vision_fps' && <small className="optimizer-hint">仅内置 ONNX 视频视觉项目支持；Runner 会校验 PASS 帧数标记和正 FPS 输出，并按 FPS 比较。</small>}
