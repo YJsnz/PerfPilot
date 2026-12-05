@@ -135,6 +135,24 @@
       "expected_status": "range_match_unverified"
     },
     {
+      "id": "python-runtime-range-is-compared",
+      "metadata": {"technology_versions": ["Python 3.12.2"]},
+      "version_constraints": [
+        {"name": "python", "constraint": ">=3.10", "manifest": "pyproject.toml"},
+        {"name": "python", "constraint": "<4", "manifest": "pyproject.toml"}
+      ],
+      "expected_status": "range_match_unverified"
+    },
+    {
+      "id": "node-engine-range-is-compared",
+      "metadata": {"technology_versions": ["Node.js 24.0.0"]},
+      "version_constraints": [
+        {"name": "node", "constraint": ">=20.0.0", "manifest": "package.json"},
+        {"name": "node", "constraint": "<23.0.0", "manifest": "package.json"}
+      ],
+      "expected_status": "range_differs_unverified"
+    },
+    {
       "id": "missing-pin-remains-unknown",
       "metadata": {"technology_versions": ["PyTorch 2.6.0"]},
       "version_constraints": [],

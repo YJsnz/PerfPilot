@@ -1449,7 +1449,25 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
                             if isinstance(constraint, str):
                                 version_constraints.append({"name": str(name).lower().replace("_", "-").replace(".", "-"),
                                                             "constraint": constraint, "manifest": manifest})
+                    engines = package.get("engines", {}) if isinstance(package.get("engines"), dict) else {}
+                    for runtime in ("node", "npm"):
+                        constraint = engines.get(runtime)
+                        if isinstance(constraint, str):
+                            declared_dependencies.add(runtime)
+                            version_constraints.append({"name": runtime, "constraint": constraint, "manifest": manifest})
             except json.JSONDecodeError: pass
+        elif manifest_name in {"pyproject.toml", "setup.cfg", "setup.py"}:
+            runtime_constraints: list[str] = []
+            if manifest_name == "pyproject.toml":
+                runtime_constraints.extend(re.findall(r'''(?mi)^\s*requires-python\s*=\s*["']([^"']+)["']''', content))
+            elif manifest_name == "setup.cfg":
+                runtime_constraints.extend(re.findall(r"(?mi)^\s*python_requires\s*=\s*([^\s#]+)", content))
+            else:
+                runtime_constraints.extend(re.findall(r'''(?i)python_requires\s*=\s*["']([^"']+)["']''', content))
+            for runtime_constraint in runtime_constraints:
+                declared_dependencies.add("python")
+                for operator, version in re.findall(r"(===|==|~=|!=|<=|>=|<|>)\s*(\d+(?:\.\d+){0,2}(?:\.\*)?)", runtime_constraint):
+                    version_constraints.append({"name": "python", "constraint": operator + version, "manifest": manifest})
         else:
             declared_dependencies.update(match.group(1) for match in re.finditer(r"^\s*([A-Za-z][A-Za-z0-9_.-]+)\s*(?:=|[<>!~])", content, re.MULTILINE))
     model_files = [path for path in inventory if Path(path).suffix.lower() in {".onnx", ".pt", ".pth", ".engine", ".plan", ".safetensors"}]
@@ -2351,6 +2369,7 @@ def _version_constraint_hint(version: str, constraint: str, ecosystem: str) -> b
 def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str, Any]) -> list[dict[str, str]]:
     """Compare page version signals against common declared ranges; results remain unverified hints."""
     aliases = {
+        "python": {"python"}, "node": {"node"}, "node.js": {"node"}, "npm": {"npm"},
         "pytorch": {"torch"},
         "tensorflow": {"tensorflow", "tensorflow-cpu", "tensorflow-gpu"},
         "onnx runtime": {"onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"},
@@ -2370,7 +2389,7 @@ def knowledge_version_applicability(metadata: dict[str, Any], analysis: dict[str
             normalized_pins.setdefault(name, []).append((str(pin.get("constraint", "")), ecosystem))
     results: list[dict[str, str]] = []
     for signal in versions[:16]:
-        match = re.search(r"\b(Python|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", str(signal), re.IGNORECASE)
+        match = re.search(r"\b(Python|Node(?:\.js)?|npm|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", str(signal), re.IGNORECASE)
         if not match:
             continue
         technology, version = match.group(1).lower(), match.group(2)
