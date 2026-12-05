@@ -67,6 +67,7 @@ MAX_OPTIMIZATION_MEASUREMENTS = 200
 MAX_PROJECT_BYTES = 250 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
+MAX_TOOL_PAYLOAD_BYTES = MAX_ANALYSIS_BYTES
 MAX_PATCH_CHANGED_LINES = 400
 MAX_PATCH_SOURCE_BYTES = 2 * 1024 * 1024
 VISION_PREVIEW_SECONDS = 20
@@ -807,12 +808,62 @@ def validate_json_schema(schema: Any, payload: Any) -> list[str]:
 
 def validate_tool_input(tool_id: str, payload: Any) -> list[str]:
     contract = TOOL_CONTRACTS.get(tool_id)
-    return validate_json_schema(contract.get("input_schema") if contract else None, payload)
+    errors = validate_json_schema(contract.get("input_schema") if contract else None, payload)
+    if not contract or not isinstance(payload, dict):
+        return errors
+    budget = contract.get("resource_budget") or {}
+    try:
+        payload_bytes = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError, OverflowError):
+        errors.append("input cannot be serialized within the tool budget")
+        return errors
+    max_bytes = min(MAX_TOOL_PAYLOAD_BYTES, int(budget.get("max_input_bytes", MAX_TOOL_PAYLOAD_BYTES)))
+    if payload_bytes > max_bytes:
+        errors.append(f"input payload exceeds the {max_bytes}-byte tool budget")
+    max_files = budget.get("max_input_files") or budget.get("max_files")
+    if isinstance(max_files, int) and max_files > 0:
+        file_count = 0
+        for key in ("source", "path"):
+            if isinstance(payload.get(key), str) and payload[key].strip():
+                file_count += 1 if key == "source" else 0
+        for key in ("files", "extra_sources", "source_files"):
+            values = payload.get(key)
+            if isinstance(values, list):
+                file_count += len(values)
+        if file_count > max_files:
+            errors.append(f"input contains {file_count} files; tool budget allows {max_files}")
+    return errors
 
 
 def validate_tool_output(tool_id: str, result: Any) -> list[str]:
     contract = TOOL_CONTRACTS.get(tool_id)
-    return validate_json_schema(contract.get("output_schema") if contract else None, result)
+    errors = validate_json_schema(contract.get("output_schema") if contract else None, result)
+    if not contract:
+        return errors
+    budget = contract.get("resource_budget") or {}
+    try:
+        output_bytes = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError, OverflowError):
+        errors.append("output cannot be serialized within the tool budget")
+        return errors
+    if output_bytes > MAX_OUTPUT_BYTES:
+        errors.append(f"output payload exceeds the {MAX_OUTPUT_BYTES}-byte tool budget")
+    if isinstance(result, dict):
+        max_documents = budget.get("max_saved_documents")
+        if isinstance(max_documents, int):
+            document_count = result.get("document_count")
+            documents = result.get("documents")
+            returned_count = len(documents) if isinstance(documents, list) else document_count
+            if isinstance(returned_count, int) and returned_count > max_documents:
+                errors.append(f"tool returned {returned_count} documents; budget allows {max_documents}")
+        max_measurements = budget.get("max_measurements")
+        if isinstance(max_measurements, int):
+            samples = result.get("samples")
+            sample_count = result.get("sample_summary", {}).get("count") if isinstance(result.get("sample_summary"), dict) else None
+            actual_count = len(samples) if isinstance(samples, list) else sample_count
+            if isinstance(actual_count, int) and actual_count > max_measurements:
+                errors.append(f"tool returned {actual_count} measurements; budget allows {max_measurements}")
+    return errors
 
 
 SKILLS = [
