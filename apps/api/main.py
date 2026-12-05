@@ -3757,6 +3757,7 @@ PARETO_SECONDARY_METRICS = {
     "cpu_time_seconds": ("cpu_time_seconds", "minimize", "s"),
     "peak_memory_mb": ("peak_rss_mb", "minimize", "MiB"),
     "peak_vram_gb": ("peak_vram_gb", "minimize", "GiB"),
+    "io_requests_per_second": ("io_requests_per_second", "maximize", "requests/s"),
     "read_bytes": ("read_bytes", "minimize", "bytes"),
     "write_bytes": ("write_bytes", "minimize", "bytes"),
     "latency_ms": ("latency_ms", "minimize", "ms"),
@@ -5473,6 +5474,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                            if item.get("status") == "measured" and isinstance(item.get("p50_ms"), (int, float))]
     io_reports = [item for item in output_metric_evidence
                   if item.get("status") == "measured" and isinstance(item.get("requests_per_second"), (int, float))]
+    io_request_rate_samples = [item["requests_per_second"] for item in io_reports]
     process_count_values = [item["process_count_peak"] for item in process_resource_samples if item.get("process_count_peak") is not None]
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
@@ -5555,6 +5557,16 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                 for name in sorted({name for item in io_reports for name in item["phase_ms"]})},
             "cache_states": sorted({item["cache_state"] for item in io_reports}),
             "samples": len(io_reports),
+        },
+        "io_requests_per_second": {
+            "status": "measured" if len(io_request_rate_samples) == sample_count and sample_count > 0 else
+                      "not_configured" if "io_requests_per_second" not in config.get("secondary_objectives", []) else
+                      "partial" if io_request_rate_samples else "unavailable",
+            "unit": "requests/s", "samples": io_request_rate_samples,
+            "median": statistics.median(io_request_rate_samples) if len(io_request_rate_samples) == sample_count and sample_count > 0 else None,
+            "scope": "target_reported_io_workload_interval", "independently_verified": False,
+            "unavailable_reason": None if len(io_request_rate_samples) == sample_count and sample_count > 0 else
+                                 "每次测量都需要一个有效的 PERFPILOT_IO v1 请求数和计时区间。",
         },
         "process_tree_count": {
             "status": "not_configured" if config.get("resource_limits", {}).get("max_process_count") is None else
@@ -5771,7 +5783,8 @@ def optimization_iteration_metric_results(measurement: dict[str, Any] | None,
             continue
         resource = resource_metrics.get(config[0]) or {}
         record(objective, {"cpu_time_seconds": "CPU 时间", "peak_memory_mb": "峰值 RSS",
-                           "read_bytes": "读取字节", "write_bytes": "写入字节"}.get(objective, objective),
+                           "read_bytes": "读取字节", "write_bytes": "写入字节",
+                           "io_requests_per_second": "I/O 请求吞吐（目标自报）"}.get(objective, objective),
                resource.get("median"), config[2], resource.get("status", "unavailable"),
                resource.get("samples"))
     return results
