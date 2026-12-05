@@ -3756,6 +3756,7 @@ OPTIMIZATION_METRIC_UNITS = {
 PARETO_SECONDARY_METRICS = {
     "cpu_time_seconds": ("cpu_time_seconds", "minimize", "s"),
     "peak_memory_mb": ("peak_rss_mb", "minimize", "MiB"),
+    "peak_vram_gb": ("peak_vram_gb", "minimize", "GiB"),
     "read_bytes": ("read_bytes", "minimize", "bytes"),
     "write_bytes": ("write_bytes", "minimize", "bytes"),
     "latency_ms": ("latency_ms", "minimize", "ms"),
@@ -3771,28 +3772,33 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
     startup_marker = metric == "startup_time_ms"
     latency_report = metric == "latency_ms"
     throughput_report = metric == "throughput"
+    gpu_memory = metric == "peak_vram_gb"
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
             "adapter_id": ("runner_latency_report" if latency_report else
                            "runner_throughput_report" if throughput_report else
+                           "runner_nvidia_smi_process_vram" if gpu_memory else
                            "runner_startup_marker" if startup_marker else
                            "runner_wall_clock" if wall_clock else
                            "runner_process_rss" if metric == "peak_memory_mb" else
                            "vision_armor_fps" if vision_fps else "stdout_numeric"),
             "value_source": ("runner_validated_target_reported_request_latency_samples" if latency_report else
                              "runner_validated_target_reported_items_and_elapsed_ms" if throughput_report else
+                             "runner_nvidia_smi_process_attributed_gpu_memory" if gpu_memory else
                              "runner_first_configured_readiness_marker" if startup_marker else
                              "runner_duration_ms" if wall_clock else
                              "runner_process_peak_working_set" if metric == "peak_memory_mb" else
                              "vision_armor_verified_fps_stdout" if vision_fps else "target_program_last_stdout_line"),
             "semantic_validation": ("positive_finite_request_latency_samples_from_single_versioned_stdout_record; target-reported scope is not independently verified" if latency_report else
                                      "positive_items_and_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if throughput_report else
+                                     "sampled_per-process NVIDIA compute memory via nvidia-smi; short-lived peaks may be missed and non-NVIDIA/WDDM process attribution may be unavailable" if gpu_memory else
                                      "elapsed_time_from_process_launch_to_user_configured_marker" if startup_marker else
                                      "runner_measured_elapsed_time" if wall_clock else
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
                                      "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
-            "validity": ("all requested runs must emit exactly one valid PERFPILOT_LATENCY v1 record before exit" if latency_report else
+            "validity": ("nvidia-smi must return process-attributed GPU memory for every measured invocation; otherwise the sample is unavailable" if gpu_memory else
+                         "all requested runs must emit exactly one valid PERFPILOT_LATENCY v1 record before exit" if latency_report else
                          "all requested runs must emit exactly one valid PERFPILOT_THROUGHPUT v1 record before exit" if throughput_report else
                          "all requested runs must emit the configured readiness marker before exit" if startup_marker else
                          "all requested runs must yield a wall-clock sample" if wall_clock else
@@ -4406,8 +4412,8 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
             errors.append("WSL bubblewrap does not yet enforce guest CPU-time or peak-RSS quotas; clear those limits or use project-copy execution")
         if isolation_backend == "wsl_bubblewrap" and resource_limits.get("max_process_count") is not None:
             errors.append("WSL bubblewrap guest process counts are not yet collected; clear max_process_count or use project-copy execution")
-    if isolation_backend == "wsl_bubblewrap" and config.get("metric", "total_runtime_ms") == "peak_memory_mb":
-        errors.append("WSL bubblewrap does not yet provide guest peak-RSS measurements")
+    if isolation_backend == "wsl_bubblewrap" and config.get("metric", "total_runtime_ms") in {"peak_memory_mb", "peak_vram_gb"}:
+        errors.append("WSL bubblewrap does not yet provide guest process RSS or process-attributed GPU-memory measurements")
     runs = config.get("measure_runs", 3)
     adaptive_extra_runs = config.get("adaptive_extra_runs", 0)
     warmups = config.get("warmup_runs", 1)
@@ -4419,7 +4425,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "stdout_numeric", "peak_memory_mb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, latency_ms, throughput, stdout_numeric, peak_memory_mb, or vision_fps")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps"}: errors.append("metric must be total_runtime_ms, startup_time_ms, latency_ms, throughput, stdout_numeric, peak_memory_mb, peak_vram_gb, or vision_fps")
     readiness_marker = config.get("readiness_marker", "")
     if not isinstance(readiness_marker, str) or len(readiness_marker) > 256 or "\x00" in readiness_marker:
         errors.append("readiness_marker must be a string up to 256 characters without NUL")
@@ -4442,6 +4448,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
                                       "runner_latency_report": "latency_ms",
                                       "runner_throughput_report": "throughput",
                                       "runner_process_rss": "peak_memory_mb",
+                                      "runner_nvidia_smi_process_vram": "peak_vram_gb",
                                       "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
             if metric != expected_runner_metric: errors.append("metric adapter does not match requested_primary_metric")
     metric_label = config.get("metric_label", "端到端运行时间" if metric == "total_runtime_ms" else "程序输出指标")
@@ -4553,9 +4560,78 @@ def process_tree_count(root_pid: int) -> int | None:
     return count if root_pid in parents or root_pid == os.getpid() else (count or None)
 
 
+class NvidiaSmiProcessMemorySampler:
+    """Sample process-attributed NVIDIA memory asynchronously so polling does not block Runner."""
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.executable = shutil.which("nvidia-smi")
+        self.peak_mib: float | None = None
+        self.sample_count = 0
+        self.error: str | None = None if self.executable else "nvidia-smi is not available on PATH"
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread: threading.Thread | None = None
+        if self.executable:
+            self.thread = threading.Thread(target=self._poll, name="perfpilot-gpu-memory", daemon=True)
+            self.thread.start()
+
+    def _sample_once(self) -> None:
+        if not self.executable:
+            return
+        try:
+            result = subprocess.run([self.executable, "--query-compute-apps=pid,used_memory",
+                                     "--format=csv,noheader,nounits"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, encoding="utf-8", errors="replace", shell=False, timeout=1.5)
+            if result.returncode != 0:
+                self.error = "nvidia-smi could not query compute-process memory"
+                return
+            observed: list[float] = []
+            for line in result.stdout.splitlines():
+                process_id, separator, memory = line.partition(",")
+                if not separator:
+                    continue
+                try:
+                    if int(process_id.strip()) == self.pid:
+                        value = float(memory.strip())
+                        if math.isfinite(value) and value >= 0:
+                            observed.append(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            with self.lock:
+                if observed:
+                    self.peak_mib = max(self.peak_mib or 0.0, *observed)
+                    self.sample_count += 1
+                    self.error = None
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.error = "nvidia-smi query failed: " + type(exc).__name__
+
+    def _poll(self) -> None:
+        while not self.stop_event.is_set():
+            self._sample_once()
+            if self.stop_event.wait(0.5):
+                break
+
+    def result(self) -> dict[str, Any]:
+        with self.lock:
+            peak = self.peak_mib
+            count = self.sample_count
+        return {"status": "measured" if peak is not None and count > 0 else "unavailable",
+                "peak_vram_gb": peak / 1024.0 if peak is not None else None,
+                "peak_vram_mib": peak, "sample_count": count,
+                "scope": "nvidia-smi per-process compute memory; sampled at approximately 500 ms",
+                "source": "nvidia-smi", "unavailable_reason": None if count else self.error or "no process-attributed memory sample"}
+
+    def close(self) -> None:
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join(timeout=2.0)
+        self._sample_once()
+
+
 class ProcessResourceSampler:
     """Sample CPU time and peak resident working set for the command process."""
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, collect_gpu_memory: bool = False):
         self.pid = pid
         self.peak_rss_bytes: int | None = None
         self.cpu_time_seconds: float | None = None
@@ -4565,6 +4641,7 @@ class ProcessResourceSampler:
         self.handle = None
         self.kernel = None
         self.psapi = None
+        self.gpu_memory = NvidiaSmiProcessMemorySampler(pid) if collect_gpu_memory else None
         self.error = "当前系统没有受支持的进程资源采集接口。"
         if os.name == "nt":
             try:
@@ -4661,7 +4738,7 @@ class ProcessResourceSampler:
     def result(self) -> dict[str, Any]:
         available = self.peak_rss_bytes is not None and self.cpu_time_seconds is not None
         io_available = self.io_start is not None and self.io_last is not None
-        return {"status": "measured" if available else "unavailable",
+        result = {"status": "measured" if available else "unavailable",
                 "peak_rss_mb": self.peak_rss_bytes / (1024 * 1024) if self.peak_rss_bytes is not None else None,
                 "cpu_time_seconds": self.cpu_time_seconds,
                 "io_status": "measured" if io_available else "unavailable",
@@ -4669,8 +4746,14 @@ class ProcessResourceSampler:
                 "write_bytes": max(0, self.io_last[1] - self.io_start[1]) if io_available else None,
                 "io_counter_kind": self.io_counter_kind,
                 "scope": "direct command process", "unavailable_reason": None if available else self.error}
+        result["gpu_memory"] = self.gpu_memory.result() if self.gpu_memory else {
+            "status": "not_configured", "peak_vram_gb": None, "sample_count": 0,
+            "scope": "nvidia-smi per-process compute memory", "source": "nvidia-smi"}
+        return result
 
     def close(self) -> None:
+        if self.gpu_memory:
+            self.gpu_memory.close()
         if os.name == "nt" and self.handle and self.kernel:
             try: self.kernel.CloseHandle(ctypes.c_void_p(self.handle))
             except (OSError, AttributeError): pass
@@ -4837,7 +4920,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             isolation_backend: str = "process_copy",
             readiness_marker: str | None = None,
             collect_throughput: bool = False,
-            collect_latency: bool = False) -> dict[str, Any]:
+            collect_latency: bool = False,
+            collect_gpu_memory: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -4896,7 +4980,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             stdout_capture = threading.Thread(target=capture_stdout, name="perfpilot-stdout-capture", daemon=True)
             stdout_capture.start()
         # The Windows sampler would measure wsl.exe, not the namespaced Linux process.
-        resource_sampler = None if isolated else ProcessResourceSampler(proc.pid)
+        resource_sampler = None if isolated else ProcessResourceSampler(proc.pid, collect_gpu_memory=collect_gpu_memory)
         timed_out = False
         cancelled = False
         output_limit_exceeded = False
@@ -4989,15 +5073,18 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         check_resource_limits()
         if max_working_tree_mb is not None:
             sample_working_tree()
+        if resource_sampler: resource_sampler.close()
         process_resources = resource_sampler.result() if resource_sampler else {
             "status": "unavailable", "peak_rss_mb": None, "cpu_time_seconds": None,
             "io_status": "unavailable", "read_bytes": None, "write_bytes": None,
             "io_counter_kind": None, "scope": "guest process metrics unavailable for WSL sandbox",
+            "gpu_memory": {"status": "unavailable", "peak_vram_gb": None, "sample_count": 0,
+                           "scope": "nvidia-smi process attribution unavailable for WSL guest process",
+                           "source": "nvidia-smi", "unavailable_reason": "WSL guest PID is not the host wsl.exe PID."},
             "unavailable_reason": "WSL guest process telemetry is not collected by the host sampler."}
         process_resources["working_tree_peak_bytes"] = working_tree_peak_bytes
         process_resources["process_count_peak"] = process_count_peak
         process_resources["process_count_status"] = "measured" if process_count_peak is not None else "unavailable"
-        if resource_sampler: resource_sampler.close()
         out_file.seek(0, os.SEEK_END)
         output_size = out_file.tell()
         err_file.seek(0, os.SEEK_END)
@@ -5040,6 +5127,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
         except (ValueError, IndexError): pass
     elif metric == "peak_memory_mb" and proc.returncode == 0:
         numeric_value = process_resources.get("peak_rss_mb")
+    elif metric == "peak_vram_gb" and proc.returncode == 0:
+        gpu_memory = process_resources.get("gpu_memory", {})
+        numeric_value = gpu_memory.get("peak_vram_gb") if gpu_memory.get("status") == "measured" else None
     vision_fps_evidence = None
     throughput_evidence = None
     latency_evidence = None
@@ -5270,7 +5360,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                  resource_limits=config.get("resource_limits"), isolation_backend=execution_backend,
                                  readiness_marker=config.get("readiness_marker"),
                                  collect_throughput="throughput" in config.get("secondary_objectives", []),
-                                 collect_latency="latency_ms" in config.get("secondary_objectives", []))
+                                 collect_latency="latency_ms" in config.get("secondary_objectives", []),
+                                 collect_gpu_memory=(config.get("metric") == "peak_vram_gb"
+                                                     or "peak_vram_gb" in config.get("secondary_objectives", [])))
                 result["isolation_backend"] = execution_backend
         if result.get("cancelled"):
             cancelled = True
@@ -5321,7 +5413,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             except (TypeError, json.JSONDecodeError):
                 pass
             value = result.get("startup_time_ms") if config["metric"] == "startup_time_ms" else \
-                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "vision_fps", "throughput", "latency_ms"} else result["duration_ms"]
+                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "throughput", "latency_ms"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
@@ -5329,6 +5421,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                     error = "vision_armor output must include a PASS frame-count sentinel and a positive FPS value"
                 elif config["metric"] == "latency_ms":
                     error = "target output must include one valid PERFPILOT_LATENCY v1 request-latency report"
+                elif config["metric"] == "peak_vram_gb":
+                    error = result.get("process_resources", {}).get("gpu_memory", {}).get("unavailable_reason") or "nvidia-smi did not report GPU memory for the command process"
                 else:
                     error = "last stdout line must be numeric for stdout_numeric metric"
                 errors.append({"run": index, "error": error, **result})
@@ -5346,15 +5440,18 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
-    elif requested_metric is None and config.get("metric") == "peak_memory_mb":
-        requested_metric = "peak_memory_mb"
+    elif requested_metric is None and config.get("metric") in {"peak_memory_mb", "peak_vram_gb"}:
+        requested_metric = config["metric"]
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
     vision_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("reported_fps") is not None)
     throughput_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("items_per_second") is not None)
     latency_metric_evidence_count = sum(1 for item in output_metric_evidence if item.get("p95_ms") is not None)
+    gpu_memory_metric_evidence_count = sum(1 for item in process_resource_samples
+                                           if item.get("gpu_memory", {}).get("status") == "measured")
     metric_status = ("unavailable" if not valid else
                      "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_startup_marker", "runner_process_rss"} else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "runner_nvidia_smi_process_vram" and gpu_memory_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and vision_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_latency_report" and latency_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_throughput_report" and throughput_metric_evidence_count == len(samples) else
@@ -5365,6 +5462,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
     io_write_values = [item["write_bytes"] for item in process_resource_samples if item.get("write_bytes") is not None]
+    gpu_vram_values = [item["gpu_memory"]["peak_vram_gb"] for item in process_resource_samples
+                       if item.get("gpu_memory", {}).get("status") == "measured"
+                       and isinstance(item.get("gpu_memory", {}).get("peak_vram_gb"), (int, float))]
     throughput_samples = [item["items_per_second"] for item in output_metric_evidence
                           if item.get("status") == "measured" and isinstance(item.get("items_per_second"), (int, float))]
     latency_samples = [item["p95_ms"] for item in output_metric_evidence
@@ -5405,6 +5505,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                          "unit": "MiB", "samples": rss_values,
                          "median": statistics.median(rss_values) if len(rss_values) == sample_count else None,
                          "peak": max(rss_values) if len(rss_values) == sample_count else None},
+        "peak_vram_gb": {"status": "measured" if len(gpu_vram_values) == sample_count and sample_count > 0 else
+                          "not_configured" if "peak_vram_gb" not in config.get("secondary_objectives", []) and config.get("metric") != "peak_vram_gb" else
+                          "unavailable" if not gpu_vram_values else "partial",
+                          "unit": "GiB", "samples": gpu_vram_values,
+                          "median": statistics.median(gpu_vram_values) if len(gpu_vram_values) == sample_count and sample_count > 0 else None,
+                          "peak": max(gpu_vram_values) if gpu_vram_values else None,
+                          "scope": "nvidia-smi per-process compute memory; sampled approximately every 500 ms",
+                          "source": "nvidia-smi", "sample_count": len(gpu_vram_values)},
         "working_tree_mb": {
             "status": "not_configured" if config.get("resource_limits", {}).get("max_working_tree_mb") is None else
                       "measured" if len([item for item in process_resource_samples if item.get("working_tree_peak_bytes") is not None]) == sample_count else "unavailable",
@@ -7891,7 +7999,7 @@ class Handler(BaseHTTPRequestHandler):
                 if command:
                     metric_labels = {"total_runtime_ms": "端到端运行时间（ms）", "startup_time_ms": "启动至就绪时间（ms）",
                               "latency_ms": "请求级 P95 延迟（ms）", "fps": "处理速度 FPS", "throughput": "程序报告吞吐量（items/s）",
-                                     "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "峰值显存（程序输出 GiB）",
+                                     "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "进程峰值显存（GiB）",
                                      "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
                     metric_profile_id = "vision_armor" if vision_project else None
                     metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
@@ -7899,6 +8007,7 @@ class Handler(BaseHTTPRequestHandler):
                               "latency_ms" if spec["primary_metric"] == "latency_ms" else
                               "throughput" if spec["primary_metric"] == "throughput" else
                               "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
+                              "peak_vram_gb" if spec["primary_metric"] == "peak_vram_gb" else
                               "vision_fps" if vision_project and spec["primary_metric"] == "fps" else "stdout_numeric")
                     metric_contract = optimization_metric_contract(spec["primary_metric"], metric_profile_id)
                     candidate_command = list(command)
@@ -7954,6 +8063,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "runner_latency_report": "latency_ms",
                                               "runner_throughput_report": "throughput",
                                               "runner_process_rss": "peak_memory_mb",
+                                              "runner_nvidia_smi_process_vram": "peak_vram_gb",
                                               "stdout_numeric": "stdout_numeric", "vision_armor_fps": "vision_fps"}[expected_contract["adapter_id"]]
                     if data.get("metric") != expected_runner_metric:
                         return self.reply(400, {"error": "metric_adapter_does_not_match_confirmed_goal",

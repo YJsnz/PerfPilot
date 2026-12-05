@@ -50,8 +50,8 @@ type Props = {
   knowledgeBusy: boolean
   knowledgeMessage: string
   onSearchKnowledge: () => void
-  runMetric: 'total_runtime_ms' | 'startup_time_ms' | 'latency_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'
-  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'startup_time_ms' | 'latency_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'vision_fps'>>
+  runMetric: 'total_runtime_ms' | 'startup_time_ms' | 'latency_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'peak_vram_gb' | 'vision_fps'
+  setRunMetric: Dispatch<SetStateAction<'total_runtime_ms' | 'startup_time_ms' | 'latency_ms' | 'throughput' | 'stdout_numeric' | 'peak_memory_mb' | 'peak_vram_gb' | 'vision_fps'>>
   runMetricLabel: string
   setRunMetricLabel: Dispatch<SetStateAction<string>>
   readinessMarker: string
@@ -114,7 +114,7 @@ const stages: Record<string, string> = {
   complete: '迭代完成', failed: '需要处理'
 }
 
-function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' || kind === 'latency_ms' ? ' ms' : unit ? ` ${unit}` : kind === 'throughput' ? ' items/s' : label ? ` ${label}` : ''}` }
+function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' || kind === 'latency_ms' ? ' ms' : kind === 'peak_vram_gb' ? ' GiB' : unit ? ` ${unit}` : kind === 'throughput' ? ' items/s' : label ? ` ${label}` : ''}` }
 function metricStatus(status?: string) { return status === 'measured' ? '已测量' : status === 'inferred' ? '推断' : status === 'unavailable' ? '不可用' : status === 'inconclusive' ? '指标语义未验证' : status || '状态未知' }
 function diffCounts(diff = '') {
   const lines = diff.split('\n')
@@ -134,7 +134,7 @@ function iterationMetricResults(item: Iteration, experiments: any[], secondaryOb
   const experiment = experiments.find(candidate => candidate.experiment_id === (item as any).experiment_id)
   if (!experiment) return []
   const metrics: IterationMetric[] = [{ label: experiment.metric_label || experiment.metric || '主指标', median: experiment.median ?? null, unit: experiment.metric_unit || '', status: experiment.metric_status || experiment.performance_status || 'unavailable', sample_count: experiment.samples?.length || 0 }]
-  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', read_bytes: '读取字节', write_bytes: '写入字节', latency_ms: '请求 P95 延迟（目标自报）', throughput: '吞吐量（目标自报）' }
+  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', peak_vram_gb: '峰值显存', read_bytes: '读取字节', write_bytes: '写入字节', latency_ms: '请求 P95 延迟（目标自报）', throughput: '吞吐量（目标自报）' }
   secondaryObjectives.forEach(key => {
     const sourceKey = key === 'peak_memory_mb' ? 'peak_rss_mb' : key
     const value = experiment.secondary_metrics?.[sourceKey]
@@ -379,7 +379,7 @@ export default function OptimizationWorkbench(props: Props) {
         </section>}
         <section className="optimizer-scoreboard" aria-label="最佳结果">
           <div className="optimizer-score-primary">
-            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'startup_time_ms' || optimization?.metric === 'latency_ms' || optimization?.metric === 'throughput' || optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' ? (optimization.metric_label || (optimization.metric === 'throughput' ? '吞吐量' : '程序输出指标')) : '端到端中位数'}</span>
+            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'startup_time_ms' || optimization?.metric === 'latency_ms' || optimization?.metric === 'throughput' || optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' || optimization?.metric === 'peak_vram_gb' ? (optimization.metric_label || (optimization.metric === 'throughput' ? '吞吐量' : optimization.metric === 'peak_vram_gb' ? '进程峰值显存' : '程序输出指标')) : '端到端中位数'}</span>
             <strong>{metric(best ?? baseline, optimization?.metric, optimization?.metric_label)}</strong>
             <small>{optimization?.best_improvement_percent ? `较基线改善 ${optimization.best_improvement_percent.toFixed(2)}%` : '基线已记录，等待更快且正确的候选'}</small>
             {optimization?.current_best_selection && <small className="optimizer-best-reason">依据：{optimization.current_best_selection.reason} · {optimization.current_best_selection.source === 'baseline' ? '基线版本' : `第 ${optimization.current_best_selection.iteration || '—'} 轮候选`}</small>}
@@ -396,7 +396,7 @@ export default function OptimizationWorkbench(props: Props) {
           {optimization?.pareto_status === 'incomplete_secondary_metrics' && <small className="optimizer-pareto-note">最近候选缺少所选辅助指标的实测数据，未加入前沿。</small>}
           {optimization?.pareto_frontier?.length ? <div className="optimizer-pareto-list">{optimization.pareto_frontier.map(point => <article className={point.experiment_id === optimization.pareto_recommendation?.experiment_id ? 'preferred' : ''} key={point.experiment_id}>
             <div><b>{point.title}{point.experiment_id === optimization.pareto_recommendation?.experiment_id && <i className="optimizer-preference-badge">权重推荐</i>}</b><small>{point.source === 'baseline' ? '基线' : `第 ${point.iteration || '—'} 轮候选`} · {point.changed_files.join(', ') || '无代码改动'} · 偏好 {point.weighted_score == null ? '—' : `${Math.round(point.weighted_score * 100)} 分`}</small></div>
-            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'latency_ms' ? '请求 P95 延迟（目标自报）' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
+            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'peak_vram_gb' ? '峰值显存' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'latency_ms' ? '请求 P95 延迟（目标自报）' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
           </article>)}</div> : <div className="optimizer-pareto-empty">基线和候选通过验证后，非支配方案会显示在这里。</div>}
         </section>}
 
@@ -532,7 +532,8 @@ export default function OptimizationWorkbench(props: Props) {
 
         <details id="optimizer-run-config" className="optimizer-config-card">
           <summary><span><GitBranch size={15}/>运行配置</span><small>Agent 自动推断 · 可调整</small></summary>
-          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'startup_time_ms' ? '启动至就绪时间（ms）' : next === 'latency_ms' ? '请求级 P95 延迟（ms）' : next === 'throughput' ? '吞吐量（items/s）' : next === 'peak_memory_mb' ? '进程峰值 RSS' : next === 'vision_fps' ? '视觉项目 FPS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="startup_time_ms">启动到就绪时间（毫秒）</option><option value="latency_ms">请求级 P95 延迟（程序报告）</option><option value="throughput">通用吞吐量（items/s）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="stdout_numeric">程序输出的数值指标（语义未验证）</option>{props.visionMetricsAvailable && <option value="vision_fps">内置视觉项目 FPS（需验证帧数标记）</option>}</select></label><label>优化方向<select value={props.runObjective} onChange={event => setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
+          <div className="optimizer-config-row"><label>优化指标<select value={props.runMetric} onChange={event => { const next = event.target.value as typeof props.runMetric; props.setRunMetric(next); props.setRunMetricLabel(next === 'total_runtime_ms' ? '端到端运行时间' : next === 'startup_time_ms' ? '启动至就绪时间（ms）' : next === 'latency_ms' ? '请求级 P95 延迟（ms）' : next === 'throughput' ? '吞吐量（items/s）' : next === 'peak_memory_mb' ? '进程峰值 RSS' : next === 'peak_vram_gb' ? '进程峰值显存（GiB）' : next === 'vision_fps' ? '视觉项目 FPS' : 'FPS / 自定义数值') }}><option value="total_runtime_ms">端到端运行时间（毫秒）</option><option value="startup_time_ms">启动到就绪时间（毫秒）</option><option value="latency_ms">请求级 P95 延迟（程序报告）</option><option value="throughput">通用吞吐量（items/s）</option><option value="peak_memory_mb">进程峰值 RSS（MiB）</option><option value="peak_vram_gb">进程峰值显存（NVIDIA / nvidia-smi）</option><option value="stdout_numeric">程序输出的数值指标（语义未验证）</option>{props.visionMetricsAvailable && <option value="vision_fps">内置视觉项目 FPS（需验证帧数标记）</option>}</select></label><label>优化方向<select value={props.runObjective} onChange={event => setRunObjective(event.target.value as typeof props.runObjective)}><option value="minimize">越低越好（延迟、内存等）</option><option value="maximize">越高越好（吞吐、FPS 等）</option></select></label></div>
+          {props.runMetric === 'peak_vram_gb' && <small className="optimizer-hint">Runner 以约 500 ms 间隔通过 nvidia-smi 采样当前命令进程的 CUDA 显存，记录峰值。短时尖峰可能漏采；驱动未提供进程级数据时样本不可用。WSL 隔离运行不支持该指标。</small>}
           {props.runMetric === 'startup_time_ms' && <><label>程序就绪标记<input value={props.readinessMarker} maxLength={256} onChange={event => props.setReadinessMarker(event.target.value)} placeholder="例如 READY" aria-describedby="startup-marker-help"/></label><small id="startup-marker-help" className="optimizer-hint">程序启动完成时需将该固定文本写入标准输出并及时 flush。Runner 从启动进程计时，到首次读到标记为止；未出现标记的样本不计入结果。</small></>}
           {props.runMetric === 'throughput' && <><label>指标名称<input value={props.runMetricLabel} onChange={event => props.setRunMetricLabel(event.target.value)} placeholder="例如 frames/s、requests/s"/></label><small className="optimizer-hint">每次基线和候选运行都必须向标准输出写出且只写一行：PERFPILOT_THROUGHPUT={'{"schema_version":1,"items":N,"elapsed_ms":T}'}。items 为完成的工作量，elapsed_ms 为完成这批工作所用的正数毫秒；Runner 按 items ÷ 秒换算。该值由目标程序自报，Runner 校验格式和范围，但不能独立证明其计时范围真实、两版本工作量等价。</small></>}
           {props.runMetric === 'latency_ms' && <><small className="optimizer-hint">每次基线和候选运行都必须向标准输出写出且只写一行：PERFPILOT_LATENCY={'{"schema_version":1,"samples_ms":[1.2,2.4,3.1]}'}。数组为该次运行内的请求延迟（毫秒）；Runner 取该数组的最近秩 P95 作为本次主指标，并展示请求样本数与 P50/P95 范围。样本由目标程序自报，Runner 无法独立验证请求是否等价或计时边界。</small></>}
