@@ -5909,6 +5909,12 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                                             "reason": item.get("error") or item.get("stderr", "")[:500] or "runner failed",
                                             "exit_code": item.get("exit_code"),
                                             "timed_out": bool(item.get("timed_out")),
+                                            "output_limit_exceeded": bool(item.get("output_limit_exceeded") or
+                                                                           (item.get("stage_failure") or {}).get("output_limit_exceeded")),
+                                            "captured_output_bytes": item.get("captured_output_bytes") or
+                                                                     (item.get("stage_failure") or {}).get("captured_output_bytes"),
+                                            "output_limit_bytes": item.get("output_limit_bytes") or
+                                                                  (item.get("stage_failure") or {}).get("output_limit_bytes"),
                                             "resource_limit_exceeded": item.get("resource_limit_exceeded"),
                                             "resource_limit_unavailable": item.get("resource_limit_unavailable")}
                                            for item in errors]},
