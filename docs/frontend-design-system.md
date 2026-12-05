@@ -45,17 +45,18 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | 图标 | `lucide-react` | 保留同一图标集和 14/16/18px 常用规格 |
 | Markdown | `react-markdown` + `remark-gfm` | 保留；检查代码块、表格和长内容可读性 |
 | 代码高亮 | `highlight.js` 按语言导入 | 保留；限制支持语言，避免全量语言包 |
-| 布局、弹窗、通知、Diff、图表、虚拟列表 | 以页面自定义实现为主 | 按真实缺口分别评估后再引入；本轮不增加新依赖 |
+| 弹窗 | 全局搜索使用 `@radix-ui/react-dialog`；导入/设置弹窗保留项目内焦点陷阱 | 搜索弹窗交由 Radix 管理模态焦点、读屏标题/描述、Escape 与焦点恢复；其他弹层按迁移范围逐步评估 |
+| 布局、通知、Diff、图表、虚拟列表 | 以页面自定义实现为主 | 按真实缺口分别评估后再引入；避免重复引入完整 UI 套件 |
 
 组件库、依赖许可证与维护状态的正式评估、共享 React 组件目录、组件状态预览页、页面级 Tokens 迁移和多视口视觉基准尚未完成。新增依赖前需记录版本、许可证、无障碍支持、主题能力、包体积与升级策略。
 
 ## 开源组件评估记录
 
-基于官方文档/仓库在 2026-12-03 核对。仓库活跃度会变化；每次实际引入或升级时需重新看 Releases、Security、维护状态与安装体积。
+基于官方文档/仓库在 2026-12-03 核对；Radix Dialog 在 2026-12-05 实际引入前重新检查官方 API、版本和许可证。仓库活跃度会变化；每次实际引入或升级时需重新看 Releases、Security、维护状态与安装体积。
 
 | 缺口 | 候选 | 官方信息 | PerfPilot 决定 |
 |---|---|---|---|
-| 选择器、菜单、弹窗、提示 | 已安装 Radix Primitives | MIT；官方定位为面向 React 设计系统的可访问 primitives，并提供 TypeScript API。 | 优先扩展现有 Radix Select 技术栈，逐项补 Dialog/Tooltip/Popover；不再叠加第二套完整 UI Kit。 |
+| 选择器、菜单、弹窗、提示 | Radix Select 2.4.1；Dialog 1.3.2 | MIT；官方 Dialog 文档说明模态焦点管理、读屏标题/描述和 Escape 关闭；TypeScript API。 | 搜索弹窗已采用 Dialog；后续逐项评估 Tooltip/Popover，不叠加第二套完整 UI Kit。 |
 | 可调整工作区分栏 | `react-resizable-panels` | MIT；提供 React 可调整分组面板，仓库保有提交历史与集成示例。 | 候选优先级高；等 P7 布局拆分时引入并检查键盘调整、最小尺寸和持久化。 |
 | 命令面板 | `cmdk` | MIT；无样式 React 命令菜单/组合框，支持键盘导航与筛选；体积和无障碍表现仍需在本应用评估。 | 与现有 Radix Dialog 组合评估；先做全局搜索/命令统一设计，再决定是否新增依赖。 |
 | 代码编辑/差异 | CodeMirror 6 | MIT；模块化编辑器，官方开发已从 GitHub 迁移到维护者站点；GitHub 镜像仓库归档不代表上游停止维护。 | 若只读浏览继续用 highlight.js；在需要编辑、长文件或多语言编辑体验时才引入 CodeMirror packages。Monaco 暂缓，避免首屏体积上升。 |
@@ -64,11 +65,12 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 
 ### 当前 Web 依赖锁定
 
-`apps/web/package.json` 中 12 个直接依赖均使用精确版本；pnpm lockfile 保存完整传递树和 integrity。当前直接依赖与许可证如下（以安装包 manifest 为准，升级后需重新检查）：
+`apps/web/package.json` 中 13 个直接依赖均使用精确版本；pnpm lockfile 保存完整传递树和 integrity。当前直接依赖与许可证如下（以安装包 manifest 为准，升级后需重新检查）：
 
 | 依赖 | 版本 | 许可证 | 用途 |
 |---|---:|---|---|
 | `@radix-ui/react-select` | 2.4.1 | MIT | 可访问选择器 |
+| `@radix-ui/react-dialog` | 1.3.2 | MIT | 搜索弹窗、焦点管理与读屏语义 |
 | `@vitejs/plugin-react` | 6.1.2 | MIT | Vite React 集成 |
 | `highlight.js` | 11.12.0 | BSD-3-Clause | 按语言导入的语法高亮 |
 | `lucide-react` | 1.61.0 | ISC | 图标 |
@@ -79,6 +81,6 @@ Tokens 位于 `apps/web/src/ui/design-tokens.css`，从应用入口最后加载�
 | `vite` | 8.3.5 | MIT | 开发服务器与打包 |
 | `@types/react` / `@types/react-dom` | 19.3.0 | MIT | React 类型定义 |
 
-`pnpm audit` 在 2026-12-04 对含开发依赖的树检查未报告已知漏洞；这只是该日的公告快照，不保证后续没有新公告。升级策略：一次升级一个依赖，先核对上游 release notes、API/React peer compatibility、许可证和安全公告，再审阅 lockfile 传递变化；在统一验证阶段运行构建与相应用例，记录回滚版本。删除依赖前须确认全仓导入、按需 chunk 和插件用途都已移除。当前没有自动定期扫描。
+`pnpm audit` 在 2026-12-04 对含开发依赖的树检查未报告已知漏洞；新增 Radix Dialog 后于 2026-12-05 再次运行 `corepack pnpm@10 audit`，也未发现已知漏洞。这些结果只是对应日期的公告快照，不保证后续没有新公告。升级策略：一次升级一个依赖，先核对上游 release notes、API/React peer compatibility、许可证和安全公告，再审阅 lockfile 传递变化；在统一验证阶段运行构建与相应用例，记录回滚版本。删除依赖前须确认全仓导入、按需 chunk 和插件用途都已移除。当前没有自动定期扫描。
 
 当前只确认候选开源组件的公开许可证与官方能力描述；尚未锁定候选组件版本、测包体积或在应用原型中审查键盘/屏幕阅读器行为，因此不把这些候选项目标记为已集成。Radix 与 cmdk、图表和编辑器的组合仍需按真实页面原型检查。

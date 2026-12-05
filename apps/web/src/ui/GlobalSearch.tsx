@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Activity, ArrowRight, Folder, Search, X } from 'lucide-react'
-import { useDialogFocusTrap } from './useDialogFocusTrap'
 
 type Project = { id: string; name: string }
 type TaskRecord = { id: string; project_id: string; status: string; goal_json: string; created_at: string }
@@ -25,7 +25,8 @@ export default function GlobalSearch({ open, projects, tasks, onClose, onSelectP
 }) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
-  const dialogRef = useDialogFocusTrap<HTMLDivElement>(open)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const restoreFocusRef = useRef<HTMLElement | null>(null)
   const results = useMemo<SearchResult[]>(() => {
     const normalized = query.trim().toLocaleLowerCase()
     const projectResults: SearchResult[] = projects
@@ -53,30 +54,41 @@ export default function GlobalSearch({ open, projects, tasks, onClose, onSelectP
     else onSelectTask(result.task)
   }
 
-  if (!open) return null
   const active = results[activeIndex]
-  return <div className="global-search-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-    <section ref={dialogRef} className="global-search-dialog" role="dialog" aria-modal="true" aria-label="搜索项目与任务" tabIndex={-1}>
-      <div className="global-search-input-row">
-        <Search size={19} aria-hidden="true"/>
-        <input value={query} onChange={event => { setQuery(event.target.value); setActiveIndex(0) }} onKeyDown={event => {
-          if (event.key === 'ArrowDown' && results.length) { event.preventDefault(); setActiveIndex(index => (index + 1) % results.length) }
-          else if (event.key === 'ArrowUp' && results.length) { event.preventDefault(); setActiveIndex(index => (index - 1 + results.length) % results.length) }
-          else if (event.key === 'Enter' && active) { event.preventDefault(); choose(active) }
-          else if (event.key === 'Escape') { event.preventDefault(); onClose() }
-        }} placeholder="搜索项目名称、任务目标或状态…" aria-label="搜索项目与任务" aria-controls="global-search-results" aria-activedescendant={active?.id}/>
-        <button type="button" className="global-search-close" onClick={onClose} aria-label="关闭搜索"><X size={16}/></button>
-      </div>
-      <div className="global-search-hint"><span>项目</span><span>任务</span><kbd>↑ ↓ 选择</kbd><kbd>Enter 打开</kbd><kbd>Esc 关闭</kbd></div>
-      <div id="global-search-results" className="global-search-results" role="listbox" aria-label="搜索结果">
-        {results.map((result, index) => <button key={result.id} id={result.id} type="button" role="option" aria-selected={index === activeIndex} className={`global-search-result ${index === activeIndex ? 'active' : ''}`} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(result)}>
-          <span className="global-search-result-icon">{result.kind === 'project' ? <Folder size={17}/> : <Activity size={17}/>}</span>
-          <span className="global-search-result-copy"><b>{result.title}</b><small>{result.subtitle}</small></span>
-          <ArrowRight size={15} aria-hidden="true"/>
-        </button>)}
-        {results.length === 0 && <div className="global-search-empty"><Search size={19}/><b>没有匹配结果</b><span>试试项目名、任务目标或任务状态。</span></div>}
-      </div>
-      <footer className="global-search-footer">仅搜索 PerfPilot 已导入的项目与本地任务记录</footer>
-    </section>
-  </div>
+  return <Dialog.Root open={open} onOpenChange={nextOpen => { if (!nextOpen) onClose() }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="global-search-backdrop" />
+      <Dialog.Content className="global-search-dialog" onOpenAutoFocus={event => {
+        restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        event.preventDefault()
+        inputRef.current?.focus()
+      }} onCloseAutoFocus={event => {
+        event.preventDefault()
+        restoreFocusRef.current?.focus()
+        restoreFocusRef.current = null
+      }}>
+        <Dialog.Title className="global-search-sr-only">搜索项目与任务</Dialog.Title>
+        <Dialog.Description className="global-search-sr-only">搜索已导入的本地项目和任务记录。使用上下方向键选择，Enter 打开，Escape 关闭。</Dialog.Description>
+        <div className="global-search-input-row">
+          <Search size={19} aria-hidden="true"/>
+          <input ref={inputRef} value={query} onChange={event => { setQuery(event.target.value); setActiveIndex(0) }} onKeyDown={event => {
+            if (event.key === 'ArrowDown' && results.length) { event.preventDefault(); setActiveIndex(index => (index + 1) % results.length) }
+            else if (event.key === 'ArrowUp' && results.length) { event.preventDefault(); setActiveIndex(index => (index - 1 + results.length) % results.length) }
+            else if (event.key === 'Enter' && active) { event.preventDefault(); choose(active) }
+          }} placeholder="搜索项目名称、任务目标或状态…" aria-label="搜索项目与任务" aria-controls="global-search-results" aria-activedescendant={active?.id}/>
+          <Dialog.Close asChild><button type="button" className="global-search-close" aria-label="关闭搜索"><X size={16}/></button></Dialog.Close>
+        </div>
+        <div className="global-search-hint"><span>项目</span><span>任务</span><kbd>↑ ↓ 选择</kbd><kbd>Enter 打开</kbd><kbd>Esc 关闭</kbd></div>
+        <div id="global-search-results" className="global-search-results" role="listbox" aria-label="搜索结果">
+          {results.map((result, index) => <button key={result.id} id={result.id} type="button" role="option" aria-selected={index === activeIndex} className={`global-search-result ${index === activeIndex ? 'active' : ''}`} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(result)}>
+            <span className="global-search-result-icon">{result.kind === 'project' ? <Folder size={17}/> : <Activity size={17}/>}</span>
+            <span className="global-search-result-copy"><b>{result.title}</b><small>{result.subtitle}</small></span>
+            <ArrowRight size={15} aria-hidden="true"/>
+          </button>)}
+          {results.length === 0 && <div className="global-search-empty"><Search size={19}/><b>没有匹配结果</b><span>试试项目名、任务目标或任务状态。</span></div>}
+        </div>
+        <footer className="global-search-footer">仅搜索 PerfPilot 已导入的项目与本地任务记录</footer>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 }
