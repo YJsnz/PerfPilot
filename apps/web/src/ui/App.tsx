@@ -500,7 +500,7 @@ export default function App() {
         setKnowledgeBusy(true); setKnowledgeMessage('正在为当前项目检索公开技术文档…')
         try {
           const searchResult = await api(`/tasks/${createdTask.id}/knowledge/search`, { method: 'POST', body: JSON.stringify({ query, network_approved: true }) })
-          setKnowledgeSources(searchResult.documents || []); setKnowledgeQuery(query)
+          setKnowledgeSources(searchResult.matches || searchResult.documents || []); setKnowledgeQuery(query)
           setKnowledgeMessage(`检索到 ${searchResult.result_count} 条结果，已收录 ${searchResult.document_count} 份文档。`)
           const followup = await api(`/tasks/${createdTask.id}/messages`, { method: 'POST', body: JSON.stringify({ message: `使用「技术资料检索助手」总结刚刚联网收录的资料。检索主题：${query}。请列出来源链接、与项目的关联、源码证据和仍需实验验证的建议。` }) })
           setMessages(current => [...current, { id: Date.now(), role: 'user', content: '检索并总结当前项目相关技术资料', created_at: new Date().toISOString() }, followup.assistant_message])
@@ -952,7 +952,7 @@ export default function App() {
     try {
       const inferred = `${executionTargetInfo?.capabilities.languages.join(' ') || ''} ${goal.slice(0, 120)} performance optimization documentation`.trim()
       const result = await api(`/tasks/${task.id}/knowledge/search`, { method: 'POST', body: JSON.stringify({ query: knowledgeQuery.trim() || inferred, network_approved: true }) })
-      setKnowledgeSources([...(result.project_matches || []), ...(result.documents || [])])
+      setKnowledgeSources(result.matches || [...(result.project_matches || []), ...(result.documents || [])])
       setKnowledgeMessage(`项目文件匹配 ${result.project_matches?.length || 0} 段；联网结果 ${result.result_count} 条，已收录 ${result.document_count} 份公开文档。${result.errors?.length ? ` 公网来源提示：${result.errors[0]}` : ''}`)
     } catch (e) { setKnowledgeMessage(`检索失败：${String(e)}`) } finally { setKnowledgeBusy(false) }
   }
@@ -1179,7 +1179,7 @@ export default function App() {
         try {
           const query = `${projects.find(item => item.id === projectId)?.name || ''} ${extra || goal || task.id} performance optimization official documentation`.trim()
           const result = await api(`/tasks/${task.id}/knowledge/search`, { method: 'POST', body: JSON.stringify({ query, network_approved: true }) })
-          setKnowledgeQuery(query); setKnowledgeSources(result.documents || []); setKnowledgeMessage(`检索到 ${result.result_count} 条结果，已收录 ${result.document_count} 份文档。`)
+          setKnowledgeQuery(query); setKnowledgeSources(result.matches || result.documents || []); setKnowledgeMessage(`检索到 ${result.result_count} 条结果，已收录 ${result.document_count} 份文档。`)
           await sendAgentMessage(`使用「技术资料检索助手」总结本次刚刚联网收录的资料：检索主题：${query}。${extra ? `用户补充：${extra}。` : ''}请给出来源链接、与当前项目相关的发现、哪些建议有源码证据支持，以及仍需实验验证的部分。`)
         } catch (e) { setKnowledgeMessage(`检索失败：${String(e)}`); setError(String(e)) } finally { setKnowledgeBusy(false) }
       })()

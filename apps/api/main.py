@@ -2473,6 +2473,8 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None,
                 errors.append(f"{result['domain']}: {str(exc)[:160]}")
     project_matches = project_source_matches(task["project_id"], query, limit, task_id=task_id)
     matched_sources = retrieve_knowledge(task["project_id"], query, limit, task_id=task_id)
+    ranked_matches = [{**item, "id": item.get("id") or f"project:{item.get('path', item.get('title', ''))}:{item.get('line_start', 0)}",
+                       "query": query} for item in matched_sources]
     source_refs = [{"source_id": (f"project:{item.get('path', item['title'])}:{item.get('line_start', 0)}"
                                    if item.get("source_kind") == "project_file" else f"knowledge:{item.get('id', '')}"),
                     "title": item.get("title", ""), "url": item.get("url", ""),
@@ -2498,7 +2500,8 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None,
     return {"query": query, "result_count": len(results), "document_count": fetched, "errors": errors[:5],
             "evidence_id": evidence_record["id"],
             "network_authorized": network_allowed,
-            "documents": knowledge_sources_for_task(task_id), "project_matches": project_matches}
+            "documents": knowledge_sources_for_task(task_id), "project_matches": project_matches,
+            "matches": ranked_matches}
 
 
 def automatic_knowledge_query(task_id: str) -> str:
