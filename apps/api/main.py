@@ -2059,14 +2059,24 @@ def fetch_public_document(url: str) -> tuple[str, dict[str, Any]]:
     return body, external_document_metadata(body, parser.metadata, last_modified)
 
 
-def knowledge_terms(value: str) -> set[str]:
-    terms: set[str] = set()
+KNOWLEDGE_STOP_TERMS = {"the", "and", "for", "with", "from", "this", "that", "使用", "项目", "优化", "性能", "文档"}
+
+
+def knowledge_term_frequencies(value: str) -> dict[str, int]:
+    frequencies: dict[str, int] = {}
     for item in re.findall(r"[a-zA-Z][a-zA-Z0-9_.+#-]{1,}|[\u4e00-\u9fff]+", value.lower()):
         if re.fullmatch(r"[\u4e00-\u9fff]+", item):
-            terms.update(item[index:index + 2] for index in range(max(1, len(item) - 1)))
-        elif len(item) > 2:
-            terms.add(item)
-    return {term for term in terms if term not in {"the", "and", "for", "with", "from", "this", "that", "使用", "项目", "优化", "性能", "文档"}}
+            terms = [item[index:index + 2] for index in range(max(1, len(item) - 1))]
+        else:
+            terms = [item] if len(item) > 2 else []
+        for term in terms:
+            if term not in KNOWLEDGE_STOP_TERMS:
+                frequencies[term] = frequencies.get(term, 0) + 1
+    return frequencies
+
+
+def knowledge_terms(value: str) -> set[str]:
+    return set(knowledge_term_frequencies(value))
 
 
 def split_knowledge_chunks(content: str, chunk_size: int | None = None, overlap: int | None = None) -> list[str]:
@@ -2307,38 +2317,75 @@ def retrieve_knowledge(project_id: str, query: str, limit: int | None = None,
     analysis_hash = refresh_project_source_index(project_id, task_id) if source_kind != "external" else None
     docs = ([] if source_kind == "project_file" else
             rows("SELECT id,title,url,domain,snippet,content,fetched_at,metadata_json FROM knowledge_documents WHERE project_id=? ORDER BY fetched_at DESC LIMIT 40", (project_id,)))
-    scored: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for document in docs:
-        title_terms = knowledge_terms(document["title"])
-        best_chunk = ""
-        best_score = 0.0
+        try: metadata = json.loads(document.get("metadata_json") or "{}")
+        except (TypeError, json.JSONDecodeError): metadata = {}
+        if analysis:
+            metadata["applicability"] = knowledge_version_applicability(metadata, analysis)
         for chunk in split_knowledge_chunks(document["content"]):
-            chunk_terms = knowledge_terms(chunk)
-            matched = query_terms & chunk_terms
-            score = len(matched) / max(1, len(query_terms)) + 0.7 * len(query_terms & title_terms) / max(1, len(query_terms))
-            if score > best_score:
-                best_score, best_chunk = score, chunk
-        if best_score > 0:
-            try: metadata = json.loads(document.get("metadata_json") or "{}")
-            except (TypeError, json.JSONDecodeError): metadata = {}
-            if analysis:
-                metadata["applicability"] = knowledge_version_applicability(metadata, analysis)
-            scored.append({"id": document["id"], "title": document["title"], "url": document["url"], "domain": document["domain"],
-                           "snippet": document["snippet"], "excerpt": best_chunk[:2200], "score": round(best_score, 3),
-                           "fetched_at": document["fetched_at"], "source_kind": "external", "metadata": metadata})
+            candidates.append({"text": chunk, "field_text": f"{document['title']} {document['snippet']}",
+                               "dedupe_key": f"external:{document['id']}",
+                               "result": {"id": document["id"], "title": document["title"],
+                                          "url": document["url"], "domain": document["domain"],
+                                          "snippet": document["snippet"], "excerpt": chunk[:2200],
+                                          "fetched_at": document["fetched_at"], "source_kind": "external",
+                                          "metadata": metadata}})
     source_chunks = ([] if source_kind == "external" or not analysis_hash else
                      rows("SELECT relative_path,line_start,line_end,content,updated_at FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? ORDER BY relative_path,chunk_index LIMIT 10000", (project_id, analysis_hash)))
     for chunk in source_chunks:
         path = chunk["relative_path"]
-        matched = query_terms & knowledge_terms(chunk["content"])
-        path_matches = query_terms & knowledge_terms(path)
-        score = len(matched) / max(1, len(query_terms)) + 0.7 * len(path_matches) / max(1, len(query_terms))
-        if score > 0:
-            scored.append({"title": path, "path": path, "url": "", "domain": "本地项目",
-                           "snippet": "", "excerpt": chunk["content"][:2200], "score": round(score, 3),
-                           "line_start": chunk["line_start"], "line_end": chunk["line_end"],
-                           "fetched_at": chunk["updated_at"], "source_kind": "project_file"})
-    return sorted(scored, key=lambda item: item["score"], reverse=True)[:limit]
+        candidates.append({"text": chunk["content"], "field_text": path,
+                           "dedupe_key": f"project:{path}:{chunk['line_start']}",
+                           "result": {"title": path, "path": path, "url": "", "domain": "本地项目",
+                                      "snippet": "", "excerpt": chunk["content"][:2200],
+                                      "line_start": chunk["line_start"], "line_end": chunk["line_end"],
+                                      "fetched_at": chunk["updated_at"], "source_kind": "project_file"}})
+    query_frequency = knowledge_term_frequencies(query)
+    tokenized: list[dict[str, Any]] = []
+    document_frequency = {term: 0 for term in query_terms}
+    total_length = 0
+    for candidate in candidates:
+        frequencies = knowledge_term_frequencies(candidate["text"])
+        length = sum(frequencies.values())
+        total_length += length
+        for term in query_terms:
+            if frequencies.get(term, 0): document_frequency[term] += 1
+        tokenized.append({**candidate, "frequencies": {term: frequencies[term] for term in query_terms if frequencies.get(term)}, "length": length})
+    document_count = max(1, len(tokenized))
+    average_length = max(1.0, total_length / document_count)
+    idf = {term: math.log(1.0 + (document_count - frequency + 0.5) / (frequency + 0.5))
+           for term, frequency in document_frequency.items()}
+    ranked: list[dict[str, Any]] = []
+    for candidate in tokenized:
+        frequencies = candidate["frequencies"]
+        length = candidate["length"]
+        score = 0.0
+        matched_terms = []
+        for term, query_count in query_frequency.items():
+            frequency = frequencies.get(term, 0)
+            if not frequency: continue
+            matched_terms.append(term)
+            normalized_length = 1.2 * (1.0 - 0.75 + 0.75 * length / average_length)
+            term_score = idf.get(term, 0.0) * (frequency * 2.2) / (frequency + normalized_length)
+            score += term_score * min(2.0, 1.0 + 0.15 * (query_count - 1))
+        field_terms = query_terms & knowledge_terms(candidate["field_text"])
+        score += sum(idf.get(term, 0.0) * 1.6 for term in field_terms)
+        normalized_query = re.sub(r"\s+", "", query.lower())
+        normalized_text = re.sub(r"\s+", "", candidate["text"].lower())
+        if len(normalized_query) >= 4 and normalized_query in normalized_text:
+            score += 0.35
+        if score <= 0: continue
+        result = candidate["result"]
+        result["score"] = round(score, 4)
+        result["matched_terms"] = sorted(set(matched_terms) | field_terms)
+        ranked.append({"score": score, "dedupe_key": candidate["dedupe_key"], "result": result})
+    best_by_source: dict[str, dict[str, Any]] = {}
+    for item in ranked:
+        previous = best_by_source.get(item["dedupe_key"])
+        if previous is None or item["score"] > previous["score"]:
+            best_by_source[item["dedupe_key"]] = item
+    return [item["result"] for item in sorted(best_by_source.values(), key=lambda item: item["score"], reverse=True)[:limit]]
 
 
 def knowledge_source_label(item: dict[str, Any]) -> str:
