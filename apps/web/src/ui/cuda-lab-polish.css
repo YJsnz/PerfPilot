@@ -1,0 +1,52 @@
+/* CUDA Lab surfaces expose tool readiness and evidence before build actions. */
+.cuda-lab-shell { gap: 20px; }
+.cuda-lab-hero { min-height: 190px; padding: clamp(22px, 3vw, 34px); border-radius: 16px; }
+.cuda-lab-hero h2 { font: 650 clamp(24px, 2.4vw, 32px)/1.2 var(--pp-font-display); letter-spacing: -.04em; }
+.cuda-lab-hero p { max-width: 68ch; font-size: 15px; line-height: 1.65; }
+.cuda-lab-eyebrow { font-size: 11px; }
+.cuda-lab-chip { min-width: 190px; padding: 14px 16px; border-radius: 11px; }
+.cuda-lab-chip b { font-size: 14px; }
+.cuda-lab-chip small { font-size: 12px; }
+.cuda-lab-overview { gap: 12px; }
+.cuda-lab-overview article { min-height: 106px; padding: 16px; border-radius: 12px; background: linear-gradient(145deg, #26292a, #222425); }
+.cuda-lab-overview small, .cuda-lab-overview span { font-size: 12px; line-height: 1.5; }
+.cuda-lab-overview b { margin-top: 8px; font-size: 15px; }
+.cuda-lab-grid { gap: 16px; }
+.cuda-lab-card { padding: clamp(18px, 2vw, 25px); border-radius: 14px; background: #232526; }
+.cuda-lab-card-heading { margin-bottom: 20px; }
+.cuda-lab-card-heading > span { width: 38px; height: 38px; border-radius: 10px; }
+.cuda-lab-card-heading h3, .cuda-lab-flow h3 { font: 650 17px/1.35 var(--pp-font-display); }
+.cuda-lab-card-heading p { font-size: 13px; line-height: 1.55; }
+.cuda-lab-shell .cuda-lab-source .module-field { margin-block: 14px; font-size: 13px; }
+.cuda-lab-shell .cuda-lab-source .module-field input,
+.cuda-lab-shell .cuda-lab-source .module-field textarea,
+.cuda-lab-shell .cuda-lab-source .module-field select { min-height: 40px; padding-inline: 11px; border-radius: 8px; font: 14px/1.5 var(--pp-font-body); }
+.cuda-lab-shell .cuda-lab-source .module-field textarea { min-height: 96px; padding-block: 10px; }
+.cuda-lab-actions { gap: 10px; margin-top: 18px; }
+.cuda-lab-actions .primary, .cuda-lab-actions .quiet-button { min-height: 42px; padding-inline: 14px; border-radius: 9px; font-size: 13px; }
+.cuda-lab-flow { padding: 22px; }
+.cuda-lab-flow > h3 { font-size: 19px; }
+.cuda-lab-steps { gap: 7px; }
+.cuda-lab-steps > div { gap: 13px; padding-block: 10px; }
+.cuda-lab-steps i { width: 31px; height: 31px; flex-basis: 31px; font-size: 12px; }
+.cuda-lab-steps > div:not(:last-child)::after { left: 15px; top: 39px; }
+.cuda-lab-steps b { font-size: 13px; }
+.cuda-lab-steps small { font-size: 12px; line-height: 1.5; }
+.cuda-lab-main-action { min-height: 44px; border-radius: 9px; font-size: 13px; }
+.cuda-lab-lock-note { padding: 12px; border-radius: 9px; font-size: 12px; }
+.cuda-lab-empty { min-height: 280px; border-radius: 14px; }
+.cuda-lab-empty h3 { font: 650 18px var(--pp-font-display); }
+.cuda-lab-empty p { font-size: 14px; line-height: 1.65; }
+.cuda-lab-shell .cuda-result, .cuda-lab-shell .diagnosis-card { padding: 15px; border-radius: 10px; }
+.cuda-lab-shell .cuda-result small, .cuda-lab-shell .diagnosis-card small,
+.cuda-lab-shell .diagnosis-card p { font-size: 13px; line-height: 1.6; }
+.cuda-lab-shell .cuda-metric-list span, .cuda-lab-shell .cuda-metric-list b { font-size: 12px; }
+.cuda-lab-shell :focus-visible { outline: 2px solid var(--pp-focus); outline-offset: 3px; }
+@media (max-width: 760px) {
+  .cuda-lab-hero { padding: 19px; }
+  .cuda-lab-overview article { min-height: 92px; }
+  .cuda-lab-card { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cuda-lab-hero::after { display: none; }
+}
