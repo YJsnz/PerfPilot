@@ -3703,7 +3703,7 @@ def build_task_report(task_id: str) -> str:
             display_values = [f"{value:.3f} ms" if isinstance(value, (int, float)) else "—" for value in values]
             lines.append("| " + " | ".join([str(item.get("kind", "unknown")), *display_values,
                                                str(stage_metrics.get("status", "unavailable"))]) + " |")
-        lines.extend(["", "### 辅助进程资源指标", "", "CPU/RSS 进程树值按 Runner 约 50 ms 采样的可观察后代聚合；短命进程、脱离父子关系的守护进程和采样间隔内的峰值可能漏计。", "", "| 类型 | 直接进程 CPU 中位数 (s) | 进程树 CPU 中位数 (s) | 直接进程峰值 RSS 中位数 (MiB) | 进程树聚合 RSS 中位数 (MiB) | 进程树 RSS 最大值 (MiB) | 进程树数量峰值 | 读字节中位数 | 写字节中位数 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"])
+        lines.extend(["", "### 辅助进程资源指标", "", "进程树指标按 Runner 约 250 ms 采样的可观察后代聚合；短命进程、脱离父子关系的守护进程和采样间隔内的峰值可能漏计。", "", "| 类型 | 直接进程 CPU 中位数 (s) | 进程树 CPU 中位数 (s) | 直接进程峰值 RSS 中位数 (MiB) | 进程树聚合 RSS 中位数 (MiB) | 进程树 RSS 最大值 (MiB) | 进程树数量峰值 | 直接进程读取字节 | 进程树读取字节 | 直接进程写入字节 | 进程树写入字节 | I/O 计数器 | 硬约束 | 状态 |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"])
         for item in experiments:
             secondary = item.get("secondary_metrics") or {}
             cpu_metric = secondary.get("cpu_time_seconds") or {}
@@ -3713,10 +3713,12 @@ def build_task_report(task_id: str) -> str:
             process_tree = secondary.get("process_tree_count") or {}
             tree_cpu = secondary.get("process_tree_cpu_time_seconds") or {}
             tree_rss = secondary.get("process_tree_peak_rss_mb") or {}
+            tree_read = secondary.get("process_tree_read_bytes") or {}
+            tree_write = secondary.get("process_tree_write_bytes") or {}
             io_kind = secondary.get("io_counter_kind") or "unavailable"
             checks = item.get("constraint_checks") or {}
             check_summary = ", ".join(f"{name}: {check.get('status')} ({check.get('actual_max', '—')}/{check.get('limit')}{check.get('unit', '')})" for name, check in checks.items()) or "未配置"
-            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {tree_cpu.get('median') if tree_cpu.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {tree_rss.get('median') if tree_rss.get('median') is not None else '—'} | {tree_rss.get('peak') if tree_rss.get('peak') is not None else '—'} | {process_tree.get('peak') if process_tree.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {io_kind} | {check_summary} | CPU {cpu_metric.get('status', 'unavailable')} / tree CPU {tree_cpu.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / tree RSS {tree_rss.get('status', 'unavailable')} / process tree {process_tree.get('status', 'unavailable')} / I/O {io_read.get('status', 'unavailable')} |")
+            lines.append(f"| {item.get('kind')} | {cpu_metric.get('median') if cpu_metric.get('median') is not None else '—'} | {tree_cpu.get('median') if tree_cpu.get('median') is not None else '—'} | {rss_metric.get('median') if rss_metric.get('median') is not None else '—'} | {tree_rss.get('median') if tree_rss.get('median') is not None else '—'} | {tree_rss.get('peak') if tree_rss.get('peak') is not None else '—'} | {process_tree.get('peak') if process_tree.get('peak') is not None else '—'} | {io_read.get('median') if io_read.get('median') is not None else '—'} | {tree_read.get('median') if tree_read.get('median') is not None else '—'} | {io_write.get('median') if io_write.get('median') is not None else '—'} | {tree_write.get('median') if tree_write.get('median') is not None else '—'} | {io_kind} / {tree_read.get('source') or 'tree unavailable'} | {check_summary} | CPU {cpu_metric.get('status', 'unavailable')} / tree CPU {tree_cpu.get('status', 'unavailable')} / RSS {rss_metric.get('status', 'unavailable')} / tree RSS {tree_rss.get('status', 'unavailable')} / process tree {process_tree.get('status', 'unavailable')} / direct I/O {io_read.get('status', 'unavailable')} / tree I/O {tree_read.get('status', 'unavailable')} |")
     else: lines.append("尚无对照实验数据。")
     provenance_records = provenance_records_for_task(task_id)
     lines.extend(["", "## 证据来源", "", "| 类型 | 来源 | 状态 | 时间 | 摘要 |", "|---|---|---|---|---|"])
@@ -4664,6 +4666,11 @@ class ProcessResourceSampler:
         self.tree_cpu_seconds_by_identity: dict[tuple[int, int], float] = {}
         self.tree_peak_rss_bytes: int | None = None
         self.tree_cpu_time_seconds: float | None = None
+        self.tree_io_start_by_identity: dict[tuple[int, int], tuple[int, int]] = {}
+        self.tree_io_bytes_by_identity: dict[tuple[int, int], tuple[int, int]] = {}
+        self.tree_io_counter_kinds: set[str] = set()
+        self.tree_io_status = "unavailable"
+        self.tree_io_unavailable_reason = "当前系统没有受支持的进程树 I/O 计数器。"
         self.tree_sample_count = 0
         self.tree_sample_interval_seconds = 0.25
         self.tree_next_sample_at = 0.0
@@ -4807,10 +4814,32 @@ class ProcessResourceSampler:
                     record = records.get(pid)
                     if record is None: continue
                     _, start_ticks, cpu_ticks, _ = record
-                    self.tree_cpu_seconds_by_identity[(pid, start_ticks)] = cpu_ticks / self.clock_ticks
+                    identity = (pid, start_ticks)
+                    self.tree_cpu_seconds_by_identity[identity] = cpu_ticks / self.clock_ticks
                 self.tree_cpu_time_seconds = sum(self.tree_cpu_seconds_by_identity.values())
                 resident_bytes = sum(record[3] for record in samples)
                 self.tree_peak_rss_bytes = max(self.tree_peak_rss_bytes or 0, resident_bytes)
+                io_sampled = 0
+                for pid in observed:
+                    record = records.get(pid)
+                    if record is None: continue
+                    io_values: dict[str, int] = {}
+                    try:
+                        for line in (Path("/proc") / str(pid) / "io").read_text(encoding="ascii").splitlines():
+                            key, _, value = line.partition(":")
+                            if key in {"read_bytes", "write_bytes"}: io_values[key] = int(value.strip())
+                    except (OSError, ValueError):
+                        continue
+                    if len(io_values) != 2: continue
+                    identity = (pid, record[1])
+                    current_io = (io_values["read_bytes"], io_values["write_bytes"])
+                    initial_io = self.tree_io_start_by_identity.setdefault(identity, current_io)
+                    self.tree_io_bytes_by_identity[identity] = (max(0, current_io[0] - initial_io[0]),
+                                                                max(0, current_io[1] - initial_io[1]))
+                    io_sampled += 1
+                self.tree_io_counter_kinds.add("linux_process_tree_storage_io_bytes")
+                self.tree_io_status = "measured" if io_sampled == len(observed) else "partial" if io_sampled else "unavailable"
+                self.tree_io_unavailable_reason = None if self.tree_io_status == "measured" else "部分进程的 /proc/<pid>/io 不可读。"
                 self.tree_sample_count += 1
                 self.tree_status = "measured" if len(samples) == len(observed) else "partial"
                 self.tree_unavailable_reason = None if self.tree_status == "measured" else "部分进程在快照读取期间退出或不可读。"
@@ -4828,6 +4857,7 @@ class ProcessResourceSampler:
             current_cpu: dict[tuple[int, int], float] = {}
             current_resident = 0
             sampled = 0
+            io_sampled = 0
             for pid in pids:
                 handle = self.kernel.OpenProcess(0x0400 | 0x0010, False, pid)
                 if not handle: continue
@@ -4843,6 +4873,13 @@ class ProcessResourceSampler:
                         current_cpu[identity] = self._filetime_seconds(kernel_time) + self._filetime_seconds(user_time)
                         current_resident += int(counters.working_set_size)
                         sampled += 1
+                        io_counters = self.IoCounters()
+                        if self.kernel.GetProcessIoCounters(handle, ctypes.byref(io_counters)):
+                            current_io = (int(io_counters.read_transfer_count), int(io_counters.write_transfer_count))
+                            initial_io = self.tree_io_start_by_identity.setdefault(identity, current_io)
+                            self.tree_io_bytes_by_identity[identity] = (max(0, current_io[0] - initial_io[0]),
+                                                                        max(0, current_io[1] - initial_io[1]))
+                            io_sampled += 1
                 except (OSError, AttributeError):
                     continue
                 finally:
@@ -4854,6 +4891,9 @@ class ProcessResourceSampler:
             self.tree_cpu_seconds_by_identity.update(current_cpu)
             self.tree_cpu_time_seconds = sum(self.tree_cpu_seconds_by_identity.values())
             self.tree_peak_rss_bytes = max(self.tree_peak_rss_bytes or 0, current_resident)
+            self.tree_io_counter_kinds.add("windows_process_tree_io_transfer_bytes")
+            self.tree_io_status = "measured" if io_sampled == len(pids) else "partial" if io_sampled else "unavailable"
+            self.tree_io_unavailable_reason = None if self.tree_io_status == "measured" else "部分进程的 Windows I/O 计数器不可读。"
             self.tree_sample_count += 1
             self.tree_status = "measured" if sampled == len(pids) else "partial"
             self.tree_unavailable_reason = None if self.tree_status == "measured" else "部分进程在快照读取期间退出或访问被拒绝。"
@@ -4879,6 +4919,11 @@ class ProcessResourceSampler:
             "sample_count": self.tree_sample_count,
             "scope": "observed command descendants; approximately 250 ms sampled aggregate, short-lived or detached processes can be missed",
             "unavailable_reason": self.tree_unavailable_reason,
+            "io_status": self.tree_io_status,
+            "read_bytes": sum(value[0] for value in self.tree_io_bytes_by_identity.values()) if self.tree_io_bytes_by_identity else None,
+            "write_bytes": sum(value[1] for value in self.tree_io_bytes_by_identity.values()) if self.tree_io_bytes_by_identity else None,
+            "io_counter_kind": ", ".join(sorted(self.tree_io_counter_kinds)) if self.tree_io_counter_kinds else None,
+            "io_unavailable_reason": self.tree_io_unavailable_reason,
         }
         result["gpu_memory"] = self.gpu_memory.result() if self.gpu_memory else {
             "status": "not_configured", "peak_vram_gb": None, "sample_count": 0,
@@ -5214,7 +5259,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "io_counter_kind": None, "scope": "guest process metrics unavailable for WSL sandbox",
             "process_tree_resources": {"status": "unavailable", "cpu_time_seconds": None, "peak_rss_mb": None,
                                         "sample_count": 0, "scope": "WSL guest process tree is not sampled by host Runner",
-                                        "unavailable_reason": "WSL guest PID is not the host wsl.exe PID."},
+                                        "unavailable_reason": "WSL guest PID is not the host wsl.exe PID.",
+                                        "io_status": "unavailable", "read_bytes": None, "write_bytes": None,
+                                        "io_counter_kind": None, "io_unavailable_reason": "WSL guest I/O is not sampled by host Runner."},
             "gpu_memory": {"status": "unavailable", "peak_vram_gb": None, "sample_count": 0,
                            "scope": "nvidia-smi process attribution unavailable for WSL guest process",
                            "source": "nvidia-smi", "unavailable_reason": "WSL guest PID is not the host wsl.exe PID."},
@@ -5632,6 +5679,13 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                        if isinstance(item.get("peak_rss_mb"), (int, float))]
     tree_resources_complete = (len(tree_resource_samples) == sample_count and sample_count > 0
                                and all(item.get("status") == "measured" for item in tree_resource_samples))
+    tree_io_read_values = [item["read_bytes"] for item in tree_resource_samples
+                           if isinstance(item.get("read_bytes"), (int, float))]
+    tree_io_write_values = [item["write_bytes"] for item in tree_resource_samples
+                            if isinstance(item.get("write_bytes"), (int, float))]
+    tree_io_complete = (len(tree_resource_samples) == sample_count and sample_count > 0
+                        and tree_resources_complete and all(item.get("io_status") == "measured" for item in tree_resource_samples))
+    tree_io_counter_kinds = sorted({item["io_counter_kind"] for item in tree_resource_samples if item.get("io_counter_kind")})
     io_counter_kinds = sorted({item["io_counter_kind"] for item in process_resource_samples if item.get("io_counter_kind")})
     constraints = config.get("hard_constraints") if isinstance(config.get("hard_constraints"), dict) else {}
     constraint_checks: dict[str, dict[str, Any]] = {}
@@ -5751,6 +5805,28 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             "unavailable_reason": None if tree_resources_complete else next(
                 (item.get("unavailable_reason") for item in tree_resource_samples if item.get("unavailable_reason")),
                 "每次运行都需要完整的进程树遥测。"),
+        },
+        "process_tree_read_bytes": {
+            "status": "measured" if tree_io_complete and len(tree_io_read_values) == sample_count else
+                      "partial" if tree_io_read_values else "unavailable",
+            "unit": "bytes", "samples": tree_io_read_values,
+            "median": statistics.median(tree_io_read_values) if tree_io_complete and len(tree_io_read_values) == sample_count else None,
+            "scope": "observed command descendants; approximately 250 ms sampled cumulative counter deltas",
+            "source": ", ".join(tree_io_counter_kinds) or None,
+            "unavailable_reason": None if tree_io_complete else next(
+                (item.get("io_unavailable_reason") for item in tree_resource_samples if item.get("io_unavailable_reason")),
+                "每次测量都需要完整的进程树 I/O 遥测。"),
+        },
+        "process_tree_write_bytes": {
+            "status": "measured" if tree_io_complete and len(tree_io_write_values) == sample_count else
+                      "partial" if tree_io_write_values else "unavailable",
+            "unit": "bytes", "samples": tree_io_write_values,
+            "median": statistics.median(tree_io_write_values) if tree_io_complete and len(tree_io_write_values) == sample_count else None,
+            "scope": "observed command descendants; approximately 250 ms sampled cumulative counter deltas",
+            "source": ", ".join(tree_io_counter_kinds) or None,
+            "unavailable_reason": None if tree_io_complete else next(
+                (item.get("io_unavailable_reason") for item in tree_resource_samples if item.get("io_unavailable_reason")),
+                "每次测量都需要完整的进程树 I/O 遥测。"),
         },
         "io_counter_kind": io_counter_kinds[0] if len(io_counter_kinds) == 1 else ", ".join(io_counter_kinds) if io_counter_kinds else None,
     }
