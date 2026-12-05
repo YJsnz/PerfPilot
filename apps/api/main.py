@@ -2047,7 +2047,7 @@ def external_document_metadata(content: str, declared: dict[str, str], last_modi
     if last_modified and not metadata.get("modified_at"):
         metadata["modified_at"] = last_modified[:120]
         provenance["modified_at"] = "http_last_modified_header"
-    version_pattern = re.compile(r"\b(Python|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy|CMake|GCC|Clang)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", re.IGNORECASE)
+    version_pattern = re.compile(r"\b(Python|Node(?:\.js)?|npm|CUDA|PyTorch|TensorFlow|ONNX Runtime|ONNX|Numba|OpenCV|NumPy|CMake|GCC|Clang)\s*(?:v|version\s*)?(\d+(?:\.\d+){0,2})\b", re.IGNORECASE)
     versions = sorted({f"{name} {version}" for name, version in version_pattern.findall(content)})[:12]
     if versions:
         metadata["technology_versions"] = versions
