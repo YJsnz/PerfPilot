@@ -2893,6 +2893,34 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile,
                    and isinstance(i.get("improvement_percent"), (int, float)) else -0.75 for i in outcomes]
         scores[direction] = (1 + (direction == preferred) * 0.55 + bonus
                              + sum(rewards) / (1 + len(rewards)) - tried.count(direction) * 1.5)
+    # A non-dominated alternative can guide the next search without promoting it.
+    gaps = {}
+    for name in spec.get("secondary_objectives", []):
+        if name not in PARETO_SECONDARY_METRICS:
+            continue
+        field, direction, _ = PARETO_SECONDARY_METRICS[name]
+        observed = (reference.get("secondary_metrics") or {}).get(field) or {}
+        value = observed.get("median")
+        if observed.get("status") != "measured" or not isinstance(value, (float, int)):
+            continue
+        weight = (spec.get("objective_weights") or {}).get(name, 1.0)
+        for point in frontier or []:
+            alt = point.get("metrics", {}).get(name, {}).get("value")
+            if not isinstance(alt, (float, int)) or not math.isfinite(alt):
+                continue
+            delta = (alt - value) if direction == "maximize" else (value - alt)
+            gap = weight * delta / max(abs(value), abs(alt), 1e-12)
+            if gap > gaps.get(name, {}).get("weighted_gap", 0):
+                gaps[name] = {"weighted_gap": gap, "experiment_id": point["experiment_id"]}
+    if gaps:
+        focus = max(gaps, key=lambda k: gaps[k]["weighted_gap"])
+        direction = {"peak_memory_mb": "memory_optimization", "peak_vram_gb": "cuda_kernel",
+                     "read_bytes": "io_optimization", "write_bytes": "io_optimization",
+                     "io_requests_per_second": "io_optimization", "cpu_time_seconds": "cpu_optimization",
+                     "latency_ms": "algorithm_change", "throughput": "cpu_optimization"}[focus]
+        if direction in scores:
+            scores[direction] += min(1.25, 3 * gaps[focus]["weighted_gap"])
+        reason += f"，参考 Pareto 实验 {gaps[focus]['experiment_id']}，兼顾 {focus}"
     ranked = sorted(allowed, key=lambda key: -scores[key])
     if not ranked:
         return None
@@ -2907,7 +2935,7 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile,
     if tried:
         reason += "，结合当前版本未晋级记录优先探索尝试较少的方向"
     return {"technique": key, "reason": reason, "reference_id": reference["experiment_id"],
-            "allocation": allocation, "scores": {k: round(v, 3) for k, v in scores.items()},
+            "pareto_gaps": gaps, "allocation": allocation, "scores": {k: round(v, 3) for k, v in scores.items()},
             "remaining": [k for k in ranked[1:] if k not in tried],
             "recent": [{k: item.get(k) for k in ("technique", "status", "correctness_status",
                         "improvement_percent", "experiment_id")} for item in iterations[-4:]]}
@@ -6529,7 +6557,7 @@ def refresh_pareto_recommendation(state: dict[str, Any], spec: dict[str, Any]) -
         "title": preferred.get("title", "候选方案"),
         "weighted_score": preferred.get("weighted_score"),
         "weights": weights,
-        "explanation": "按主目标权重 1 与用户设置的次目标权重，对当前非支配候选逐指标归一化后排序；仅是偏好推荐，不改变正确性门槛或主目标候选接受规则。",
+        "explanation": "按主目标权重 1 与用户设置的次目标权重，对当前非支配候选逐指标归一化后排序；非支配点的次目标优势会引导后续搜索，保留正确性与主目标晋级门槛。",
     }
 
 
@@ -7153,7 +7181,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             route = plan_candidate_route(optimization_spec, selected_target, reference,
                                          state["iterations"], bool(cuda_sources), baseline_profile,
                                          history_prior if app_settings()["memory"]["enabled"] else {},
-                                         max_iterations - current_iteration + 1)
+                                         max_iterations - current_iteration + 1, state.get("pareto_frontier"))
             if not route:
                 state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
                 break
