@@ -261,3 +261,52 @@ body .execution-target-menu { background: white; border-color: var(--pp-border);
 body .execution-target-menu :is(.execution-target-option,.execution-target-menu-label,.execution-target-option span) { color: var(--pp-text-secondary); }
 body .execution-target-menu .execution-target-option:is([data-highlighted],[data-state="checked"]) { background: #e7f1ff; }
 body .execution-target-menu .execution-target-option svg { color: var(--pp-accent); }
+
+/* Keep configuration out of the chat column's height budget. */
+#root .app-shell .chat-task-bar {
+  display: flex; gap: 12px; align-items: center; padding: 7px 16px;
+  border-bottom: 1px solid var(--pp-border-soft); flex: none;
+}
+#root .app-shell .chat-task-bar > span {
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 14px; color: var(--pp-text-muted);
+}
+#root .app-shell .chat-task-bar button, #root .app-shell .chat-spec-dialog header button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; flex: none;
+  color: var(--pp-accent); background: #e7f1ff; border: 0; border-radius: 18px; font-size: 14px;
+}
+#root .app-shell .conversation-scroll { padding: 16px clamp(12px,2vw,28px); overflow-y: auto; overscroll-behavior: contain; }
+#root .app-shell .conversation-label { display: none; }
+#root .app-shell .agent-compose-area { padding: 10px 12px 12px; }
+#root .app-shell .agent-composer textarea { max-height: 18dvh; }
+#root .app-shell .chat-spec-dialog {
+  width: min(840px,94vw); max-height: 88dvh; overflow: auto; overscroll-behavior: contain;
+  padding: 0 18px 16px; margin: auto; border: none; border-radius: 22px;
+  background: white; box-shadow: var(--pp-shadow-overlay); color: var(--pp-text);
+}
+.chat-spec-dialog::backdrop { background: #15152455; backdrop-filter: blur(5px); }
+#root .chat-spec-dialog header {
+  display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0;
+  padding: 14px 0; background: white; z-index: 1; font-size: 18px;
+}
+#root .app-shell .chat-spec-dialog .agent-pinned-context { padding: 12px; background: var(--pp-surface-inset); border-radius: 14px; margin-bottom: 12px; }
+#root .app-shell .chat-spec-dialog .agent-pinned-goal p { display: block; white-space: normal; overflow-wrap: anywhere; max-height: none; }
+#root .app-shell .chat-spec-dialog [role=alert] { color: var(--pp-danger); }
+#root .app-shell .chat-spec-dialog .optimization-spec-footer button:not(:disabled) { background: var(--pp-accent); color: white; }
+@media (min-width: 761px) {
+  #root .app-shell:is(.work-mode,.agent-mode)[data-module="总览"] .page-content { height: calc(100dvh - 56px); min-height: 490px; }
+}
+@media (max-width: 960px) {
+  #root .app-shell .agent-heading .agent-session, #root .app-shell .agent-local-chip { display: none; }
+}
+#root .app-shell .agent-conversation { container: chat / inline-size; }
+@container chat (max-width: 560px) {
+  #root .app-shell .agent-local-chip, #root .app-shell .agent-model-chip { display: none; }
+  #root .app-shell .agent-composer-footer { flex-wrap: nowrap; }
+  #root .app-shell .agent-composer-tools { min-width: 0; }
+  #root .app-shell .agent-composer-tools label { flex-direction: row; align-items: center; }
+  #root .app-shell .agent-composer-tools label > span:first-child { display: none; }
+}
+@container chat (max-width: 390px) {
+  #root .app-shell .agent-heading .agent-session { display: none; }
+}
