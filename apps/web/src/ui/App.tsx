@@ -170,7 +170,7 @@ const fileKinds: [string[], LucideIcon, string][] = [
 // Move only the inner rim. Content stays still while the light direction changes.
 function reflectGlass(event: React.PointerEvent<HTMLDivElement>) {
   if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return
-  const surface = event.target.closest<HTMLElement>('.topbar,.agent-composer,.chat-compose,.rail-icon,.chat-suggestions button')
+  const surface = event.target.closest<HTMLElement>('.topbar,.agent-composer,.chat-compose,.rail-icon,.chat-suggestions button,.skill-store-toolbar,.optimizer-workflow-nav,.optimizer-context-strip,.cuda-lab-actions,.module-actions,.skill-detail-actions,.tools-disclosure')
   if (!surface || matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const rect = surface.getBoundingClientRect()
   const x = (event.clientX - rect.left) / rect.width

@@ -334,27 +334,60 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
 
 /* Only the floating controls sample content below them. */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  @media (prefers-contrast: no-preference) and (forced-colors: none) {
-    #root .app-shell {
+  @media (prefers-contrast: no-preference) and (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
+    :root {
       --glass-rim: inset var(--rim-x,1px) var(--rim-y,2px) 2px #fff,
         inset calc(-1 * var(--rim-x,1px)) calc(-1 * var(--rim-y,2px)) 3px #73839c38,
         inset 0 0 0 1px #ffffffab, 0 0 0 1px #25304a12;
       --glass-depth: 0 3px 6px #1a28410a, 0 12px 28px -8px #20345929;
     }
-    #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip) {
-      background: rgb(255 255 255 / 52%);
+    #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip,
+      .skill-store-toolbar,.optimizer-workflow-nav,.cuda-lab-actions,.module-actions,.skill-detail-actions,.tools-disclosure),
+    body :is(.global-search-dialog,.execution-target-menu,.import-dialog-content,.settings-center.settings-dialog-content),
+    #root .app-shell :is(.chat-spec-dialog,.slash-skill-menu) {
+      background: rgb(255 255 255 / 76%);
       border: 1px solid #ffffffbf;
       -webkit-backdrop-filter: blur(16px) saturate(155%);
       backdrop-filter: blur(16px) saturate(155%);
       box-shadow: var(--glass-rim),var(--glass-depth);
       border-radius: 28px;
     }
-    #root .app-shell .topbar { position: sticky; top: 6px; }
+    #root .app-shell .topbar { position: sticky; top: 6px; background: #ffffff91; }
+    #root .app-shell :is(.skill-store-toolbar,.optimizer-workflow-nav,.cuda-lab-actions,.module-actions,.skill-detail-actions) {
+      padding: 8px; margin-inline: 0; border-radius: 21px;
+    }
+    #root .app-shell :is(.cuda-lab-actions,.module-actions,.skill-detail-actions) {
+      width: fit-content; max-width: 100%;
+    }
+    #root .app-shell :is(.cuda-lab-actions,.module-actions,.skill-detail-actions):empty { display: none; }
+    #root .app-shell .optimizer-workflow-nav .optimizer-workflow-step {
+      border-color: transparent; border-radius: 15px;
+    }
+    #root .app-shell .optimizer-workflow-nav .optimizer-workflow-step:hover,
+    #root .app-shell .module-project-select.selected { background: #e4efff; }
+    #root .app-shell .optimizer-context-strip { border-radius: 18px; overflow: hidden; }
+    #root .app-shell .optimizer-context-strip .optimizer-context-field {
+      background: #ffffff54; border-color: #22243812;
+    }
+    #root .app-shell .skill-store-toolbar .skill-store-search { min-width: 0; flex: 1 1 235px; }
+    #root .app-shell .skill-store-toolbar .skill-store-tabs { background: #33334c0c; }
+    #root .app-shell .skill-store-detail { top: 146px; }
+    #root .app-shell :is(.skill-store-toolbar,.optimizer-context-strip) { top: 70px; }
+    @media (max-width: 1050px), (max-height: 660px) {
+      #root .app-shell :is(.skill-store-toolbar,.optimizer-context-strip,.skill-store-detail) { position: static; top: auto; }
+    }
+    body :is(.global-search-dialog,.import-dialog-content,.settings-center.settings-dialog-content,.execution-target-menu),
+    #root .app-shell :is(.chat-spec-dialog,.slash-skill-menu) {
+      background: #ffffffeb; border-radius: 22px; box-shadow: var(--glass-rim),var(--pp-shadow-overlay);
+    }
+    body .settings-center :is(.settings-center-nav,.settings-center-footer) { background: #edf0f799; }
+    body .settings-center .settings-center-nav button.selected { background: white; box-shadow: var(--lift); }
+    body .settings-center .settings-center-nav button.selected svg { color: var(--pp-accent); }
     #root .app-shell :is(.chat-compose,.agent-composer) textarea { background: transparent; }
     #root .app-shell :is(.agent-composer,.chat-compose):focus-within {
       box-shadow: var(--glass-rim),0 0 0 3px #007aff25,var(--glass-depth);
     }
-    #root .app-shell :is(.rail-selected,.rail-icon:hover,.chat-suggestions button,.execution-target-trigger,.search) {
+    #root .app-shell :is(.rail-selected,.rail-icon:hover,.chat-suggestions button) {
       background: #ffffff70; border-color: #ffffff90;
       box-shadow: var(--glass-rim),0 3px 8px #1625410d;
     }
@@ -370,7 +403,7 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
   }
 }
 @media (prefers-reduced-transparency: reduce) {
-  #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip,.rail-selected,.chat-suggestions button,.execution-target-trigger,.search) {
+  #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip,.rail-selected,.chat-suggestions button) {
     background: white; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: var(--lift);
   }
 }
@@ -378,4 +411,26 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
 #root .app-shell .top-actions .search { white-space: nowrap; }
 @media (min-width: 961px) {
   #root .app-shell .top-actions .search { width: max-content; min-width: 196px; }
+}
+
+/* Menus and dialogs need a legible opaque fallback even without backdrop support. */
+body .modal.import-dialog-content, #root .app-shell .slash-skill-menu {
+  color: var(--pp-text); background-color: var(--pp-glass); border-color: var(--pp-border-soft);
+}
+body .import-dialog-content :is(h2,p,span,label,button,input,small), #root .app-shell .slash-skill-menu-head {
+  color: var(--pp-text-secondary); background: transparent; border-color: var(--pp-border);
+}
+body .import-dialog-content input, #root .app-shell .slash-skill-icon { background: var(--pp-surface-inset); }
+#root .app-shell .agent-trial-panel { background: var(--pp-surface); }
+
+/* The score column can be much narrower than the complete workbench. */
+.optimizer-main { container: score-column / inline-size; min-width: 0; }
+@container score-column (max-width: 660px) {
+  #root .app-shell .optimizer-scoreboard { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  #root .app-shell .optimizer-score-primary { grid-column: 1/-1; border-right: none; }
+  #root .app-shell .optimizer-score-cell { min-width: 0; padding: 12px; overflow-wrap: anywhere; }
+}
+@container score-column (max-width: 370px) {
+  #root .app-shell .optimizer-scoreboard { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #root .app-shell .optimizer-score-primary + .optimizer-score-cell { grid-column: 1/-1; }
 }
