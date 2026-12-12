@@ -21,7 +21,7 @@ type EvidenceRecord = { id: string; evidence_type: string; source: string; statu
 type Props = {
   taskId: string
   projectName: string
-  onOpenProject: () => void
+  onOpenResults: () => void
   goal: string
   experimentBudget?: { candidate_iterations: number; samples_per_candidate: number; warmup_runs: number; adaptive_extra_samples?: number; adaptive_cv_threshold_percent?: number }
   secondaryObjectives?: string[]
@@ -184,6 +184,7 @@ const registeredToolLabels: Record<string, string> = {
 }
 
 export default function OptimizationWorkbench(props: Props) {
+  const [view, setView] = useState('实验进度')
   const [focusedOperationId, setFocusedOperationId] = useState('')
   const [evidenceRecords, setEvidenceRecords] = useState<EvidenceRecord[]>([])
   const [evidenceError, setEvidenceError] = useState('')
@@ -220,29 +221,19 @@ export default function OptimizationWorkbench(props: Props) {
     .filter((event, index, events) => index >= events.length - 5 || event.payload?.operation_id === focusedOperationId)
     .reverse()
   useEffect(() => {
-    if (!focusedOperationId) return
+    if (!focusedOperationId || view !== '诊断与证据') return
     document.getElementById(`tool-operation-${focusedOperationId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [focusedOperationId, recentActivities.length])
+  }, [focusedOperationId, recentActivities.length, view])
   const routeLabel = props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'
-  const hasMeasuredRound = baseline != null || Boolean(optimization?.iterations.some(item => item.median != null))
-  const hasCandidateDiff = Boolean(patchProposal?.unified_diff) || Boolean(optimization?.iterations.some(item => item.unified_diff))
-  const workflowCurrent = active ? 3 : terminal ? 5 : !props.configSaved ? 1 : !props.diagnostics ? 2 : !hasMeasuredRound ? 3 : !hasCandidateDiff ? 4 : 5
-  const workflowSteps = [
-    { label: '项目', detail: props.projectName || '当前项目', target: 'project' },
-    { label: '目标与设备', detail: props.configSaved ? '运行配置已保存' : routeLabel, target: 'optimization-environment' },
-    { label: '诊断', detail: props.diagnostics ? (props.diagnostics.measured ? '含实测证据' : '静态推断') : '等待项目诊断', target: 'optimization-diagnosis' },
-    { label: '实验', detail: active ? (stages[optimization?.stage || ''] || '迭代中') : hasMeasuredRound ? '已有测量记录' : '等待基线采集', target: 'optimization-experiments' },
-    { label: 'Diff 审查', detail: hasCandidateDiff ? '候选包含代码差异' : '查看候选与实验记录', target: 'optimization-review' },
-    { label: '导出', detail: active ? '迭代结束后导出项目' : '报告与项目包', target: 'optimization-export' },
-  ]
-  const workflowCompletion = [true, props.configSaved, Boolean(props.diagnostics), hasMeasuredRound, hasCandidateDiff, false]
-  function goToWorkflowStep(target: string) {
-    if (target === 'project') { props.onOpenProject(); return }
-    const destination = document.getElementById(target) || (target === 'optimization-diagnosis' ? document.getElementById('optimization-agent-activity') : null)
-    if (!destination) return
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    destination.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+  function showView(name: string) {
+    setView(name)
+    document.getElementById('desk-views')?.scrollIntoView({block: 'start'})
   }
+  const rounds = optimization?.iterations ?? []
+  const frameRate = /^fps/i.test(optimization?.metric_label || props.primaryMetricLabel)
+  const formatValue = (v?: number | null) => frameRate && v != null
+    ? v.toFixed(3) + ' FPS' : metric(v, optimization?.metric, optimization?.metric_label)
+  const scale = Math.max(0, baseline ?? 0, ...rounds.map(r => r.median ?? 0))
   const activeConstraints = [
     props.hardConstraints.preserve_functional_output ? '保持功能正确性' : '按退出码检查正确性',
     props.hardConstraints.max_runtime_ms != null ? `运行时 ≤ ${props.hardConstraints.max_runtime_ms} ms` : '',
@@ -287,55 +278,158 @@ export default function OptimizationWorkbench(props: Props) {
     sampleDomains.set(metricKey, { min, max, span: max - min || 1 })
   })
 
-  return <section className="optimizer-workbench">
+  const controls = (
+        <section className="optimizer-control-card" id="run-controls" tabIndex={-1}>
+          <span className="optimizer-kicker">RUN CONTROL</span><h3>{active ? '运行中' : '实验控制'}</h3>
+          <p>基线与最多 {iterationBudget} 轮候选各预热 {warmupBudget} 次，至少测量 {sampleBudget} 次。
+            {adaptiveExtraBudget > 0 ? `不足 3 次、首样本偏慢或 CV 超过 ${props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 ${adaptiveExtraBudget} 次。每组追加进程时间按单次超时值估算控制。` : '未启用追加采样。'}</p>
+          {props.buildApprovalRequired && <label className="optimizer-approval"><input type="checkbox" checked={props.buildApproved} onChange={e => props.setBuildApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机构建与测试</b><small>允许执行配置的构建/测试命令；GPU/CUDA 路线还会编译候选并运行 Compute Sanitizer。</small></span></label>}
+          <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准运行项目代码</b><small>允许本轮在临时项目副本中执行基线、候选或分析命令；这不是操作系统安全沙箱。</small></span></label>
+          {active ? <div className="optimizer-control-actions">{optimization?.status === 'paused' || optimization?.status === 'pausing' ? <Button variant="secondary" className="optimizer-resume" leadingIcon={<Play size={14}/>} onClick={props.onResumeOptimization} disabled={props.runnerBusy}>{optimization?.status === 'pausing' ? '撤销暂停' : '继续优化'}</Button> : <Button variant="secondary" className="optimizer-pause" leadingIcon={<Pause size={14}/>} onClick={props.onPauseOptimization} disabled={props.runnerBusy || optimization?.pause_requested}>暂停</Button>}<Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止'}</Button></div> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} loading={props.runnerBusy} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed}>
+            {props.runnerBusy ? '正在启动…' : <>{terminal ? '重新开始自动优化' : '批准并开始自动优化'}<ArrowRight size={16}/></>}
+          </Button>}
+          {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
+          {props.buildApprovalRequired && !props.buildApproved && <small className="optimizer-hint">此任务会执行构建或测试；请单独批准后继续。</small>}
+          {!props.projectContextShareAllowed && <small className="optimizer-hint">自动候选生成需要发送项目上下文；请先在设置 → 模型与 API 中授权。</small>}
+        </section>
+  )
+  if (props.fixedExecutionTarget) return <section className="optimizer-workbench cuda-run">
+        {controls}
+
+    <button className="quiet-button" onClick={props.onOpenResults}>查看实验结果与候选差异 <ArrowRight size={15}/></button>
+  </section>
+
+  return <section className="optimizer-workbench experiment-desk">
     <header className="optimizer-header" id="optimization-export">
       <div>
-        <div className="optimizer-eyebrow"><span/> PERFORMANCE WORKBENCH · {props.taskId.slice(0, 8)}</div>
+        <div className="optimizer-eyebrow"><span/> {props.projectName} · {routeLabel}</div>
         <h2>自动优化工作台</h2>
       </div>
       <div className="optimizer-header-actions">
         <span className={`optimizer-status ${active ? 'is-running' : terminal ? optimization?.status : ''}`}>
           <i/>{optimization?.status === 'paused' ? '已暂停' : optimization?.status === 'pausing' ? '暂停请求中' : active ? '自动迭代中' : terminal ? optimization?.status === 'complete' ? '已完成' : '已停止' : '等待开始'}
         </span>
-        <button className="optimizer-icon-button optimizer-project-export" onClick={props.onExportProject} disabled={active || props.exportProjectBusy} title={active ? '自动迭代结束后可导出当前最佳项目' : '打包完整项目源码、目录结构和配置'}><Package size={16}/><span>{props.exportProjectBusy ? '正在打包…' : '导出完整项目'}</span></button>
+        <button className="optimizer-icon-button jump-run" onClick={() => {
+          const controls = document.getElementById('run-controls')
+          controls?.focus({preventScroll: true})
+          controls?.scrollIntoView({block: 'center'})
+        }}><Play size={15}/>实验控制</button>
+        <button className="optimizer-icon-button optimizer-project-export" onClick={props.onExportProject} disabled={active || props.exportProjectBusy} title={active ? '自动迭代结束后可导出当前最佳项目' : '打包完整项目源码、目录结构和配置'}><Package size={16}/><span>{props.exportProjectBusy ? '正在打包…' : '导出项目'}</span></button>
         <button className="optimizer-icon-button" onClick={props.onExport} title="导出任务报告"><ArrowDownToLine size={17}/><span>导出报告</span></button>
       </div>
     </header>
     {props.exportProjectMessage && <div className="optimizer-export-message">{props.exportProjectMessage}</div>}
 
-    <div className="optimizer-context-strip" aria-label="固定任务上下文">
-      <div className="optimizer-context-field optimizer-context-goal"><span>当前目标</span><b title={props.goal}>{props.goal}</b></div>
-      <div className="optimizer-context-field"><span>项目类型</span><b title={props.projectType}>{props.projectType || '分析中'}</b></div>
-      <div className="optimizer-context-field"><span>主要指标</span><b>{props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</b></div>
-      <div className="optimizer-context-field optimizer-context-constraints"><span>硬约束</span><b>{activeConstraints.filter(Boolean).join(' · ')}</b></div>
-      <div className="optimizer-context-field"><span>目标设备</span><b>{routeLabel}</b></div>
-      <div className="optimizer-context-field optimizer-context-runtime"><span>运行时 Provider · {latestBackendRecord ? '最近实验' : '等待实测'}</span><b title={backendProviders ? `${backendLabel}（${backendProviders}）` : backendLabel}>{backendLabel}</b></div>
-    </div>
-
-    <nav className="optimizer-workflow-nav" aria-label="优化工作流程">
-      {workflowSteps.map((step, index) => <button type="button" key={step.target} className={`optimizer-workflow-step ${workflowCompletion[index] ? 'is-complete' : ''} ${index === workflowCurrent ? 'is-current' : ''}`} aria-current={index === workflowCurrent ? 'step' : undefined} onClick={() => goToWorkflowStep(step.target)}>
-        <span className="optimizer-workflow-index">{workflowCompletion[index] ? <Check size={13}/> : String(index + 1).padStart(2, '0')}</span>
-        <span className="optimizer-workflow-copy"><b>{step.label}</b><small>{step.detail}</small></span>
-        {index < workflowSteps.length - 1 && <i aria-hidden="true"/>}
-      </button>)}
-    </nav>
-
-    <section className="optimizer-target-card" id="optimization-environment">
-      <div className="optimizer-target-main">
-        <span className="optimizer-kicker"><Activity size={13}/> EXECUTION ENVIRONMENT · {props.executionTargetInfo?.confidence === 'high' ? 'HIGH CONFIDENCE' : 'PROJECT ANALYSIS'}</span>
-        <div className="optimizer-target-title"><h3>本轮推理与优化环境</h3><span className="optimizer-current-target">当前：{props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'}</span><span className="optimizer-recommended">Agent 建议：{props.executionTargetInfo?.options.find(item => item.id === props.executionTargetInfo?.recommended)?.label || 'CPU'}</span></div>
-        <p className="optimizer-target-direction"><b>实验方向</b><span>{props.selectedExecutionTarget === 'gpu' ? 'GPU 候选必须实际调用 Kernel，并通过当前入口做正确性和端到端验证。' : props.selectedExecutionTarget === 'cpu' ? '只搜索 CPU 路径候选，并按当前指标与正确性标准验证。' : '聚焦 I/O、内存、算法与流水线，并按当前指标与正确性标准验证。'}</span></p>
-        <p className="optimizer-target-rationale"><b>Agent 判断</b><span>{props.executionTargetInfo?.rationale || '正在结合项目语言、依赖、热点和本机设备分析适合的优化环境。'}</span></p>
-        {props.selectedExecutionTarget === 'gpu' && props.executionTargetInfo && (!props.executionTargetInfo.capabilities.gpu_available || (!props.executionTargetInfo.capabilities.gpu_framework && !props.executionTargetInfo.capabilities.cuda_compiler)) && <div className="optimizer-target-warning">当前 Runner 没有检测到可运行的 GPU 后端。GPU 实验不会退化成 CPU 修改；请先安装或配置 GPU 框架 / CUDA 工具链。</div>}
-        <div className="optimizer-target-evidence">{(props.executionTargetInfo?.evidence || []).slice(1).map(item => <span key={item}>{item}</span>)}</div>
-      </div>
-      {props.fixedExecutionTarget ? <div className="optimizer-fixed-target"><Cpu size={15}/><span>CUDA 专项工作流已锁定目标环境</span><b>GPU / CUDA</b></div> : <div className="optimizer-target-choices" role="group" aria-label="选择本轮优化环境">
-        {(props.executionTargetInfo?.options || [{ id: 'cpu', label: 'CPU', description: 'CPU 路径' }, { id: 'gpu', label: 'GPU / CUDA', description: 'GPU 路径' }, { id: 'other', label: '其他路线', description: 'I/O、内存或算法' }]).map(option => <button key={option.id} className={props.selectedExecutionTarget === option.id ? 'selected' : ''} onClick={() => props.onSelectExecutionTarget(option.id)} disabled={active}><b>{option.label}</b><small>{option.description}</small></button>)}
-      </div>}
+    <section className="run-summary" aria-label="实验对照">
+      <div><span>当前最佳</span><strong>{formatValue(best ?? baseline)}</strong></div>
+      <div><span>原始基线</span><strong>{formatValue(baseline)}</strong></div>
+      <div><span>较基线改善</span><strong>{optimization?.best_improvement_percent != null && baseline != null ? optimization.best_improvement_percent.toFixed(2) + '%' : '—'}</strong></div>
+      <div><span>迭代进度</span><strong>{optimization?.iteration ?? 0} / {iterationBudget}</strong></div>
     </section>
+    <div className="desk-columns">
+      <main className="desk-content">
+        <nav id="desk-views" className="desk-nav" aria-label="实验视图">
+          {['实验进度','候选对比','诊断与证据','实验条件'].map(name =>
+            <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>)}
+        </nav>
+        {view === '实验进度' && <>
+        <section className="optimizer-loop-card" id="optimization-experiments">
+          <div className="optimizer-section-heading">
+            <div><span className="optimizer-kicker">AUTONOMOUS LOOP</span><h3>{active ? (stages[optimization?.stage || ''] || '正在运行') : terminal ? optimization?.status === 'cancelled' ? '优化已取消' : optimization?.status === 'failed' ? '优化未完成' : optimization?.stop_reason === 'iteration_limit' ? '已达到迭代上限' : '本次实验已结束' : '等待运行授权'}</h3></div>
+            {active && <span className="optimizer-live"><i/>{stages[optimization?.stage || ''] || '运行中'}</span>}
+          </div>
+          {!terminal && <><div className={`optimizer-pipeline ${active ? 'is-active' : ''}`}>
+            {[
+              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `至少 ${sampleBudget} 次`], ['profiling', '定位热点', 'cProfile'],
+              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + 至多 ${sampleBudget + adaptiveExtraBudget} 次`]
+            ].map(([key, title, subtitle], index) => {
+              const currentIndex = active ? (['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(optimization?.stage || '')) : -1
+              const done = index < currentIndex
+              const current = active && index === currentIndex
+              return <div className={`optimizer-stage ${done ? 'done' : ''} ${current ? 'current' : ''}`} key={key}>
+                <span className="optimizer-stage-mark">{done ? <Check size={15}/> : <b>0{index + 1}</b>}</span>
+                <span><b>{title}</b><small>{subtitle}</small></span>
+                {index < 4 && <i className="optimizer-stage-line"/>}
+              </div>
+            })}
+          </div>
+          {active && <div className="optimizer-progress-track"><i style={{ width: `${Math.max(8, Math.min(100, ((optimization?.iteration || 0) / (optimization?.max_iterations || 5)) * 100))}%` }}/></div>}
+          <p className="optimizer-loop-note">每个候选都要通过输出一致性校验，并比当前最佳快至少 2%。连续两轮没有验证出更快且正确的候选、违反硬约束、关键证据不足或完成 {iterationBudget} 轮后自动停止；最佳版本保留在隔离副本中。</p></>}
+          {optimization?.stop_reason && <div className="optimizer-stop-reason"><Clock3 size={15}/>{optimization.stop_reason === 'iteration_limit' ? '已完成全部候选搜索轮数。' : optimization.stop_reason === 'api_restarted' ? 'API 服务重启导致本轮中断；已保留实验和候选记录，没有自动重跑项目命令。检查后可重新启动优化。' : optimization.stop_reason === 'user_cancelled' ? '自动优化已按请求停止；当前最佳版本已保留，未验证候选已丢弃。' : optimization.stop_reason === 'hard_constraint_violation' ? '候选违反已确认的硬约束，后续搜索已立即停止并保留当前最佳版本。' : optimization.stop_reason === 'environment_drift' ? '候选运行环境与基线不一致，结果不可比较；搜索已停止并保留当前最佳版本。' : optimization.stop_reason === 'insufficient_evidence' ? '指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本；请补充可验证的测量配置后重试。' : optimization.stop_reason === 'tool_unavailable' ? '候选生成工具不可用，优化已停止且保留当前最佳版本；请在设置中启用候选生成并配置 DeepSeek API 后重试。' : optimization.stop_reason === 'two_rounds_without_improvement' && generationFailedTwice ? 'Agent 连续两轮未能生成有效候选，已保留当前最佳版本。' : optimization.stop_reason === 'two_rounds_without_improvement' ? '连续两轮没有验证出更快且正确的方案，已保留当前最佳版本。' : optimization.stop_reason === 'no_safe_candidate' ? 'Agent 未找到更多安全、可验证的优化改动。' : optimization.stop_reason}</div>}
+          {optimization?.error && <div className="optimizer-error">{optimization.error}</div>}
+        </section>
 
-    <div className="optimizer-layout">
-      <main className="optimizer-main">
+          <section className="run-chart">
+            <h3>各轮实测中位数</h3>
+            <p>{optimization?.metric_label || props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</p>
+            {baseline == null ? <p>完成基线采样后，在这里对照每轮结果。</p> :
+              [{name: '基线', value: baseline, status: 'baseline'}, ...rounds.map(r => ({
+                name: '第 ' + r.iteration + ' 轮', value: r.median, status: r.status
+              }))].map(row => <div key={row.name} className="run-bar" data-result={row.status}>
+                <span>{row.name}</span><i><span style={{width: scale > 0 && row.value != null ? Math.max(0, row.value / scale * 100) + '%' : '0%'}}/></i>
+                <b>{row.value == null ? '无测量' : formatValue(row.value)}</b>
+              </div>)}
+            <small>灰色为基线，蓝色为当前最佳候选。其他测量仅供对照。</small>
+            <button onClick={() => showView('候选对比')}>查看验证状态与代码差异 <ArrowRight size={14}/></button>
+          </section>
+        {props.visionPreviewAvailable && <section className="optimizer-vision-card">
+          <div className="optimizer-vision-heading"><div className="optimizer-vision-icon"><Video size={16}/></div><div><span className="optimizer-kicker">VISION PREVIEW</span><h3>实验视觉窗口</h3></div><span className="optimizer-vision-device">{props.selectedExecutionTarget === 'gpu' ? 'GPU / CUDA' : 'CPU'}</span></div>
+          {props.visionPreviewUrl ? <video className="optimizer-vision-video" src={props.visionPreviewUrl} controls playsInline preload="metadata"/> : <div className="optimizer-vision-empty"><Video size={22}/><b>生成当前代码的检测预览</b><span>处理视频前 20 秒并叠加目标框；代码与运行设备未变化时会复用已生成的视频。</span></div>}
+          <div className="optimizer-vision-footer"><small>{props.visionPreviewMessage || '预览在隔离副本中运行，完整视频基准由下方实验命令单独测量。'}</small><button onClick={props.onRunVisionPreview} disabled={props.visionPreviewBusy || props.runnerBusy || !props.executionApproved}>{props.visionPreviewBusy ? '正在推理…' : props.visionPreviewUrl ? '刷新预览' : '运行快速预览'}<ArrowRight size={13}/></button></div>
+          {!props.executionApproved && <small className="optimizer-vision-approval">先勾选“批准本机执行”，再启动本地推理。</small>}
+        </section>}
+
+        </>}
+        {view === '候选对比' && <>
+        <section className="optimizer-best-card">
+          <div className="optimizer-best-icon"><Trophy size={18}/></div>
+          <span className="optimizer-kicker">BEST VERIFIED VERSION</span>
+          <h3>{patchStatus === 'applied' ? patchTitle : '原始版本'}</h3>
+          <p>{patchStatus === 'applied' ? '候选已保留在隔离工作区。原始项目不会被覆盖。' : '迭代找到通过正确性检查且更快的方案后，会保留在这里。'}</p>
+          {patchProposal?.technique && <span className="optimizer-technique-tag">候选方向 · {techniqueLabels[patchProposal.technique] || patchProposal.technique}</span>}
+          {patchProposal?.changed_files?.length ? <div className="optimizer-file-list">{patchProposal.changed_files.map(file => <span key={file}><FileCode2 size={14}/>{file}</span>)}</div> : <div className="optimizer-no-candidate">尚无胜过基线的候选版本</div>}
+          {patchProposal?.knowledge_sources?.length ? <div className="optimizer-patch-sources"><b>方案参考资料</b>{patchProposal.knowledge_sources.slice(0, 4).map((source,index) => source.source_kind === 'project_file' ? <span key={`${source.path}-${source.line_start}-${index}`}><FileCode2 size={13}/>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</span> : <a key={source.url || `${source.title}-${index}`} href={source.url} target="_blank" rel="noreferrer">{source.title}<ExternalLink size={12}/></a>)}</div> : null}
+          {patchStatus === 'applied' && patchProposal?.summary && <details className="optimizer-best-summary"><summary>查看最佳方案说明</summary><p>{patchProposal.summary}</p><pre>{patchProposal.unified_diff}</pre></details>}
+          {patchStatus === 'applied' && !active && <button className="optimizer-secondary" onClick={props.onRollback} disabled={props.patchBusy}><RotateCcw size={15}/>{props.patchBusy ? '正在回滚…' : '丢弃最佳候选'}</button>}
+        </section>
+
+            {optimization?.current_best_selection && <small className="optimizer-best-reason">依据：{optimization.current_best_selection.reason} · {optimization.current_best_selection.source === 'baseline' ? '基线版本' : `第 ${optimization.current_best_selection.iteration || '—'} 轮候选`}</small>}
+        {!!props.secondaryObjectives?.length && <section className="optimizer-pareto-card">
+          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">PARETO TRADE-OFF</span><h3>候选多目标权衡</h3></div><span>{optimization?.pareto_frontier?.length || 0} 个非支配点</span></div>
+          <p>完整前沿保留所有互有取舍的候选；“权重推荐”根据主目标权重 1 和你设置的次目标权重归一化排序，仅帮助挑选偏好的已验证版本，不改变候选的正确性门槛或主目标接受条件。</p>
+          {optimization?.pareto_recommendation && <div className="optimizer-preference-callout"><b>当前权重推荐</b><span>{optimization.pareto_recommendation.title}</span><small>偏好得分 {optimization.pareto_recommendation.weighted_score == null ? '—' : `${Math.round(optimization.pareto_recommendation.weighted_score * 100)} / 100`} · 主目标 1{Object.entries(props.objectiveWeights || {}).map(([key,weight]) => ` · ${key} ${weight}`).join('')}</small></div>}
+          {optimization?.pareto_status === 'incomplete_secondary_metrics' && <small className="optimizer-pareto-note">最近候选缺少所选辅助指标的实测数据，未加入前沿。</small>}
+          {optimization?.pareto_frontier?.length ? <div className="optimizer-pareto-list">{optimization.pareto_frontier.map(point => <article className={point.experiment_id === optimization.pareto_recommendation?.experiment_id ? 'preferred' : ''} key={point.experiment_id}>
+            <div><b>{point.title}{point.experiment_id === optimization.pareto_recommendation?.experiment_id && <i className="optimizer-preference-badge">权重推荐</i>}</b><small>{point.source === 'baseline' ? '基线' : `第 ${point.iteration || '—'} 轮候选`} · {point.changed_files.join(', ') || '无代码改动'} · 偏好 {point.weighted_score == null ? '—' : `${Math.round(point.weighted_score * 100)} 分`}</small></div>
+            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'peak_vram_gb' ? '峰值显存' : key === 'io_requests_per_second' ? 'I/O 请求吞吐（自报）' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'latency_ms' ? '请求 P95 延迟（目标自报）' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
+          </article>)}</div> : <div className="optimizer-pareto-empty">基线和候选通过验证后，非支配方案会显示在这里。</div>}
+        </section>}
+
+        <section className="optimizer-history-card" id="optimization-review">
+          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">CANDIDATE HISTORY</span><h3>候选迭代</h3></div><span className="optimizer-history-count">{optimization?.iterations?.length || 0} 轮记录</span></div>
+          {optimization?.iterations?.length ? <div className="optimizer-iterations">
+            {optimization.iterations.map((item, index) => <article className={`optimizer-iteration ${item.status}`} key={`${item.iteration}-${index}`}>
+              <div className="optimizer-iteration-marker">{item.status === 'best' ? <Trophy size={15}/> : item.correctness_status === 'PASS' ? <Check size={15}/> : <Circle size={13}/>}</div>
+              <div className="optimizer-iteration-body">
+                <div className="optimizer-iteration-heading"><div><span>第 {item.iteration} 轮{item.technique && <i className="optimizer-technique-tag">{techniqueLabels[item.technique] || item.technique}</i>}</span><h4>{item.title}</h4></div><span className={`optimizer-iteration-badge ${item.status}`}>{item.status === 'best' ? '当前最佳' : item.status === 'rejected' ? '未胜出' : item.status === 'constraint_violation' ? '违反硬约束' : item.status === 'environment_drift' ? '环境漂移' : item.status === 'insufficient_evidence' ? '证据不足' : item.status === 'no_safe_change' ? '无安全改动' : item.status === 'generation_failed' ? '生成失败' : item.status}</span></div>
+                <p>{item.summary}</p>
+                {(item.hypothesis || item.execution_trace?.length) && <div className="optimizer-iteration-trace">
+                  {item.hypothesis && <p><b>待验证假设</b>{item.hypothesis}</p>}
+                  {item.execution_trace?.length ? <div><b>本轮执行记录</b>{item.execution_trace.map((step, stepIndex) => <span key={`${step.operation_id || step.tool}-${stepIndex}`}><i className={step.status === 'completed' || step.status === 'PASS' ? 'complete' : ['inconclusive', 'cancelled', 'skipped', 'unavailable', 'NOT_RUN'].includes(step.status) ? 'pending' : 'failed'}/><strong>{step.step}</strong><small>{step.detail || step.status}{step.tool_id ? ` · ${registeredToolLabels[step.tool_id] || step.tool_id}` : ''}{step.operation_id && <a className="optimizer-operation-link" href={`#tool-operation-${step.operation_id}`} onClick={() => { setView('诊断与证据'); setFocusedOperationId(step.operation_id!) }}>查看事件 {step.operation_id}</a>}</small></span>)}</div> : null}
+                </div>}
+                <div className="optimizer-iteration-meta"><span>{item.median == null ? '未运行' : `中位数 ${metric(item.median, optimization?.metric, optimization?.metric_label)}`}</span><span>{item.improvement_percent == null ? '—' : `${item.improvement_percent > 0 ? '+' : ''}${item.improvement_percent.toFixed(2)}%`}</span><span>正确性 {item.correctness_status}</span>{item.constraint_status && item.constraint_status !== 'not_configured' && <span>{item.constraint_status === 'passed' ? '硬约束 PASS' : item.constraint_status === 'violated' ? '违反硬约束' : '约束无法验证'}</span>}{item.pareto_status && <span>{item.pareto_status === 'nondominated' ? 'Pareto 非支配' : item.pareto_status === 'dominated' ? 'Pareto 被支配' : item.pareto_status === 'incomplete_secondary_metrics' ? '辅助指标缺失' : item.pareto_status === 'ineligible' ? '未达到前沿门槛' : ''}</span>}<span>{item.changed_files.join(', ') || '无文件改动'}</span></div>
+                {item.candidate_version_id && optimization?.candidate_versions?.some((version: any) => version.version_id === item.candidate_version_id) && <button className="optimizer-version-select" onClick={() => props.onSelectCandidateVersion(item.candidate_version_id!)} disabled={props.patchBusy || active}><RotateCcw size={13}/>{props.patchBusy ? '正在切换…' : '切换到此版本'}</button>}
+                {item.patch_integrity?.status === 'verified' && <details className="optimizer-patch-integrity"><summary><ShieldCheck size={14}/>整项目完整性已验证 · {item.patch_integrity.unchanged_file_count} 个未修改文件 SHA-256 一致</summary><div><span>源清单 SHA-256 <code>{item.patch_integrity.source_manifest_sha256}</code></span><span>候选清单 SHA-256 <code>{item.patch_integrity.candidate_manifest_sha256}</code></span></div></details>}
+                {iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).length > 0 && <div className="optimizer-iteration-metrics"><b>本轮实测指标</b><div>{iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).map((value, metricIndex) => <span key={`${value.key}:${metricIndex}`}><small>{value.label} · {metricStatus(value.status)}{value.sample_count ? ` · ${value.sample_count} 样本` : ''}</small><strong>{value.median == null ? '—' : `${value.median.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${value.unit}`}</strong></span>)}</div></div>}
+                {iterationDiff(item, patchProposal) && <details className="optimizer-iteration-diff"><summary><span>{item.changed_files.map(file => <b key={file}><FileCode2 size={13}/>{file}</b>)}</span><span className="optimizer-diff-count"><i>+{diffCounts(iterationDiff(item, patchProposal)).added}</i><em>−{diffCounts(iterationDiff(item, patchProposal)).removed}</em><small>查看差异</small></span></summary><pre>{iterationDiff(item, patchProposal).split('\n').map((line, lineIndex) => <span className={line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : ''} key={`${lineIndex}-${line}`}>{line || ' '}{'\n'}</span>)}</pre></details>}
+              </div>
+            </article>)}
+          </div> : <div className="optimizer-empty"><Activity size={23}/><b>迭代记录会显示在这里</b><span>Agent 会逐轮记录方案、正确性结果和实际耗时。</span></div>}
+        </section>
+
+        {props.patchProposal?.changed_files?.length === 0 && props.patchProposal && <button className="optimizer-secondary" onClick={props.onGeneratePatch} disabled={props.patchBusy}><Sparkles size={15}/>{props.patchBusy ? '正在生成…' : '重新生成候选'}</button>}
+        </>}
+        {view === '诊断与证据' && <>
         <section className="optimizer-agent-activity" id="optimization-agent-activity">
           <div className="optimizer-section-heading"><div><span className="optimizer-kicker">AGENT PLAN · TASK ACTIVITY</span><h3>当前计划与最近活动</h3></div><span>{recentActivities.length} 条记录</span></div>
           <div className="optimizer-agent-activity-grid">
@@ -394,77 +488,6 @@ export default function OptimizationWorkbench(props: Props) {
             <details><summary>方向详情、验证与工具</summary><div className="optimizer-alternative-facts"><section><small>预期收益 · 待验证</small><p>{item.expected_benefit}</p></section><section><small>工程成本</small><p>{item.engineering_cost}</p></section><section><small>验证与前置条件</small><ul>{[...item.validation, ...item.prerequisites].slice(0, 5).map((value, index) => <li key={`alt-v-${index}`}>{value}</li>)}</ul></section><section><small>风险与反证</small><ul>{[...item.risks, ...item.falsifiers].slice(0, 5).map((value, index) => <li key={`alt-r-${index}`}>{value}</li>)}</ul></section></div>{renderToolReadiness(item.tool_readiness)}</details>
           </article>)}</div></details>}
         </section>}
-        <section className="optimizer-scoreboard" aria-label="最佳结果">
-          <div className="optimizer-score-primary">
-            <span><Trophy size={15}/> 当前最佳 · {optimization?.metric === 'startup_time_ms' || optimization?.metric === 'latency_ms' || optimization?.metric === 'throughput' || optimization?.metric === 'io_requests_per_second' || optimization?.metric === 'read_bytes' || optimization?.metric === 'write_bytes' || optimization?.metric === 'stdout_numeric' || optimization?.metric === 'peak_memory_mb' || optimization?.metric === 'peak_vram_gb' ? (optimization.metric_label || (optimization.metric === 'throughput' ? '吞吐量' : optimization.metric === 'io_requests_per_second' ? 'I/O 请求吞吐' : optimization.metric === 'read_bytes' ? '进程读取字节' : optimization.metric === 'write_bytes' ? '进程写入字节' : optimization.metric === 'peak_vram_gb' ? '进程峰值显存' : '程序输出指标')) : '端到端中位数'}</span>
-            <strong>{metric(best ?? baseline, optimization?.metric, optimization?.metric_label)}</strong>
-            <small>{optimization?.best_improvement_percent ? `较基线改善 ${optimization.best_improvement_percent.toFixed(2)}%` : '基线已记录，等待更快且正确的候选'}</small>
-            {optimization?.current_best_selection && <small className="optimizer-best-reason">依据：{optimization.current_best_selection.reason} · {optimization.current_best_selection.source === 'baseline' ? '基线版本' : `第 ${optimization.current_best_selection.iteration || '—'} 轮候选`}</small>}
-          </div>
-          <div className="optimizer-score-cell"><span>基线</span><b>{metric(baseline, optimization?.metric, optimization?.metric_label)}</b></div>
-          <div className="optimizer-score-cell"><span>迭代轮数</span><b>{optimization ? `${optimization.iteration} / ${optimization.max_iterations}` : '0 / 5'}</b></div>
-          <div className="optimizer-score-cell"><span>连续未提升</span><b>{optimization ? `${optimization.no_improvement} / 2` : '0 / 2'}</b></div>
-        </section>
-
-        {!!props.secondaryObjectives?.length && <section className="optimizer-pareto-card">
-          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">PARETO TRADE-OFF</span><h3>候选多目标权衡</h3></div><span>{optimization?.pareto_frontier?.length || 0} 个非支配点</span></div>
-          <p>完整前沿保留所有互有取舍的候选；“权重推荐”根据主目标权重 1 和你设置的次目标权重归一化排序，仅帮助挑选偏好的已验证版本，不改变候选的正确性门槛或主目标接受条件。</p>
-          {optimization?.pareto_recommendation && <div className="optimizer-preference-callout"><b>当前权重推荐</b><span>{optimization.pareto_recommendation.title}</span><small>偏好得分 {optimization.pareto_recommendation.weighted_score == null ? '—' : `${Math.round(optimization.pareto_recommendation.weighted_score * 100)} / 100`} · 主目标 1{Object.entries(props.objectiveWeights || {}).map(([key,weight]) => ` · ${key} ${weight}`).join('')}</small></div>}
-          {optimization?.pareto_status === 'incomplete_secondary_metrics' && <small className="optimizer-pareto-note">最近候选缺少所选辅助指标的实测数据，未加入前沿。</small>}
-          {optimization?.pareto_frontier?.length ? <div className="optimizer-pareto-list">{optimization.pareto_frontier.map(point => <article className={point.experiment_id === optimization.pareto_recommendation?.experiment_id ? 'preferred' : ''} key={point.experiment_id}>
-            <div><b>{point.title}{point.experiment_id === optimization.pareto_recommendation?.experiment_id && <i className="optimizer-preference-badge">权重推荐</i>}</b><small>{point.source === 'baseline' ? '基线' : `第 ${point.iteration || '—'} 轮候选`} · {point.changed_files.join(', ') || '无代码改动'} · 偏好 {point.weighted_score == null ? '—' : `${Math.round(point.weighted_score * 100)} 分`}</small></div>
-            <div className="optimizer-pareto-metrics">{Object.entries(point.metrics).map(([key,value]) => <span key={key}><small>{key === 'total_runtime_ms' ? '端到端' : key === 'fps' ? 'FPS' : key === 'cpu_time_seconds' ? 'CPU 时间' : key === 'peak_memory_mb' ? '峰值内存' : key === 'peak_vram_gb' ? '峰值显存' : key === 'io_requests_per_second' ? 'I/O 请求吞吐（自报）' : key === 'read_bytes' ? '读取' : key === 'write_bytes' ? '写入' : key === 'latency_ms' ? '请求 P95 延迟（目标自报）' : key === 'throughput' ? '吞吐量（目标自报）' : key}</small><b>{value.value.toLocaleString(undefined,{maximumFractionDigits:3})} {value.unit}</b></span>)}</div>
-          </article>)}</div> : <div className="optimizer-pareto-empty">基线和候选通过验证后，非支配方案会显示在这里。</div>}
-        </section>}
-
-        <section className="optimizer-loop-card" id="optimization-experiments">
-          <div className="optimizer-section-heading">
-            <div><span className="optimizer-kicker">AUTONOMOUS LOOP</span><h3>{active ? (stages[optimization?.stage || ''] || '正在运行') : terminal ? optimization?.status === 'cancelled' ? '优化已取消' : optimization?.status === 'failed' ? '优化未完成' : optimization?.stop_reason === 'iteration_limit' ? '已达到迭代上限' : '已找到当前最佳方案' : '一次批准，自动跑完整个优化闭环'}</h3></div>
-            {active && <span className="optimizer-live"><i/>{stages[optimization?.stage || ''] || '运行中'}</span>}
-          </div>
-          <div className={`optimizer-pipeline ${active ? 'is-active' : ''}`}>
-            {[
-              ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `至少 ${sampleBudget} 次`], ['profiling', '定位热点', 'cProfile'],
-              ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + 至多 ${sampleBudget + adaptiveExtraBudget} 次`]
-            ].map(([key, title, subtitle], index) => {
-              const currentIndex = active ? (['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(optimization?.stage || '')) : terminal ? 5 : -1
-              const done = terminal || index < currentIndex
-              const current = active && index === currentIndex
-              return <div className={`optimizer-stage ${done ? 'done' : ''} ${current ? 'current' : ''}`} key={key}>
-                <span className="optimizer-stage-mark">{done ? <Check size={15}/> : <b>0{index + 1}</b>}</span>
-                <span><b>{title}</b><small>{subtitle}</small></span>
-                {index < 4 && <i className="optimizer-stage-line"/>}
-              </div>
-            })}
-          </div>
-          {active && <div className="optimizer-progress-track"><i style={{ width: `${Math.max(8, Math.min(100, ((optimization?.iteration || 0) / (optimization?.max_iterations || 5)) * 100))}%` }}/></div>}
-          <p className="optimizer-loop-note">每个候选都要通过输出一致性校验，并比当前最佳快至少 2%。连续两轮没有验证出更快且正确的候选、违反硬约束、关键证据不足或完成 {iterationBudget} 轮后自动停止；最佳版本保留在隔离副本中。</p>
-          {optimization?.stop_reason && <div className="optimizer-stop-reason"><Clock3 size={15}/>{optimization.stop_reason === 'iteration_limit' ? '已完成全部候选搜索轮数。' : optimization.stop_reason === 'api_restarted' ? 'API 服务重启导致本轮中断；已保留实验和候选记录，没有自动重跑项目命令。检查后可重新启动优化。' : optimization.stop_reason === 'user_cancelled' ? '自动优化已按请求停止；当前最佳版本已保留，未验证候选已丢弃。' : optimization.stop_reason === 'hard_constraint_violation' ? '候选违反已确认的硬约束，后续搜索已立即停止并保留当前最佳版本。' : optimization.stop_reason === 'environment_drift' ? '候选运行环境与基线不一致，结果不可比较；搜索已停止并保留当前最佳版本。' : optimization.stop_reason === 'insufficient_evidence' ? '指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本；请补充可验证的测量配置后重试。' : optimization.stop_reason === 'tool_unavailable' ? '候选生成工具不可用，优化已停止且保留当前最佳版本；请在设置中启用候选生成并配置 DeepSeek API 后重试。' : optimization.stop_reason === 'two_rounds_without_improvement' && generationFailedTwice ? 'Agent 连续两轮未能生成有效候选，已保留当前最佳版本。' : optimization.stop_reason === 'two_rounds_without_improvement' ? '连续两轮没有验证出更快且正确的方案，已保留当前最佳版本。' : optimization.stop_reason === 'no_safe_candidate' ? 'Agent 未找到更多安全、可验证的优化改动。' : optimization.stop_reason}</div>}
-          {optimization?.error && <div className="optimizer-error">{optimization.error}</div>}
-        </section>
-
-        <section className="optimizer-history-card" id="optimization-review">
-          <div className="optimizer-section-heading"><div><span className="optimizer-kicker">CANDIDATE HISTORY</span><h3>候选迭代</h3></div><span className="optimizer-history-count">{optimization?.iterations?.length || 0} 轮记录</span></div>
-          {optimization?.iterations?.length ? <div className="optimizer-iterations">
-            {optimization.iterations.map((item, index) => <article className={`optimizer-iteration ${item.status}`} key={`${item.iteration}-${index}`}>
-              <div className="optimizer-iteration-marker">{item.status === 'best' ? <Trophy size={15}/> : item.correctness_status === 'PASS' ? <Check size={15}/> : <Circle size={13}/>}</div>
-              <div className="optimizer-iteration-body">
-                <div className="optimizer-iteration-heading"><div><span>第 {item.iteration} 轮{item.technique && <i className="optimizer-technique-tag">{techniqueLabels[item.technique] || item.technique}</i>}</span><h4>{item.title}</h4></div><span className={`optimizer-iteration-badge ${item.status}`}>{item.status === 'best' ? '当前最佳' : item.status === 'rejected' ? '未胜出' : item.status === 'constraint_violation' ? '违反硬约束' : item.status === 'environment_drift' ? '环境漂移' : item.status === 'insufficient_evidence' ? '证据不足' : item.status === 'no_safe_change' ? '无安全改动' : item.status === 'generation_failed' ? '生成失败' : item.status}</span></div>
-                <p>{item.summary}</p>
-                {(item.hypothesis || item.execution_trace?.length) && <div className="optimizer-iteration-trace">
-                  {item.hypothesis && <p><b>待验证假设</b>{item.hypothesis}</p>}
-                  {item.execution_trace?.length ? <div><b>本轮执行记录</b>{item.execution_trace.map((step, stepIndex) => <span key={`${step.operation_id || step.tool}-${stepIndex}`}><i className={step.status === 'completed' || step.status === 'PASS' ? 'complete' : ['inconclusive', 'cancelled', 'skipped', 'unavailable', 'NOT_RUN'].includes(step.status) ? 'pending' : 'failed'}/><strong>{step.step}</strong><small>{step.detail || step.status}{step.tool_id ? ` · ${registeredToolLabels[step.tool_id] || step.tool_id}` : ''}{step.operation_id && <a className="optimizer-operation-link" href={`#tool-operation-${step.operation_id}`} onClick={() => setFocusedOperationId(step.operation_id!)}>查看事件 {step.operation_id}</a>}</small></span>)}</div> : null}
-                </div>}
-                <div className="optimizer-iteration-meta"><span>{item.median == null ? '未运行' : `中位数 ${metric(item.median, optimization?.metric, optimization?.metric_label)}`}</span><span>{item.improvement_percent == null ? '—' : `${item.improvement_percent > 0 ? '+' : ''}${item.improvement_percent.toFixed(2)}%`}</span><span>正确性 {item.correctness_status}</span>{item.constraint_status && item.constraint_status !== 'not_configured' && <span>{item.constraint_status === 'passed' ? '硬约束 PASS' : item.constraint_status === 'violated' ? '违反硬约束' : '约束无法验证'}</span>}{item.pareto_status && <span>{item.pareto_status === 'nondominated' ? 'Pareto 非支配' : item.pareto_status === 'dominated' ? 'Pareto 被支配' : item.pareto_status === 'incomplete_secondary_metrics' ? '辅助指标缺失' : item.pareto_status === 'ineligible' ? '未达到前沿门槛' : ''}</span>}<span>{item.changed_files.join(', ') || '无文件改动'}</span></div>
-                {item.candidate_version_id && optimization?.candidate_versions?.some((version: any) => version.version_id === item.candidate_version_id) && <button className="optimizer-version-select" onClick={() => props.onSelectCandidateVersion(item.candidate_version_id!)} disabled={props.patchBusy || active}><RotateCcw size={13}/>{props.patchBusy ? '正在切换…' : '切换到此版本'}</button>}
-                {item.patch_integrity?.status === 'verified' && <details className="optimizer-patch-integrity"><summary><ShieldCheck size={14}/>整项目完整性已验证 · {item.patch_integrity.unchanged_file_count} 个未修改文件 SHA-256 一致</summary><div><span>源清单 SHA-256 <code>{item.patch_integrity.source_manifest_sha256}</code></span><span>候选清单 SHA-256 <code>{item.patch_integrity.candidate_manifest_sha256}</code></span></div></details>}
-                {iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).length > 0 && <div className="optimizer-iteration-metrics"><b>本轮实测指标</b><div>{iterationMetricResults(item, props.experimentHistory, props.secondaryObjectives || []).map((value, metricIndex) => <span key={`${value.key}:${metricIndex}`}><small>{value.label} · {metricStatus(value.status)}{value.sample_count ? ` · ${value.sample_count} 样本` : ''}</small><strong>{value.median == null ? '—' : `${value.median.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${value.unit}`}</strong></span>)}</div></div>}
-                {iterationDiff(item, patchProposal) && <details className="optimizer-iteration-diff"><summary><span>{item.changed_files.map(file => <b key={file}><FileCode2 size={13}/>{file}</b>)}</span><span className="optimizer-diff-count"><i>+{diffCounts(iterationDiff(item, patchProposal)).added}</i><em>−{diffCounts(iterationDiff(item, patchProposal)).removed}</em><small>查看差异</small></span></summary><pre>{iterationDiff(item, patchProposal).split('\n').map((line, lineIndex) => <span className={line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : ''} key={`${lineIndex}-${line}`}>{line || ' '}{'\n'}</span>)}</pre></details>}
-              </div>
-            </article>)}
-          </div> : <div className="optimizer-empty"><Activity size={23}/><b>迭代记录会显示在这里</b><span>Agent 会逐轮记录方案、正确性结果和实际耗时。</span></div>}
-        </section>
-
         <details className="optimizer-evidence-details">
           <summary>查看实验与 CPU 热点原始记录 <span>{props.experimentHistory.length} 次实验</span></summary>
           <div className="optimizer-evidence-grid">
@@ -521,42 +544,6 @@ export default function OptimizationWorkbench(props: Props) {
             <div><h4>CPU 热点（自身耗时）</h4>{(props.cpuProfile?.tottime_hotspots || props.cpuProfile?.hotspots || []).slice(0, 6).map((row, index) => <div className="optimizer-evidence-row" key={`${row.file}-${row.line}-${index}`}><span>{row.function}</span><b>{row.self_seconds.toFixed(6)} s</b><small>{row.calls.toLocaleString()} 次</small></div>)}</div>
           </div>
         </details>
-      </main>
-
-      <aside className="optimizer-side">
-        <section className="optimizer-best-card">
-          <div className="optimizer-best-icon"><Trophy size={18}/></div>
-          <span className="optimizer-kicker">BEST VERIFIED VERSION</span>
-          <h3>{patchStatus === 'applied' ? patchTitle : '原始版本'}</h3>
-          <p>{patchStatus === 'applied' ? '候选已保留在隔离工作区。原始项目不会被覆盖。' : '迭代找到通过正确性检查且更快的方案后，会保留在这里。'}</p>
-          {patchProposal?.technique && <span className="optimizer-technique-tag">候选方向 · {techniqueLabels[patchProposal.technique] || patchProposal.technique}</span>}
-          {patchProposal?.changed_files?.length ? <div className="optimizer-file-list">{patchProposal.changed_files.map(file => <span key={file}><FileCode2 size={14}/>{file}</span>)}</div> : <div className="optimizer-no-candidate">尚无胜过基线的候选版本</div>}
-          {patchProposal?.knowledge_sources?.length ? <div className="optimizer-patch-sources"><b>方案参考资料</b>{patchProposal.knowledge_sources.slice(0, 4).map((source,index) => source.source_kind === 'project_file' ? <span key={`${source.path}-${source.line_start}-${index}`}><FileCode2 size={13}/>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</span> : <a key={source.url || `${source.title}-${index}`} href={source.url} target="_blank" rel="noreferrer">{source.title}<ExternalLink size={12}/></a>)}</div> : null}
-          {patchStatus === 'applied' && patchProposal?.summary && <details className="optimizer-best-summary"><summary>查看最佳方案说明</summary><p>{patchProposal.summary}</p><pre>{patchProposal.unified_diff}</pre></details>}
-          {patchStatus === 'applied' && !active && <button className="optimizer-secondary" onClick={props.onRollback} disabled={props.patchBusy}><RotateCcw size={15}/>{props.patchBusy ? '正在回滚…' : '丢弃最佳候选'}</button>}
-        </section>
-
-        <section className="optimizer-control-card">
-          <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
-          <p>基线与最多 {iterationBudget} 轮候选各预热 {warmupBudget} 次，至少测量 {sampleBudget} 次。
-            {adaptiveExtraBudget > 0 ? `不足 3 次、首样本偏慢或 CV 超过 ${props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 ${adaptiveExtraBudget} 次。每组追加进程时间按单次超时值估算控制。` : '未启用追加采样。'}</p>
-          {props.buildApprovalRequired && <label className="optimizer-approval"><input type="checkbox" checked={props.buildApproved} onChange={e => props.setBuildApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机构建与测试</b><small>允许执行配置的构建/测试命令；GPU/CUDA 路线还会编译候选并运行 Compute Sanitizer。</small></span></label>}
-          <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准运行项目代码</b><small>允许本轮在临时项目副本中执行基线、候选或分析命令；这不是操作系统安全沙箱。</small></span></label>
-          {active ? <div className="optimizer-control-actions">{optimization?.status === 'paused' || optimization?.status === 'pausing' ? <Button variant="secondary" className="optimizer-resume" leadingIcon={<Play size={14}/>} onClick={props.onResumeOptimization} disabled={props.runnerBusy}>{optimization?.status === 'pausing' ? '撤销暂停' : '继续优化'}</Button> : <Button variant="secondary" className="optimizer-pause" leadingIcon={<Pause size={14}/>} onClick={props.onPauseOptimization} disabled={props.runnerBusy || optimization?.pause_requested}>暂停</Button>}<Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止'}</Button></div> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} loading={props.runnerBusy} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed}>
-            {props.runnerBusy ? '正在启动…' : <>{terminal ? '重新开始自动优化' : '批准并开始自动优化'}<ArrowRight size={16}/></>}
-          </Button>}
-          {!props.configSaved && <small className="optimizer-hint">等待 Agent 推断运行命令</small>}
-          {props.buildApprovalRequired && !props.buildApproved && <small className="optimizer-hint">此任务会执行构建或测试；请单独批准后继续。</small>}
-          {!props.projectContextShareAllowed && <small className="optimizer-hint">自动候选生成需要发送项目上下文；请先在设置 → 模型与 API 中授权。</small>}
-        </section>
-
-        {props.visionPreviewAvailable && <section className="optimizer-vision-card">
-          <div className="optimizer-vision-heading"><div className="optimizer-vision-icon"><Video size={16}/></div><div><span className="optimizer-kicker">VISION PREVIEW</span><h3>实验视觉窗口</h3></div><span className="optimizer-vision-device">{props.selectedExecutionTarget === 'gpu' ? 'GPU / CUDA' : 'CPU'}</span></div>
-          {props.visionPreviewUrl ? <video className="optimizer-vision-video" src={props.visionPreviewUrl} controls playsInline preload="metadata"/> : <div className="optimizer-vision-empty"><Video size={22}/><b>生成当前代码的检测预览</b><span>处理视频前 20 秒并叠加目标框；代码与运行设备未变化时会复用已生成的视频。</span></div>}
-          <div className="optimizer-vision-footer"><small>{props.visionPreviewMessage || '预览在隔离副本中运行，完整视频基准由下方实验命令单独测量。'}</small><button onClick={props.onRunVisionPreview} disabled={props.visionPreviewBusy || props.runnerBusy || !props.executionApproved}>{props.visionPreviewBusy ? '正在推理…' : props.visionPreviewUrl ? '刷新预览' : '运行快速预览'}<ArrowRight size={13}/></button></div>
-          {!props.executionApproved && <small className="optimizer-vision-approval">先勾选“批准本机执行”，再启动本地推理。</small>}
-        </section>}
-
         <section className="optimizer-knowledge-card">
           <div className="optimizer-knowledge-heading"><div className="optimizer-knowledge-icon"><Globe2 size={17}/></div><div><span className="optimizer-kicker">PROJECT RAG</span><h3>项目技术知识库</h3></div><span className="optimizer-knowledge-count">{props.knowledgeSources.length}</span></div>
           <p>优化开始时自动搜索公开技术文档，也可以按主题检索。结果按本次查询相关度排序；命中词只说明词项重合，不代表内容已核实。</p>
@@ -564,6 +551,39 @@ export default function OptimizationWorkbench(props: Props) {
           {props.knowledgeMessage && <small className="optimizer-knowledge-message">{props.knowledgeMessage}</small>}
           {props.knowledgeSources.length ? <div className="optimizer-knowledge-list">{props.knowledgeSources.slice(0, 6).map(source => source.source_kind === 'project_file' ? <div className="optimizer-knowledge-local" key={source.id}><FileCode2 size={14}/><span><b>{source.path || source.title}:{source.line_start || '?'}–{source.line_end || '?'}</b><small>项目源码 · {source.query}</small>{source.matched_terms?.length ? <small>命中词：{source.matched_terms.slice(0, 8).join(' · ')}</small> : null}</span></div> : <a href={source.url} target="_blank" rel="noreferrer" key={source.id}><BookOpen size={14}/><span><b>{source.title}</b><small>{source.domain} · {source.query}</small>{source.matched_terms?.length ? <small>命中词：{source.matched_terms.slice(0, 8).join(' · ')}</small> : null}{source.metadata && <small>{[source.metadata.published_at && `页面日期（自报） ${source.metadata.published_at}`, source.metadata.modified_at && `修改 ${source.metadata.modified_at}`, source.metadata.version_hint && `页面版本（自报） ${source.metadata.version_hint}`, source.metadata.technology_versions?.length && `正文版本线索（推断） ${source.metadata.technology_versions.join(', ')}`, source.metadata.license_hint && `许可线索（未核验） ${source.metadata.license_hint}`].filter(Boolean).join(' · ') || `抓取于 ${source.fetched_at} · 元数据未核验`}</small>}{source.metadata?.applicability?.map((item, index) => <small key={`${item.technology}-${index}`}>版本适用性线索：{item.technology} {item.page_version} · {item.detail}</small>)}</span><ExternalLink size={13}/></a>)}</div> : <div className="optimizer-knowledge-empty">尚未收录资料。开始优化后 Agent 会自动搜索并保存。</div>}
         </section>
+
+        </>}
+        {view === '实验条件' && <>
+    <div className="optimizer-context-strip" aria-label="固定任务上下文">
+      <div className="optimizer-context-field optimizer-context-goal"><span>当前目标</span><b title={props.goal}>{props.goal}</b></div>
+      <div className="optimizer-context-field"><span>项目类型</span><b title={props.projectType}>{props.projectType || '分析中'}</b></div>
+      <div className="optimizer-context-field"><span>主要指标</span><b>{props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</b></div>
+      <div className="optimizer-context-field optimizer-context-constraints"><span>硬约束</span><b>{activeConstraints.filter(Boolean).join(' · ')}</b></div>
+      <div className="optimizer-context-field"><span>目标设备</span><b>{routeLabel}</b></div>
+      <div className="optimizer-context-field optimizer-context-runtime"><span>运行时 Provider · {latestBackendRecord ? '最近实验' : '等待实测'}</span><b title={backendProviders ? `${backendLabel}（${backendProviders}）` : backendLabel}>{backendLabel}</b></div>
+    </div>
+
+    <section className="optimizer-target-card" id="optimization-environment">
+      <div className="optimizer-target-main">
+        <span className="optimizer-kicker"><Activity size={13}/> EXECUTION ENVIRONMENT · {props.executionTargetInfo?.confidence === 'high' ? 'HIGH CONFIDENCE' : 'PROJECT ANALYSIS'}</span>
+        <div className="optimizer-target-title"><h3>本轮推理与优化环境</h3><span className="optimizer-current-target">当前：{props.executionTargetInfo?.options.find(item => item.id === props.selectedExecutionTarget)?.label || 'CPU'}</span><span className="optimizer-recommended">Agent 建议：{props.executionTargetInfo?.options.find(item => item.id === props.executionTargetInfo?.recommended)?.label || 'CPU'}</span></div>
+        <p className="optimizer-target-direction"><b>实验方向</b><span>{props.selectedExecutionTarget === 'gpu' ? 'GPU 候选必须实际调用 Kernel，并通过当前入口做正确性和端到端验证。' : props.selectedExecutionTarget === 'cpu' ? '只搜索 CPU 路径候选，并按当前指标与正确性标准验证。' : '聚焦 I/O、内存、算法与流水线，并按当前指标与正确性标准验证。'}</span></p>
+        <p className="optimizer-target-rationale"><b>Agent 判断</b><span>{props.executionTargetInfo?.rationale || '正在结合项目语言、依赖、热点和本机设备分析适合的优化环境。'}</span></p>
+        {props.selectedExecutionTarget === 'gpu' && props.executionTargetInfo && (!props.executionTargetInfo.capabilities.gpu_available || (!props.executionTargetInfo.capabilities.gpu_framework && !props.executionTargetInfo.capabilities.cuda_compiler)) && <div className="optimizer-target-warning">当前 Runner 没有检测到可运行的 GPU 后端。GPU 实验不会退化成 CPU 修改；请先安装或配置 GPU 框架 / CUDA 工具链。</div>}
+        <div className="optimizer-target-evidence">{(props.executionTargetInfo?.evidence || []).slice(1).map(item => <span key={item}>{item}</span>)}</div>
+      </div>
+      {props.fixedExecutionTarget ? <div className="optimizer-fixed-target"><Cpu size={15}/><span>CUDA 专项工作流已锁定目标环境</span><b>GPU / CUDA</b></div> : <div className="optimizer-target-choices" role="group" aria-label="选择本轮优化环境">
+        {(props.executionTargetInfo?.options || [{ id: 'cpu', label: 'CPU', description: 'CPU 路径' }, { id: 'gpu', label: 'GPU / CUDA', description: 'GPU 路径' }, { id: 'other', label: '其他路线', description: 'I/O、内存或算法' }]).map(option => <button key={option.id} className={props.selectedExecutionTarget === option.id ? 'selected' : ''} onClick={() => props.onSelectExecutionTarget(option.id)} disabled={active}><b>{option.label}</b><small>{option.description}</small></button>)}
+      </div>}
+    </section>
+
+        </>}
+      </main>
+      <aside className="desk-controls">
+        <div className="desk-policy"><b>{routeLabel}</b><span>{props.primaryMetricLabel}</span><small>{activeConstraints.join(' · ')}</small>
+          <button onClick={() => showView('实验条件')}>查看实验条件 <ArrowRight size={14}/></button>
+        </div>
+        {controls}
 
         <details id="optimizer-run-config" className="optimizer-config-card">
           <summary><span><GitBranch size={15}/>运行配置</span><small>Agent 自动推断 · 可调整</small></summary>
@@ -595,7 +615,6 @@ export default function OptimizationWorkbench(props: Props) {
           <button className="optimizer-secondary" onClick={props.onSaveConfig} disabled={props.runnerBusy}>{props.runnerBusy ? '保存中…' : '保存运行配置'}</button>
         </details>
 
-        {props.patchProposal?.changed_files?.length === 0 && props.patchProposal && <button className="optimizer-secondary" onClick={props.onGeneratePatch} disabled={props.patchBusy}><Sparkles size={15}/>{props.patchBusy ? '正在生成…' : '重新生成候选'}</button>}
       </aside>
     </div>
   </section>

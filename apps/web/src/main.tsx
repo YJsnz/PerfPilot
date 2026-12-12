@@ -33,6 +33,7 @@ import '@fontsource-variable/noto-sans-sc/index.css'
 import '@fontsource/noto-serif-sc/700.css'
 import '@fontsource-variable/jetbrains-mono/index.css'
 import './ui/light.css'
+import './ui/experiment-desk.css'
 
 type GuardState = { error: Error | null }
 
