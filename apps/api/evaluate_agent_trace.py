@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -238,10 +239,15 @@ def validate_trace_payload(payload: dict[str, Any], known_case_ids: set[str]) ->
 def main() -> int:
     args = parse_args()
     cases = validate_cases_payload(load_json_object(args.cases, "evaluation cases"))
+    # Compare inputs and expectations independent of file formatting and case order.
+    corpus_hash = hashlib.sha256(json.dumps(
+        cases, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")).hexdigest()
     actual_results = validate_trace_payload(load_json_object(args.trace, "trace"), set(cases))
     reports = [check_case(case, actual_results[case_id]) for case_id, case in cases.items() if case_id in actual_results]
     missing = sorted(set(cases) - set(actual_results))
-    report: dict[str, Any] = {"version": 1, "case_count": len(cases), "evaluated": len(reports),
+    report: dict[str, Any] = {"version": 1, "corpus_sha256": corpus_hash,
+                              "case_count": len(cases), "evaluated": len(reports),
                               "passed": sum(item["pass"] for item in reports), "missing_case_ids": missing,
                               "duplicate_case_ids": [], "unknown_case_ids": [], "cases": reports}
     report["status"] = "PASS" if not missing and report["evaluated"] == len(cases) and report["passed"] == len(cases) else "FAIL"
@@ -262,6 +268,9 @@ def main() -> int:
             previous[item["id"]] = item
         if set(previous) != set(cases):
             raise SystemExit("comparison report case IDs do not match the current evaluation corpus")
+        if baseline.get("corpus_sha256") != corpus_hash:
+            raise SystemExit("missing or different corpus fingerprint; rescore the original baseline trace "
+                             "against the same cases before using --compare")
         current = {item["id"]: item for item in reports}
         regressions = sorted(case_id for case_id, prior in previous.items()
                              if prior.get("pass") is True

@@ -4,7 +4,9 @@ This matrix records the implemented user-facing flow and the environment limits 
 
 ## Verification update · 2026-12-12
 
-The local working tree at `924a903` passed TypeScript and Vite production compilation. The browser displayed the project selector and composer after reload. Local changes were present, so this does not certify a clean checkout. The Web build workflow now checks frontend pull requests and pushes to main with a frozen lockfile. CI result pending. API, Runner and CUDA are outside this workflow.
+The local working tree at `924a903` passed TypeScript and Vite production compilation. The browser displayed the project selector and composer after reload. Local changes were present, so this does not certify a clean checkout. The Web build workflow now checks frontend pull requests and pushes to main with a frozen lockfile. API, Runner and CUDA are outside this workflow.
+
+[Web build for ff912f7](https://github.com/YJsnz/PerfPilot/actions/runs/48931596691) was blocked before runner startup by a GitHub account billing lock. No build steps ran. Agent evaluation now requires matching case IDs and corpus fingerprints for comparisons. Behavioral validation remains pending.
 
 ## Historical verification ledger · 2026-12-05
 
