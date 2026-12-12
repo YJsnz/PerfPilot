@@ -33,43 +33,40 @@ body, #root .app-shell[data-module], #root .app-shell .main-area { background: v
 #root .app-shell :is(.sidebar-brand,.agent-compose-area,.agent-heading,.agent-pinned-context,.agent-composer-footer,.agent-composer textarea,.chat-compose textarea,.agent-trial-heading,.conversation-scroll,.optimizer-workbench,.module-screen) {
   background: transparent; border-color: var(--pp-border-soft);
 }
-#root .sidebar-brand .brand-logo-wordmark { background: none; width: auto; flex: 0 1 auto; }
-#root .sidebar-brand .brand-logo-wordmark::after { content: 'PerfPilot'; font: 700 21px/1.3 var(--pp-font-body); letter-spacing: -.7px; color: var(--pp-text); }
-/* Frame the white symbol independently from the wordmark on the light canvas. */
-#root .sidebar-brand .brand-logo-icon, #root .chat-brand .chat-mark {
-  width: 34px;
-  height: 34px;
+/* Compact mark for light surfaces. */
+#root .sidebar-brand { gap: 7px; }
+#root .sidebar-brand .brand-logo-wordmark {
+  background: none;
+  width: auto;
+  height: auto;
+  flex: 0 1 auto;
+}
+#root .sidebar-brand .brand-logo-wordmark::after {
+  content: 'PerfPilot';
+  font: 650 20px/1.2 var(--pp-font-display);
+  letter-spacing: -.7px;
+  color: #172638;
+}
+#root .chat-brand .chat-mark, #root .brand-logo-icon {
+  background: none;
   border: none;
-  border-radius: 10px;
-  background-color: #17221e;
-  box-shadow: inset 0 1px 0 #ffffff24, 0 2px 5px #13271e24;
+  border-radius: 0;
+  box-shadow: none;
   filter: none;
 }
-#root .sidebar-brand .brand-logo-icon, #root .chat-brand .brand-logo-icon {
-  background-image: none;
-  filter: none;
-  display: grid;
-  place-items: center;
+#root .brand-logo-icon {
+  width: 30px;
+  height: 28px;
+  background: url('../assets/perfpilot-mark-light.svg') center / contain no-repeat;
 }
-#root .brand-logo-icon::before {
-  content: "";
-  width: 100%;
-  height: 80%;
-  background: url('../assets/perfpilot-logo.png') 41% 36% / 46px 46px no-repeat;
-}
-#root .chat-brand .chat-mark {
-  width: 42px;
-  height: 42px;
-  background-image: none;
-  border-radius: 13px;
-}
-#root .chat-brand .brand-logo-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: inherit;
-}
-#root .chat-brand .brand-logo-icon::before {
-  background-size: 56px 56px;
+#root .chat-brand :is(.chat-mark,.brand-logo-icon) { width: 40px; height: 36px; }
+#root .app-shell .sidebar-brand .brand-tag {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #656b76;
+  font: 500 11px var(--pp-font-body);
+  letter-spacing: .04em;
 }
 #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.agent-trial-panel,.optimizer-context-strip,.tools-disclosure,.quick-help,.tree-sheet) {
   background: var(--pp-glass); border: 1px solid #fff; box-shadow: var(--edge),var(--lift);
@@ -233,7 +230,7 @@ body :is(pre,code,kbd,.file-editor-overlay pre,.agent-markdown code,.optimizer-i
   font-weight: 700;
   letter-spacing: -.025em;
 }
-#root .sidebar-brand .brand-logo-wordmark::after { font-family: var(--pp-font-display); }
+
 #root .app-shell :is(.agent-markdown,.agent-conversation .message-bubble,.agent-composer textarea,.chat-compose textarea) {
   font-family: var(--pp-font-body);
   line-height: 1.75;
