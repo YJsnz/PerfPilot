@@ -336,23 +336,42 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   @media (prefers-contrast: no-preference) and (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
     :root {
-      --glass-rim: inset var(--rim-x,1px) var(--rim-y,2px) 2px #fff,
-        inset calc(-1 * var(--rim-x,1px)) calc(-1 * var(--rim-y,2px)) 3px #73839c38,
-        inset 0 0 0 1px #ffffffab, 0 0 0 1px #25304a12;
-      --glass-depth: 0 3px 6px #1a28410a, 0 12px 28px -8px #20345929;
+      --filter-glass3d: blur(20px) brightness(.97) saturate(1.75);
+      --color-glass3d: rgb(255 255 255 / 64%);
+      --noise-glass3d: url('../assets/glass-grain.svg');
+      --glass-depth:
+        0 0 .75px hsl(205 20% 10% / .2),
+        .7px .8px 1.2px -.4px hsl(205 20% 10% / .08),
+        1.3px 1.5px 2.2px -.8px hsl(205 20% 10% / .06),
+        2.3px 2.6px 3.9px -1.2px hsl(205 20% 10% / .05),
+        3.9px 4.4px 6.6px -1.7px hsl(205 20% 10% / .04),
+        6.5px 7.2px 10.9px -2.1px hsl(205 20% 10% / .04),
+        8px 9px 14px -2.5px hsl(205 20% 10% / .055);
+    }
+    /* Resolve the light vector on the surface, where pointer events set it.
+       Native background and inset layers leave sticky and popover stacking intact. */
+    :is(.app-shell,.global-search-dialog,.execution-target-menu,.import-dialog-content,.settings-dialog-content),
+    .app-shell :is(.topbar,.agent-composer,.chat-compose,.skill-store-toolbar,.optimizer-workflow-nav,
+      .optimizer-context-strip,.cuda-lab-actions,.module-actions,.skill-detail-actions,.tools-disclosure,.rail-icon,.chat-suggestions button) {
+      --glass-rim:
+        inset var(--rim-x,1px) var(--rim-y,2px) 1px -.5px #ffffffed,
+        inset calc(-1 * var(--rim-x,1px)) calc(-1 * var(--rim-y,2px)) 3px -.5px #7d8ea542,
+        inset 4px 4px 2px -6px #ffffff80,
+        inset 1.5px 1.5px 1.5px -.75px #ffffff66,
+        inset 0 0 .25px .5px #ffffff8c;
     }
     #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip,
       .skill-store-toolbar,.optimizer-workflow-nav,.cuda-lab-actions,.module-actions,.skill-detail-actions,.tools-disclosure),
     body :is(.global-search-dialog,.execution-target-menu,.import-dialog-content,.settings-center.settings-dialog-content),
     #root .app-shell :is(.chat-spec-dialog,.slash-skill-menu) {
-      background: rgb(255 255 255 / 76%);
+      background: var(--color-glass3d) var(--noise-glass3d) repeat 0 0 / 100px 100px;
       border: 1px solid #ffffffbf;
-      -webkit-backdrop-filter: blur(16px) saturate(155%);
-      backdrop-filter: blur(16px) saturate(155%);
+      -webkit-backdrop-filter: var(--filter-glass3d);
+      backdrop-filter: var(--filter-glass3d);
       box-shadow: var(--glass-rim),var(--glass-depth);
       border-radius: 28px;
     }
-    #root .app-shell .topbar { position: sticky; top: 6px; background: #ffffff91; }
+    #root .app-shell .topbar { position: sticky; top: 6px; --color-glass3d: #ffffff91; }
     #root .app-shell :is(.skill-store-toolbar,.optimizer-workflow-nav,.cuda-lab-actions,.module-actions,.skill-detail-actions) {
       padding: 8px; margin-inline: 0; border-radius: 21px;
     }
@@ -378,7 +397,7 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
     }
     body :is(.global-search-dialog,.import-dialog-content,.settings-center.settings-dialog-content,.execution-target-menu),
     #root .app-shell :is(.chat-spec-dialog,.slash-skill-menu) {
-      background: #ffffffeb; border-radius: 22px; box-shadow: var(--glass-rim),var(--pp-shadow-overlay);
+      background-color: #ffffffeb; border-radius: 22px; box-shadow: var(--glass-rim),var(--pp-shadow-overlay);
     }
     body .settings-center :is(.settings-center-nav,.settings-center-footer) { background: #edf0f799; }
     body .settings-center .settings-center-nav button.selected { background: white; box-shadow: var(--lift); }
@@ -398,8 +417,8 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
     #root .app-shell .conversation-scroll { margin-bottom: -92px; padding-bottom: 108px; }
     #root .app-shell .agent-compose-area { position: relative; border-top: none; pointer-events: none; }
     #root .app-shell .agent-compose-area > * { pointer-events: auto; }
-    #root .app-shell .agent-composer { background: rgb(255 255 255 / 62%); }
-    #root .app-shell :is(.quick-help,.tree-sheet) { background: #ffffffda; }
+    #root .app-shell .agent-composer { --color-glass3d: rgb(255 255 255 / 58%); }
+    #root .app-shell :is(.quick-help,.tree-sheet) { background-color: #ffffffda; }
   }
 }
 @media (prefers-reduced-transparency: reduce) {
