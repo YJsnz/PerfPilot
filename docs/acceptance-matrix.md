@@ -2,7 +2,11 @@
 
 This matrix records the implemented user-facing flow and the environment limits that affect acceptance. Tool availability is detected at runtime; unavailable profilers are shown as unavailable rather than simulated.
 
-## Current verification ledger · 2026-12-05
+## Verification update · 2026-12-12
+
+The local working tree at `924a903` passed TypeScript and Vite production compilation. The browser displayed the project selector and composer after reload. Local changes were present, so this does not certify a clean checkout. The Web build workflow now checks frontend pull requests and pushes to main with a frozen lockfile. CI result pending. API, Runner and CUDA are outside this workflow.
+
+## Historical verification ledger · 2026-12-05
 
 | Check | Local workspace status | CI status |
 |---|---|---|
