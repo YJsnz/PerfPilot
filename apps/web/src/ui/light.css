@@ -118,3 +118,70 @@ body .global-search-dialog :is(.global-search-result.active,.global-search-resul
   color: #0054b0; background: #e4efff; border-color: #d1e5ff;
 }
 body .global-search-dialog :is(input,strong,b,small,footer,button) { color: var(--pp-text-secondary); }
+
+/* Prefer native Apple faces where available, with local Windows and CJK fallbacks. */
+:root {
+  --pp-font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --pp-font-display: "SF Pro Display", -apple-system, "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --pp-font-rounded: ui-rounded, "SF Pro Rounded", var(--pp-font-display);
+  --pp-font-utility: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace;
+}
+body, body :is(button,input,select,textarea,label,p,small,summary,.breadcrumbs,.message-author,.tree-section,.tree-heading,.agent-session,.brand-tag) {
+  font-family: var(--pp-font-body);
+}
+body :is(h1,h2,h3,h4,.module-title-row h1,.chat-home h1,.settings-center h2,.skill-card-title) {
+  font-family: var(--pp-font-display);
+  font-weight: 650;
+  letter-spacing: -.018em;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+body :is(pre,code,kbd,.file-editor-overlay pre,.agent-markdown code,.optimizer-iteration-diff pre) { font-family: var(--pp-font-utility); }
+#root .app-shell :is(.agent-trial-metrics b,.optimizer-score-primary b,.optimizer-score-cell b,.skill-store-stats b,.skill-store-tabs small) {
+  font-family: var(--pp-font-rounded);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+#root .app-shell :is(.project-tree-row,.project-file-tree button,.task-tree-row,.breadcrumbs,.skill-store-categories button,.skill-store-tabs button,.quiet-button) {
+  font-family: var(--pp-font-body);
+  font-size: 14px;
+  line-height: 1.45;
+}
+#root .app-shell :is(.skill-store-hero,.cuda-lab-hero,.cuda-lab-empty,.skill-featured-card) {
+  background: var(--pp-surface);
+  border: 1px solid var(--pp-border-soft);
+  box-shadow: var(--lift);
+  border-radius: 20px;
+  color: var(--pp-text);
+}
+#root .app-shell :is(.skill-store-hero,.cuda-lab-hero)::before,
+#root .app-shell :is(.skill-store-hero,.cuda-lab-hero)::after,
+#root .app-shell .skill-store-tabs button.active::after { content: none; }
+#root .app-shell :is(.skill-store-hero h1,.cuda-lab-hero h2) {
+  font: 650 clamp(24px,2.3vw,32px)/1.3 var(--pp-font-display);
+  letter-spacing: -.02em;
+  color: var(--pp-text);
+}
+#root .app-shell :is(.skill-store-hero h1 em,.skill-store-kicker,.cuda-lab-eyebrow,.skill-store-orbit-core,.cuda-lab-empty-icon,.skill-store-orbit-core span) { color: var(--pp-accent); }
+#root .app-shell :is(.skill-store-kicker,.cuda-lab-eyebrow,.optimizer-kicker,.optimizer-eyebrow) {
+  font: 600 12px/1.4 var(--pp-font-body); letter-spacing: .065em;
+}
+#root .app-shell :is(.skill-store-hero,.cuda-lab-hero,.cuda-lab-empty) p { color: var(--pp-text-secondary); font-size: 15px; line-height: 1.65; }
+#root .app-shell :is(.cuda-lab-chip,.skill-store-orbit-core,.cuda-lab-empty-icon,.skill-detail-icon,.skill-store-tabs small) {
+  background: #eaf3ff; border-color: transparent; box-shadow: none;
+}
+#root .app-shell .skill-store-orbit-core { width: 112px; height: 112px; flex-basis: 112px; margin-right: 0; }
+#root .app-shell .cuda-lab-chip>span.ready { background: #16834a; box-shadow: none; }
+#root .app-shell .cuda-lab-empty .quiet-button { background: var(--pp-accent); color: white; border-radius: 22px; padding: 10px 18px; }
+#root .app-shell .cuda-lab-empty .quiet-button:hover { background: var(--pp-accent-strong); }
+#root .app-shell .cuda-lab-empty .quiet-button svg { color: currentColor; }
+#root .app-shell .skill-store-toolbar { background: var(--pp-canvas); border: none; box-shadow: none; flex-wrap: wrap; gap: 12px; padding: 8px 0; }
+#root .app-shell .skill-store-tabs { padding: 4px; gap: 0; background: #e5e5eb; border-radius: 14px; max-width: 100%; }
+#root .app-shell .skill-store-tabs button { min-height: 34px; padding: 6px 12px; border-radius: 10px; white-space: nowrap; }
+#root .app-shell .skill-store-tabs button.active { background: white; color: var(--pp-text); box-shadow: 0 1px 4px #0002; font-weight: 600; }
+#root .app-shell .skill-store-search { background: white; border-radius: 14px; min-width: min(100%,280px); height: 42px; }
+#root .app-shell .skill-store-search input { background: transparent; font: 14px var(--pp-font-body); }
+#root .app-shell .skill-store-categories button.active { background: var(--pp-accent); color: white; border-color: transparent; }
+#root .app-shell :is(.skill-card-description,.skill-feature-copy p,.cuda-lab-chip small,.skill-store-stats span) { color: var(--pp-text-secondary); font-size: 14px; }
+#root .app-shell .skill-store-orbit-core span { font: 600 11px/1.4 var(--pp-font-body); letter-spacing: .025em; }
+#root .app-shell .module-title-row button svg { color: var(--pp-accent); }
