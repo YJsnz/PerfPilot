@@ -2823,7 +2823,30 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
             "unchanged_file_count": len(unchanged_paths), "changed_files": list(changed_files)}
 
 
-def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile):
+def strategy_memory(project_id, target, metric):
+    """Local aggregate only. Never forward other projects' content or IDs."""
+    settings = app_settings()["memory"]
+    if not settings["enabled"]:
+        return {}
+    history = rows("""SELECT s.state_json FROM optimization_states s JOIN tasks t ON t.id=s.task_id
+                      WHERE t.project_id<>? AND json_extract(s.state_json,'$.status')='complete'
+                      AND json_extract(s.state_json,'$.execution_target')=?
+                      AND json_extract(s.state_json,'$.metric')=?
+                      ORDER BY s.updated_at DESC LIMIT ?""", (project_id, target, metric, settings["top_k"]))
+    gains = {}
+    for record in history:
+        for item in json.loads(record["state_json"]).get("iterations", []):
+            key = item.get("technique")
+            gain = item.get("improvement_percent")
+            if (key in OPTIMIZATION_TECHNIQUES and item.get("status") in {"best", "superseded"}
+                    and item.get("correctness_status") == "PASS" and item.get("experiment_id")
+                    and item.get("constraint_status") in {"passed", "not_configured"}
+                    and isinstance(gain, (float, int)) and math.isfinite(gain) and gain >= 2):
+                gains.setdefault(key, []).append(gain)
+    return {k: {"wins": len(v), "median_gain": statistics.median(v)} for k, v in gains.items()}
+
+
+def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile, memory=None, slots=1, frontier=None):
     """Choose a hypothesis for this version. Never expand the confirmed scope."""
     gpu = {"cuda_kernel", "gpu_offloading"}
     allowed = [key for key in spec["allowed_techniques"]
@@ -2858,13 +2881,33 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile)
         if item.get("status") == "best":
             break
         tried.append(item.get("technique") or (item.get("route") or {}).get("technique"))
-    ranked = sorted(allowed, key=lambda key: (tried.count(key), key != preferred))
+    # Reallocate only the remaining rounds. Mandatory measurements stay identical.
+    scores = {}
+    memory = memory or {}
+    for direction in allowed:
+        prior = memory.get(direction, {})
+        bonus = min(0.65, prior.get("median_gain", 0) / 20) if prior else 0
+        outcomes = [i for i in iterations if (i.get("technique") or (i.get("route") or {}).get("technique")) == direction]
+        rewards = [min(2, i["improvement_percent"] / 10)
+                   if i.get("status") in {"best", "superseded"} and i.get("correctness_status") == "PASS"
+                   and isinstance(i.get("improvement_percent"), (int, float)) else -0.75 for i in outcomes]
+        scores[direction] = (1 + (direction == preferred) * 0.55 + bonus
+                             + sum(rewards) / (1 + len(rewards)) - tried.count(direction) * 1.5)
+    ranked = sorted(allowed, key=lambda key: -scores[key])
     if not ranked:
         return None
+    allocation = dict.fromkeys(ranked, 0)
+    for _ in range(slots):
+        choice = max(ranked, key=lambda k: max(0.05, scores[k]) / (1 + allocation[k]))
+        allocation[choice] += 1
     key = ranked[0]
+    if key in memory:
+        reason += f"，参考同设备同指标的跨项目成功记录 {memory[key]['wins']} 次"
+    reason += f"，剩余 {slots} 轮中暂分配 {allocation[key]} 轮给此方向"
     if tried:
         reason += "，结合当前版本未晋级记录优先探索尝试较少的方向"
     return {"technique": key, "reason": reason, "reference_id": reference["experiment_id"],
+            "allocation": allocation, "scores": {k: round(v, 3) for k, v in scores.items()},
             "remaining": [k for k in ranked[1:] if k not in tried],
             "recent": [{k: item.get(k) for k in ("technique", "status", "correctness_status",
                         "improvement_percent", "experiment_id")} for item in iterations[-4:]]}
@@ -7082,6 +7125,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
+        history_prior = strategy_memory(task_data["project_id"], selected_target, config["metric"])
         while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence", "environment_drift"} and not cancellation_requested():
             current_iteration += 1
             if not pause_at_checkpoint("generating_candidate"):
@@ -7107,7 +7151,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 emit(task_id, "optimization_iteration_completed", item)
                 break
             route = plan_candidate_route(optimization_spec, selected_target, reference,
-                                         state["iterations"], bool(cuda_sources), baseline_profile)
+                                         state["iterations"], bool(cuda_sources), baseline_profile,
+                                         history_prior if app_settings()["memory"]["enabled"] else {},
+                                         max_iterations - current_iteration + 1)
             if not route:
                 state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
                 break
