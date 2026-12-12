@@ -1,4 +1,4 @@
-import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from 'react'
+import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Blocks, BookOpenText, BrainCircuit, FileArchive, FileBox, FileChartColumn, FileCode, FileTerminal, FileVideo, FolderKanban, FolderSearch, Gpu, House, Network, Settings, type LucideIcon, Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, PanelLeft, Plus, ScanSearch, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
@@ -185,7 +185,7 @@ function TrialValue({ label, value, unit, best = false }: {
   const number = value != null && Number.isFinite(value) ? value.toFixed(3) : null
   return <div className={`trial-value${best && number ? ' trial-best' : ''}`}>
     <small>{label}</small>
-    {number ? <><b style={{ fontSize: `min(32px, ${165 / number.length}cqi)` }}>{number}</b>
+    {number ? <><b key={number} style={{ fontSize: `min(32px, ${165 / number.length}cqi)` }}>{number}</b>
       {unit && <span>{unit}</span>}</> : <span>{best ? '—' : '待采集'}</span>}
   </div>
 }
@@ -298,6 +298,31 @@ export default function App() {
   const [skillPickerTarget, setSkillPickerTarget] = useState<'agent' | 'goal'>('agent')
   const agentComposerRef = useRef<HTMLTextAreaElement | null>(null)
   const [activeRail, setActiveRail] = useState('总览')
+  const railRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const rail = railRef.current
+    const selected = rail?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!rail || !selected) return
+    const align = () => {
+      rail.style.setProperty('--selection-y', selected.offsetTop + 'px')
+      rail.style.setProperty('--selection-size', selected.offsetHeight + 'px')
+    }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(rail)
+    observer.observe(selected)
+    return () => observer.disconnect()
+  }, [activeRail])
+
+  useLayoutEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const transition = pageRef.current?.animate?.(
+      [{ opacity: .65, translate: '0 6px' }, { opacity: 1, translate: '0 0' }],
+      { duration: 210, easing: 'cubic-bezier(.2,.75,.25,1)' }
+    )
+    return () => transition?.cancel()
+  }, [activeRail])
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 960px)').matches)
   const [treeVisible, setTreeVisible] = useState(true)
   const [drawer, setDrawer] = useState(false)
@@ -1313,7 +1338,7 @@ export default function App() {
   const viewMode = workspaceStarted ? 'work-mode' : task ? 'agent-mode' : 'start-mode'
   return <div onPointerMove={reflectGlass} className={`app-shell ${viewMode}`} data-module={activeRail} data-tree={compact || !treeVisible ? "closed" : "open"}>
     <nav className="activity-rail" aria-label="功能导航">
-      <div className="rail-top">
+      <div className="rail-top" ref={railRef}>
         <button className={`rail-icon ${activeRail === '总览' ? 'rail-selected' : ''}`} title="总览" aria-label="总览" aria-current={activeRail === '总览' ? 'page' : undefined} onClick={() => setActiveRail('总览')}><House size={21} strokeWidth={1.8} aria-hidden="true"/></button>
         <button className={`rail-icon ${activeRail === '项目中心' ? 'rail-selected' : ''}`} title="项目中心" aria-label="项目中心" aria-current={activeRail === '项目中心' ? 'page' : undefined} onClick={() => setActiveRail('项目中心')}><FolderKanban size={21} strokeWidth={1.8} aria-hidden="true"/></button>
         <button className={`rail-icon ${activeRail === '全面优化' ? 'rail-selected' : ''}`} title="全面优化" aria-label="全面优化" aria-current={activeRail === '全面优化' ? 'page' : undefined} onClick={() => setActiveRail('全面优化')}><Gauge size={21} strokeWidth={1.8} aria-hidden="true"/></button>
@@ -1347,7 +1372,7 @@ export default function App() {
             <Dialog.Close className="primary">知道了</Dialog.Close>
           </Dialog.Content></Dialog.Portal></Dialog.Root></div></header>
 
-      <div className="page-content">
+      <div className="page-content" ref={pageRef}>
         {error && <div className="error-banner" role="alert"><TriangleAlert size={16}/><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError('')}><X size={15}/></button></div>}
         <section className="chat-home">
           <div className="chat-brand"><div className="chat-mark"><span className="brand-logo-icon" aria-hidden="true"/><i/></div><span>PERFPILOT <b>AI</b></span></div>

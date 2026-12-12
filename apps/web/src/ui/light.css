@@ -453,3 +453,48 @@ body .import-dialog-content input, #root .app-shell .slash-skill-icon { backgrou
   #root .app-shell .optimizer-scoreboard { grid-template-columns: repeat(2,minmax(0,1fr)); }
   #root .app-shell .optimizer-score-primary + .optimizer-score-cell { grid-column: 1/-1; }
 }
+
+/* Motion follows navigation and data changes. No continuous decorative loops. */
+@media (prefers-reduced-motion: no-preference) {
+  #root .app-shell .rail-top { position: relative; isolation: isolate; }
+  #root .app-shell .rail-top:has([aria-current="page"])::before {
+    content: ""; position: absolute; top: 0; left: 50%; z-index: -1;
+    width: var(--selection-size, 0px); height: var(--selection-size, 0px);
+    pointer-events: none; border-radius: 50%; background: #d9ebff;
+    box-shadow: inset 0 1px 2px white, inset 0 -1px 2px #406cbc22, 0 2px 6px #12539916;
+    transform: translate(-50%, var(--selection-y, 0px));
+    transition: transform 320ms cubic-bezier(.22,.86,.29,1.09);
+  }
+  #root .app-shell .rail-top:has([aria-current="page"]) .rail-icon.rail-selected {
+    background: transparent; box-shadow: none; border-color: transparent;
+  }
+  #root .app-shell .rail-selected svg { animation: pp-select 300ms ease-out; }
+  #root .app-shell .chat-message:last-of-type,
+  #root .app-shell .optimizer-iterations > :last-child { animation: pp-arrive 230ms ease-out; }
+  #root .app-shell .trial-value b { animation: pp-result 340ms ease-out; }
+  #root .app-shell .chat-spec-dialog[open],
+  body .settings-dialog-content[data-state="open"],
+  body .import-dialog-content[data-state="open"] { animation: pp-sheet 240ms cubic-bezier(.22,.8,.25,1); }
+  #root .app-shell .chat-spec-dialog[open]::backdrop { animation: pp-dim 180ms ease-out; }
+  #root .app-shell .agent-trial-progress > i > span { transition: width 400ms ease-out; }
+  #root .app-shell :is(.agent-composer,.chat-compose) { transition: box-shadow 180ms ease, border-color 180ms ease; }
+  @media (hover: hover) and (pointer: fine) {
+    #root .app-shell :is(.skill-store-card,.skill-featured-card,.chat-suggestions button,.optimizer-workflow-step) {
+      transition: translate 180ms ease-out, box-shadow 180ms ease-out, background-color 160ms ease;
+    }
+    #root .app-shell :is(.skill-store-card,.skill-featured-card,.chat-suggestions button,.optimizer-workflow-step):hover:not(:disabled) {
+      translate: 0 -2px; box-shadow: 0 6px 16px #172a4715;
+    }
+  }
+  @keyframes pp-select { 0% { scale: .9; } 55% { scale: 1.09; } 100% { scale: 1; } }
+  @keyframes pp-arrive { from { opacity: .35; translate: 0 7px; } }
+  @keyframes pp-result { from { opacity: .5; translate: 0 4px; } 55% { scale: 1.035; } }
+  @keyframes pp-sheet { from { opacity: 0; scale: .98; translate: 0 8px; } }
+  @keyframes pp-dim { from { opacity: 0; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  #root .app-shell *, #root .app-shell *::before, #root .app-shell *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important; scroll-behavior: auto !important;
+  }
+}
