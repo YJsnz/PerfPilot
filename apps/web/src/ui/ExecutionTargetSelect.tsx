@@ -1,5 +1,5 @@
 import * as Select from '@radix-ui/react-select'
-import { Check, ChevronDown, Cpu, Gauge, Layers3 } from 'lucide-react'
+import { Check, ChevronDown, Cpu, Gpu, Layers3 } from 'lucide-react'
 
 export type ExecutionTargetOption = { id: string; label: string; description?: string }
 
@@ -10,7 +10,7 @@ type Props = {
   onChange: (value: string) => void
 }
 
-const icons = [Cpu, Gauge, Layers3]
+const icons: Record<string, typeof Cpu> = { cpu: Cpu, gpu: Gpu }
 
 export default function ExecutionTargetSelect({ value, options, disabled, onChange }: Props) {
   return <label className="execution-target-field">
@@ -25,8 +25,8 @@ export default function ExecutionTargetSelect({ value, options, disabled, onChan
           <Select.Viewport>
             <Select.Group>
             <Select.Label className="execution-target-menu-label">运行目标</Select.Label>
-            {options.map((option, index) => {
-              const Icon = icons[index] || Cpu
+            {options.map(option => {
+              const Icon = icons[option.id] ?? Layers3
               return <Select.Item className="execution-target-option" value={option.id} key={option.id}>
                 <Icon size={15}/>
                 <span><Select.ItemText>{option.label}</Select.ItemText>{option.description && <small>{option.description}</small>}</span>

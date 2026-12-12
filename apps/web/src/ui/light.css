@@ -208,3 +208,24 @@ body :is(pre,code,kbd,.file-editor-overlay pre,.agent-markdown code,.optimizer-i
   letter-spacing: .05em;
 }
 #root .app-shell .skill-store-orbit-core span { max-width: 96px; text-align: center; text-wrap: balance; }
+
+/* Lucide navigation and explorer glyphs */
+#root .app-shell .activity-rail .rail-icon svg {
+  width: 21px; height: 21px; color: #545966; stroke-width: 1.8;
+}
+#root .app-shell .activity-rail .rail-icon:is(:hover,[aria-current="page"],[aria-expanded="true"]) svg {
+  color: var(--pp-accent); stroke-width: 2.1;
+}
+#root .app-shell :is(.skill-card-icon,.skill-feature-icon,.skill-detail-icon,.cuda-lab-eyebrow) svg {
+  color: var(--pp-accent); flex: none;
+}
+#root .app-shell .project-file-tree svg[class*="file-icon-"] { width: 16px; height: 16px; flex: none; }
+#root .app-shell .project-file-tree :is(.file-icon-script,.file-icon-web,.file-icon-docs) { color: #176bc0; }
+#root .app-shell .project-file-tree :is(.file-icon-json,.file-icon-config,.file-icon-archive) { color: #a55805; }
+#root .app-shell .project-file-tree :is(.file-icon-image,.file-icon-video) { color: #ab3574; }
+#root .app-shell .project-file-tree :is(.file-icon-gpu,.file-icon-data) { color: #087449; }
+#root .app-shell .project-file-tree :is(.file-icon-code,.file-icon-model) { color: #7047ba; }
+body .execution-target-menu { background: white; border-color: var(--pp-border); box-shadow: var(--pp-shadow-overlay); }
+body .execution-target-menu :is(.execution-target-option,.execution-target-menu-label,.execution-target-option span) { color: var(--pp-text-secondary); }
+body .execution-target-menu .execution-target-option:is([data-highlighted],[data-state="checked"]) { background: #e7f1ff; }
+body .execution-target-menu .execution-target-option svg { color: var(--pp-accent); }

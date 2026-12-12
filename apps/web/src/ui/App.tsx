@@ -1,6 +1,6 @@
 import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Code2, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, PanelLeft, Plus, ScanSearch, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
+import { Blocks, BookOpenText, BrainCircuit, FileArchive, FileBox, FileChartColumn, FileCode, FileTerminal, FileVideo, FolderKanban, FolderSearch, Gpu, House, Network, Settings, type LucideIcon, Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, PanelLeft, Plus, ScanSearch, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import OptimizationWorkbench from './OptimizationWorkbench'
@@ -41,7 +41,10 @@ function SkillHubPanel({ skills, query, onQueryChange, onActivate, onInstall, on
     try { await onInstall(skill.id, installed); if (selected?.id === skill.id) setSelected({ ...skill, installed, enabled: installed }); }
     finally { setBusy('') }
   }
-  const iconFor = (group: string) => group === 'CPU 优化' ? <Cpu size={17}/> : group === 'GPU 与 CUDA' ? <Gauge size={17}/> : group === '內存與数据' || group === '内存与数据' ? <HardDrive size={17}/> : group === '工程质量' ? <ShieldCheck size={17}/> : group === '知识检索' ? <Search size={17}/> : group === '并行与流水线' ? <Workflow size={17}/> : <Sparkles size={17}/>
+  const iconFor = (group: string) => {
+    const Icon = skillIcons[group] ?? Blocks
+    return <Icon size={20} strokeWidth={1.8} aria-hidden="true"/>
+  }
   return <div className="skill-store">
     <header className="skill-store-hero"><div className="skill-store-orbit"/><div className="skill-store-hero-copy"><span className="skill-store-kicker"><Library size={14}/> PERF PILOT · SKILL STORE</span><h1>给每类性能问题，<em>配一位专家。</em></h1><p>发现可组合的分析能力，让 Agent 基于项目代码和实测证据推进优化。</p><div className="skill-store-stats"><span><b>{skills.length}</b> 项技能</span><i/><span><b>{installedCount}</b> 已安装</span><i/><span><b>{categories.length - 1}</b> 个方向</span></div></div><div className="skill-store-orbit-core"><Sparkles size={24}/><span>SKILLS<br/>FOR PERFORMANCE</span></div></header>
     <div className="skill-store-toolbar"><div className="skill-store-tabs">{['推荐', '全部技能', '已安装'].map(tab => <button key={tab} className={collection === tab ? 'active' : ''} onClick={() => setCollection(tab)}>{tab}{tab === '已安装' && <small>{installedCount}</small>}</button>)}</div><label className="skill-store-search"><Search size={16}/><input value={query} onChange={event => onQueryChange(event.target.value)} placeholder="搜索名称、能力或标签"/><kbd>{SEARCH_SHORTCUT_LABEL}</kbd></label></div>
@@ -141,14 +144,33 @@ function containsOnnxVideoProject(nodes: ProjectFileNode[]): boolean {
     paths.includes('src/main.py')
 }
 
+const skillIcons: Record<string, LucideIcon> = {
+  '项目分析': FolderSearch, 'CPU 优化': Cpu, 'GPU 与 CUDA': Gpu,
+  '内存与数据': MemoryStick, '內存與数据': MemoryStick, '并行与流水线': Workflow,
+  '算法与数据结构': Network, '工程质量': ShieldCheck, '模型推理': BrainCircuit,
+  '知识检索': BookOpenText,
+}
+
+const fileKinds: [string[], LucideIcon, string][] = [
+  [['py', 'pyi', 'sh', 'bat', 'ps1'], FileTerminal, 'script'],
+  [['js', 'jsx', 'ts', 'tsx'], FileCode, 'web'],
+  [['cu', 'cuh'], Gpu, 'gpu'],
+  [['c', 'h', 'cpp', 'cc', 'hpp', 'rs'], FileCode2, 'code'],
+  [['json', 'jsonc'], FileJson2, 'json'],
+  [['toml', 'yaml', 'yml', 'xml'], Braces, 'config'],
+  [['md', 'rst'], BookOpenText, 'docs'],
+  [['txt', 'log'], FileText, 'text'],
+  [['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'pgm', 'bmp'], ImageIcon, 'image'],
+  [['mp4', 'mov', 'avi', 'mkv', 'webm'], FileVideo, 'video'],
+  [['onnx', 'pt', 'pth', 'engine', 'safetensors'], FileBox, 'model'],
+  [['csv', 'parquet', 'xlsx'], FileChartColumn, 'data'],
+  [['zip', 'tar', 'gz', '7z'], FileArchive, 'archive'],
+]
+
 function ProjectFileIcon({ name }: { name: string }) {
   const extension = name.split('.').pop()?.toLowerCase() || ''
-  if (['py', 'pyi', 'js', 'jsx', 'ts', 'tsx', 'cu', 'cuh', 'c', 'h', 'cpp', 'cc', 'hpp', 'rs'].includes(extension)) return <Code2 className="file-icon-code" size={14}/>
-  if (['json', 'jsonc'].includes(extension)) return <FileJson2 className="file-icon-json" size={14}/>
-  if (['toml', 'yaml', 'yml', 'xml'].includes(extension)) return <Braces className="file-icon-config" size={14}/>
-  if (['md', 'txt', 'rst', 'log'].includes(extension)) return <FileText className="file-icon-text" size={14}/>
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'pgm', 'bmp'].includes(extension)) return <ImageIcon className="file-icon-image" size={14}/>
-  return <File className="file-icon-default" size={14}/>
+  const [, Icon, kind] = fileKinds.find(([extensions]) => extensions.includes(extension)) ?? [[], File, 'default']
+  return <Icon className={`file-icon-${kind}`} size={16} strokeWidth={1.8} aria-hidden="true"/>
 }
 
 export default function App() {
@@ -1262,13 +1284,13 @@ export default function App() {
   return <div className={`app-shell ${viewMode}`} data-module={activeRail} data-tree={compact || !treeVisible ? "closed" : "open"}>
     <nav className="activity-rail" aria-label="功能导航">
       <div className="rail-top">
-        <button className={`rail-icon ${activeRail === '总览' ? 'rail-selected' : ''}`} title="总览" aria-label="总览" aria-current={activeRail === '总览' ? 'page' : undefined} onClick={() => setActiveRail('总览')}><LayoutDashboard size={17}/></button>
-        <button className={`rail-icon ${activeRail === '项目中心' ? 'rail-selected' : ''}`} title="项目中心" aria-label="项目中心" aria-current={activeRail === '项目中心' ? 'page' : undefined} onClick={() => setActiveRail('项目中心')}><FileCode2 size={17}/></button>
-        <button className={`rail-icon ${activeRail === '全面优化' ? 'rail-selected' : ''}`} title="全面优化" aria-label="全面优化" aria-current={activeRail === '全面优化' ? 'page' : undefined} onClick={() => setActiveRail('全面优化')}><Sparkles size={17}/></button>
-        <button className={`rail-icon ${activeRail === 'SkillHub' ? 'rail-selected' : ''}`} title="SkillHub" aria-label="SkillHub" aria-current={activeRail === 'SkillHub' ? 'page' : undefined} onClick={() => setActiveRail('SkillHub')}><Library size={17}/></button>
-        <button className={`rail-icon ${activeRail === 'CUDA 优化台' ? 'rail-selected cuda-rail-selected' : ''}`} title="CUDA 专项优化台" aria-label="CUDA 专项优化台" aria-current={activeRail === 'CUDA 优化台' ? 'page' : undefined} onClick={() => void openCudaWorkbench()}><Cpu size={17}/></button>
+        <button className={`rail-icon ${activeRail === '总览' ? 'rail-selected' : ''}`} title="总览" aria-label="总览" aria-current={activeRail === '总览' ? 'page' : undefined} onClick={() => setActiveRail('总览')}><House size={21} strokeWidth={1.8} aria-hidden="true"/></button>
+        <button className={`rail-icon ${activeRail === '项目中心' ? 'rail-selected' : ''}`} title="项目中心" aria-label="项目中心" aria-current={activeRail === '项目中心' ? 'page' : undefined} onClick={() => setActiveRail('项目中心')}><FolderKanban size={21} strokeWidth={1.8} aria-hidden="true"/></button>
+        <button className={`rail-icon ${activeRail === '全面优化' ? 'rail-selected' : ''}`} title="全面优化" aria-label="全面优化" aria-current={activeRail === '全面优化' ? 'page' : undefined} onClick={() => setActiveRail('全面优化')}><Gauge size={21} strokeWidth={1.8} aria-hidden="true"/></button>
+        <button className={`rail-icon ${activeRail === 'SkillHub' ? 'rail-selected' : ''}`} title="SkillHub" aria-label="SkillHub" aria-current={activeRail === 'SkillHub' ? 'page' : undefined} onClick={() => setActiveRail('SkillHub')}><Blocks size={21} strokeWidth={1.8} aria-hidden="true"/></button>
+        <button className={`rail-icon ${activeRail === 'CUDA 优化台' ? 'rail-selected cuda-rail-selected' : ''}`} title="CUDA 专项优化台" aria-label="CUDA 专项优化台" aria-current={activeRail === 'CUDA 优化台' ? 'page' : undefined} onClick={() => void openCudaWorkbench()}><Gpu size={21} strokeWidth={1.8} aria-hidden="true"/></button>
       </div>
-      <div className="rail-bottom"><button className="rail-icon" title="设置" aria-label="设置" aria-haspopup="dialog" aria-expanded={showSettings} onClick={() => void openSettings()}><Settings2 size={17}/></button><div className="rail-avatar" title="PerfPilot">PP</div></div>
+      <div className="rail-bottom"><button className="rail-icon" title="设置" aria-label="设置" aria-haspopup="dialog" aria-expanded={showSettings} onClick={() => void openSettings()}><Settings size={21} strokeWidth={1.8} aria-hidden="true"/></button><div className="rail-avatar" title="PerfPilot">PP</div></div>
     </nav>
     {!compact && treeVisible && explorer}
 
@@ -1354,8 +1376,8 @@ export default function App() {
           {activeRail === '项目中心' && <div className="module-card"><h3>项目目录</h3><p>项目快照在导入时创建，实验在独立副本运行。</p><div className="module-project-list">{projects.map(project => <div className="module-project-entry" key={project.id}><button className={`module-project-select ${project.id === projectId ? 'selected' : ''}`} onClick={() => selectProject(project.id)}><Folder size={15}/><span>{project.name}</span><small>{project.id === projectId ? '当前项目' : '切换项目'}</small></button><button className="project-delete" title={`删除项目 ${project.name}`} aria-label={`删除项目 ${project.name}`} onClick={() => void deleteProject(project)}><Trash2 size={14}/></button></div>)}</div><button className="quiet-button" onClick={() => setShowImport(true)}><CirclePlus size={14}/>导入另一个项目</button></div>}
           {activeRail === 'SkillHub' && <SkillHubPanel skills={skills} query={skillQuery} onQueryChange={setSkillQuery} onActivate={activateSkill} onInstall={installSkill} onConfigure={() => void openSettings()}/>}
           {activeRail === 'CUDA 优化台' && <div className="cuda-lab-shell">
-            <section className="cuda-lab-hero"><div className="cuda-lab-hero-main"><span className="cuda-lab-eyebrow"><Cpu size={13}/> CUDA PERFORMANCE LAB</span><h2>专注真实 GPU Kernel 的优化闭环</h2><p>自动基线、生成 CUDA 候选、编译与正确性验证，再用本机 GPU 多轮测量筛选最佳版本。每个候选仍在隔离副本中运行。</p></div><div className="cuda-lab-chip"><span className={environment?.cuda_compiler && available.cuda_sanitize ? 'ready' : ''}/><div><b>{environment?.cuda_version ? `CUDA ${environment.cuda_version}` : 'CUDA 工具链'}</b><small>{environment?.cuda_compiler ? '编译器已检测' : '等待检测'}</small></div></div></section>
-            {!hasCudaProjectFiles ? <section className="cuda-lab-empty"><div className="cuda-lab-empty-icon"><FileCode2 size={22}/></div><h3>{projectId ? '当前项目未检测到 CUDA 源文件' : '先导入一个 CUDA 项目'}</h3><p>{projectId ? '请在左侧切换到包含 .cu 文件的项目，或导入 CUDA 工程。此工作台只对 CUDA 项目开放。' : '从资源管理器选择包含 .cu / .cuh 文件的项目，CUDA 专项分析会自动识别源文件。'}</p><button className="quiet-button" onClick={() => setShowImport(true)}><FolderOpen size={15}/>导入 CUDA 项目</button></section> : <>
+            <section className="cuda-lab-hero"><div className="cuda-lab-hero-main"><span className="cuda-lab-eyebrow"><Gpu size={17}/> CUDA PERFORMANCE LAB</span><h2>专注真实 GPU Kernel 的优化闭环</h2><p>自动基线、生成 CUDA 候选、编译与正确性验证，再用本机 GPU 多轮测量筛选最佳版本。每个候选仍在隔离副本中运行。</p></div><div className="cuda-lab-chip"><span className={environment?.cuda_compiler && available.cuda_sanitize ? 'ready' : ''}/><div><b>{environment?.cuda_version ? `CUDA ${environment.cuda_version}` : 'CUDA 工具链'}</b><small>{environment?.cuda_compiler ? '编译器已检测' : '等待检测'}</small></div></div></section>
+            {!hasCudaProjectFiles ? <section className="cuda-lab-empty"><div className="cuda-lab-empty-icon"><FolderSearch size={24}/></div><h3>{projectId ? '当前项目未检测到 CUDA 源文件' : '先导入一个 CUDA 项目'}</h3><p>{projectId ? '请在左侧切换到包含 .cu 文件的项目，或导入 CUDA 工程。此工作台只对 CUDA 项目开放。' : '从资源管理器选择包含 .cu / .cuh 文件的项目，CUDA 专项分析会自动识别源文件。'}</p><button className="quiet-button" onClick={() => setShowImport(true)}><FolderOpen size={15}/>导入 CUDA 项目</button></section> : <>
               <section className="cuda-lab-overview"><article><small>当前工程</small><b>{projects.find(project => project.id === projectId)?.name || 'CUDA 项目'}</b><span>{cudaSources.length} 个 .cu 编译单元</span></article><article><small>GPU 设备</small><b>{environment?.gpu_devices?.[0] || environment?.gpu_probe || '正在读取设备'}</b><span>{environment?.gpu_devices?.length ? `${environment.gpu_devices.length} 个可见设备` : '请确认驱动与设备状态'}</span></article><article><small>Sanitizer</small><b>{available.cuda_sanitize ? '可运行' : '未就绪'}</b><span>{available.cuda_sanitize ? 'memcheck / racecheck 等检查' : '需要 Compute Sanitizer 与编译链'}</span></article><article><small>Kernel Profiler</small><b>{available.profile_kernel ? 'Nsight Compute 就绪' : '未检测到 Nsight Compute'}</b><span>{available.profile_system ? 'Nsight Systems 也已就绪' : 'Kernel 指标采集暂不可用'}</span></article></section>
               <div className="cuda-lab-grid"><section className="cuda-lab-card cuda-lab-source"><div className="cuda-lab-card-heading"><span><FileCode2 size={16}/></span><div><h3>CUDA 实验目标</h3><p>选择本轮需要编译、检查和分析的 Kernel 源文件。</p></div></div><label className="module-field">主 CUDA 源文件<input list="cuda-source-options" value={cudaSource} onChange={event => { setCudaSource(event.target.value); setBuildApproved(false); setExecutionApproved(false) }} placeholder="例如 src/kernels.cu"/><datalist id="cuda-source-options">{cudaSources.map(path => <option key={path} value={path}/>)}</datalist></label><label className="module-field">附加 CUDA 源文件（每行一个）<textarea value={cudaExtraSources} onChange={event => { setCudaExtraSources(event.target.value); setBuildApproved(false); setExecutionApproved(false) }} rows={3} placeholder={'src/reduction.cu\nsrc/operators.cu'}/></label><div className="cuda-lab-inline-fields"><label className="module-field">Sanitizer 检查<select value={cudaSanitizer} onChange={event => setCudaSanitizer(event.target.value as typeof cudaSanitizer)}><option value="memcheck">memcheck · 内存安全</option><option value="racecheck">racecheck · 线程竞争</option><option value="initcheck">initcheck · 未初始化访问</option><option value="synccheck">synccheck · 同步用法</option></select></label><label className="module-field">Kernel 筛选<input value={cudaKernelFilter} onChange={event => setCudaKernelFilter(event.target.value)} placeholder="留空分析全部 Kernel"/></label></div><div className="cuda-lab-actions"><button className="quiet-button" onClick={() => void runCudaCheck()} disabled={!task || !available.cuda_sanitize || !environment?.cuda_compiler || !executionApproved || !cudaSource.trim() || runnerBusy}><TerminalSquare size={14}/>{runnerBusy ? '正在编译与检查…' : '运行正确性检查'}</button><button className="primary" onClick={() => void runCudaProfile()} disabled={!task || !available.profile_kernel || !environment?.cuda_compiler || !executionApproved || !cudaSource.trim() || runnerBusy}><Gauge size={14}/>{runnerBusy ? '正在采集…' : '采集 Kernel 指标'}</button></div>{cudaRun && <div className={`cuda-result ${cudaRun.status === 'PASSED' ? 'success' : 'failure'}`}><b>{cudaRun.status === 'PASSED' ? `${cudaRun.tool || 'memcheck'} 通过` : `检查结果：${cudaRun.status}`}</b><small>{cudaRun.note || [cudaRun.compile?.stdout, cudaRun.compile?.stderr, (cudaRun.check || cudaRun.memcheck)?.stdout, (cudaRun.check || cudaRun.memcheck)?.stderr].filter(Boolean).join('\n') || '查看报告获取完整运行输出。'}</small></div>}{cudaProfile && <div className={`cuda-result ${cudaProfile.status === 'PROFILED' ? 'success' : 'failure'}`}><b>Nsight Compute：{cudaProfile.status}</b><small>{cudaProfile.note || cudaProfile.compile?.stderr || '查看下方原始 CSV 输出。'} · 指标状态 {cudaProfile.metric_status || '不可用'}</small>{cudaProfile.metrics?.length ? <div className="cuda-metric-list">{cudaProfile.metrics.slice(0, 30).map((metric: any, index: number) => <div key={`${metric.name}-${metric.kernel}-${index}`}><span>{metric.name}{metric.kernel ? ` · ${metric.kernel}` : ''}</span><b>{metric.value} {metric.unit || ''}</b></div>)}</div> : <small>没有可验证的结构化 Kernel 指标；原始输出仅供检查。</small>}{cudaProfile.strategy_hypotheses?.length > 0 && <div className="cuda-strategy-list"><h4>计数器提示 <small>推断 · 待验证</small></h4>{cudaProfile.strategy_hypotheses.map((item: any) => <article key={item.category}><b>{item.title}</b><small>{(item.evidence || []).map((metric: any) => `${metric.name}: ${metric.value} ${metric.unit || ''}`).join(' · ')}</small><p>{item.validation}</p><em>反证：{item.falsifier}</em></article>)}</div>}{cudaProfile.profile?.stdout && <pre>{cudaProfile.profile.stdout}</pre>}</div>}</section>
                 <aside className="cuda-lab-card cuda-lab-flow"><span className="cuda-lab-eyebrow">CUDA OPTIMIZATION LOOP</span><h3>{task ? '当前任务的 CUDA 优化流程' : '创建 CUDA 专项任务'}</h3><div className="cuda-lab-steps"><div><i>01</i><span><b>确认运行入口</b><small>Agent 读取项目和 CUDA 构建方式</small></span></div><div><i>02</i><span><b>锁定 GPU / CUDA</b><small>候选必须真正调用 GPU Kernel</small></span></div><div><i>03</i><span><b>正确性与性能验证</b><small>Sanitizer、基线和最多 5 轮对照</small></span></div><div><i>04</i><span><b>保留最佳候选</b><small>只接受正确且实测更快的改动</small></span></div></div>{!task ? <button className="primary cuda-lab-main-action" onClick={() => void startCudaTask()} disabled={busy}><Sparkles size={15}/>{busy ? '正在分析 CUDA 项目…' : '创建 CUDA 专项优化任务'}<ArrowRight size={15}/></button> : !workspaceStarted ? <button className="primary cuda-lab-main-action" onClick={() => setActiveRail('总览')}><Activity size={15}/>继续 Agent 需求确认<ArrowRight size={15}/></button> : <div className="cuda-lab-lock-note"><ShieldCheck size={15}/><span>优化环境已固定为 GPU / CUDA；开始迭代前需要在右侧工作台批准本机执行。</span></div>}</aside></div>
