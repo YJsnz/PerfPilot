@@ -2823,8 +2823,55 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
             "unchanged_file_count": len(unchanged_paths), "changed_files": list(changed_files)}
 
 
+def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile):
+    """Choose a hypothesis for this version. Never expand the confirmed scope."""
+    gpu = {"cuda_kernel", "gpu_offloading"}
+    allowed = [key for key in spec["allowed_techniques"]
+               if (key in gpu) == (target == "gpu")]
+    metric = reference.get("metric")
+    preferred = "algorithm_change" if target == "other" else "cpu_optimization"
+    reason = f"按目标设备和指标 {metric} 提出初始假设"
+    if metric in {"peak_memory_mb", "peak_vram_gb"}:
+        preferred = "memory_optimization"
+    elif metric in {"io_requests_per_second", "read_bytes", "write_bytes"}:
+        preferred = "io_optimization"
+    elif target != "gpu" and reference.get("kind") == "baseline" and profile.get("strategy_hypotheses"):
+        category = profile["strategy_hypotheses"][0].get("category")
+        preferred = {"io_pipeline": "io_optimization", "algorithm_data_structure": "algorithm_change",
+                     "allocation_data_movement": "memory_optimization"}.get(category, preferred)
+        reason = f"基线 cProfile 与 AST 推断 {category}，需实测验证"
+    stages = reference.get("vision_stage_metrics") or {}
+    if metric == "vision_fps" and stages.get("status") == "measured":
+        times = {k: v["median"] for k, v in stages["stages"].items()
+                 if k in {"video_read_ms", "preprocess_ms", "inference_ms", "postprocess_ms"}
+                 and isinstance(v.get("median"), (int, float))}
+        if len(times) == 4 and max(times.values()) > 0:
+            stage = max(times, key=times.get)
+            preferred = {"video_read_ms": "io_optimization", "preprocess_ms": "memory_optimization",
+                         "postprocess_ms": "algorithm_change"}.get(stage, preferred)
+            reason = f"参考版本最慢处理阶段 {stage}，中位数 {times[stage]:.3f} ms"
+    if target == "gpu":
+        preferred = "cuda_kernel" if has_cuda else "gpu_offloading"
+        reason += "，保留 GPU 路线" + ("，项目含 CUDA 源文件" if has_cuda else "")
+    tried = []
+    for item in reversed(iterations):
+        if item.get("status") == "best":
+            break
+        tried.append(item.get("technique") or (item.get("route") or {}).get("technique"))
+    ranked = sorted(allowed, key=lambda key: (tried.count(key), key != preferred))
+    if not ranked:
+        return None
+    key = ranked[0]
+    if tried:
+        reason += "，结合当前版本未晋级记录优先探索尝试较少的方向"
+    return {"technique": key, "reason": reason, "reference_id": reference["experiment_id"],
+            "remaining": [k for k in ranked[1:] if k not in tried],
+            "recent": [{k: item.get(k) for k in ("technique", "status", "correctness_status",
+                        "improvement_percent", "experiment_id")} for item in iterations[-4:]]}
+
+
 def generate_patch_proposal(task_id: str, source_root: Path | None = None,
-                            execution_target: str | None = None) -> dict[str, Any]:
+                            execution_target: str | None = None, *, route=None) -> dict[str, Any]:
     if not model_provider_state()["configured"]: raise ValueError("请先在设置中完成模型 Provider 配置。")
     if not app_settings()["privacy"]["share_project_context"]:
         raise ValueError("候选方案需要把项目源码片段和实验信息发送给当前模型；请先在设置 → 模型与 API 中明确授权。")
@@ -2837,6 +2884,10 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
     progress = requirement_progress(task_id)
     allowed_techniques = progress.get("optimization_spec", {}).get("allowed_techniques", list(OPTIMIZATION_TECHNIQUES))
     if not isinstance(allowed_techniques, list): allowed_techniques = list(OPTIMIZATION_TECHNIQUES)
+    if route:
+        if route["technique"] not in allowed_techniques:
+            raise ValueError("本轮优化方向已不在授权范围内。")
+        allowed_techniques = [route["technique"]]
     technique_instruction = "、".join(f"{item}（{OPTIMIZATION_TECHNIQUES[item]}）" for item in allowed_techniques if item in OPTIMIZATION_TECHNIQUES) or "无；应返回 edits=[] 并说明当前未授权优化方向"
     project = project_row(task["project_id"])
     if not project: raise KeyError("project_not_found")
@@ -2857,8 +2908,10 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                          "gpu": "目标环境是 GPU/CUDA。候选实现必须在确认的运行入口中实际调用 GPU Kernel 执行目标计算，禁止只改 CPU 算法或只写 GPU 代码但仍走 CPU。优先使用工程已有 GPU 框架；如工程没有 GPU 框架，但 Runner 探测到 numba.cuda 可用，可以在现有 Python 源码中新增 CUDA Kernel。必须生成一个可运行的 GPU 候选，让本机 Runner 用原入口执行正确性检查和 5 次端到端测量。不要因为估算数据规模小、JIT 编译开销、传输开销或预计会变慢而提前返回 edits=[]；这些因素必须交给真实实验验证。候选正确但慢于当前最佳时，实验器会拒绝并保留最佳版本。仅当 GPU 后端/设备确实不可用，或无法在不破坏正确性前提下实现 GPU 计算时，才允许返回 edits=[]，并说明具体阻塞条件。不得用 CPU 改动冒充 GPU 候选。",
                          "other": "目标环境是其他路线。按证据评估算法复杂度、I/O 批处理与缓存、内存分配/布局、序列化、编译器、流水线和同步等待；只选择最可能改善选定指标的一个方向，不要默认迁移到 GPU。"}[selected_target]
     gpu_environment = environment()
+    hotspots = ((profile or {}).get("tottime_hotspots") or (profile or {}).get("hotspots")
+                or (profile or {}).get("target_functions") or [])[:10]
     retrieval_query = context.get("requirement_text", "") + " " + selected_target + " " + " ".join(
-        item.get("function", "") for item in (profile.get("target_functions", profile.get("hotspots", [])) if profile else [])[:8])
+        item.get("function", "") for item in hotspots[:8])
     knowledge = retrieve_knowledge(task["project_id"], retrieval_query, task_id=task_id)
     knowledge_prompt = "\n\n".join(f"[来源 {index}] {item['title']} ({knowledge_source_label(item)})\n{item['excerpt']}"
                                     for index, item in enumerate(knowledge, 1)) or "未检索到匹配的项目文件或外部文档。"
@@ -2870,7 +2923,8 @@ def generate_patch_proposal(task_id: str, source_root: Path | None = None,
                                                "verification_type": run_config.get("verification_type", "match_baseline_output")}, ensure_ascii=False) +
             "\n需求采集状态：" + json.dumps(progress, ensure_ascii=False) +
             "\n本机实测实验摘要：" + json.dumps(experiment_evidence, ensure_ascii=False) +
-            "\n本机 cProfile 摘要：" + json.dumps(profile.get("target_functions", profile.get("hotspots", [])[:10]) if profile else [], ensure_ascii=False) +
+            ("\n本轮调度假设与近期结果（仅供验证，不代表已获收益）：" + json.dumps(route, ensure_ascii=False) if route else "") +
+            "\n原始项目 cProfile 摘要：" + json.dumps(hotspots, ensure_ascii=False) +
             "\n本机 GPU 执行环境：" + json.dumps({"devices": gpu_environment.get("gpu_devices"), "cuda_version": gpu_environment.get("cuda_version"),
                                                        "gpu_backends": gpu_environment.get("gpu_backends", [])}, ensure_ascii=False) +
             "\n本轮目标执行环境：" + selected_target.upper() + "。" + target_instruction +
@@ -6839,6 +6893,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if baseline.get("performance_status") != "MEASURED" or baseline.get("correctness_status") != "PASS":
             raise RuntimeError("基线测量失败或输出不稳定，停止自动优化。")
         best_median = float(baseline["median"])
+        reference = baseline
         best_fingerprints = baseline["output_fingerprints"]
         baseline_environment_signature = baseline["benchmark_environment_signature"]
         state.update(stage="profiling", baseline_median=best_median, best_median=best_median,
@@ -6864,6 +6919,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if not pause_at_checkpoint("generating_candidate"):
             finish_cancelled()
             return
+        profile_rows = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
+        baseline_profile = json.loads(profile_rows[0]["result_json"]) if profile_rows else {}
+        if baseline_profile.get("profiled_entrypoint") != next(iter(config["baseline_command"][1:]), None):
+            baseline_profile = {}
         best_root_path = candidate_root(task_id)
         proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
         starting_proposal = json.loads(proposal_rows[0]["proposal_json"]) if proposal_rows else None
@@ -6964,6 +7023,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             state["iterations"].append(item)
             if accepted:
                 best_median = float(measured["median"])
+                reference = measured
                 best_fingerprints = measured["output_fingerprints"]
                 best_root = best_root_path
                 best_proposal = starting_proposal
@@ -7017,13 +7077,24 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", item)
                 break
-            generation_trace = []
+            route = plan_candidate_route(optimization_spec, selected_target, reference,
+                                         state["iterations"], bool(cuda_sources), baseline_profile)
+            if not route:
+                state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
+                break
+            state["current_route"] = route
+            write_optimization_state(task_id, state)
+            emit(task_id, "candidate_route_selected", {"iteration": current_iteration, **route})
+            generation_trace = [{"step": "路线选择", "tool": "local_planner", "status": "completed",
+                                 "detail": f'{OPTIMIZATION_TECHNIQUES[route["technique"]]} · {route["reason"]} · 参考实验 {route["reference_id"]}'}]
+            generated = False
             generation_operation: dict[str, str] = {}
             patch_operation: dict[str, str] = {}
             try:
                 proposal = run_optimizer_tool(task_id, "generate_patch_proposal",
-                                              lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target),
+                                              lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target, route=route),
                                               {"task_id": task_id}, {"execution_approved": True}, generation_operation)
+                generated = True
                 generation_trace.append({"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal",
                                          "operation_id": generation_operation.get("operation_id"), "status": "completed",
                                          "detail": model_provider_state().get("provider", "configured_model")})
@@ -7044,14 +7115,17 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     return
                 if not proposal["unified_diff"].strip():
                     item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
-                            "status": "no_safe_change", "median": None, "improvement_percent": None,
+                            "status": "no_safe_change", "route": route, "median": None, "improvement_percent": None,
                             "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
                             "execution_trace": generation_trace + [{"step": "Patch 校验与应用", "tool": "apply_trial_patch",
                                                                      "status": "skipped", "detail": "模型未提供可安全应用的差异。"}]}
                     state["iterations"].append(item)
-                    state.update(stop_reason="no_safe_candidate")
+                    retry_route = bool(route["remaining"]) and current_iteration < max_iterations
+                    state.update(stop_reason=None if retry_route else "no_safe_candidate", generation_failures=0)
                     write_optimization_state(task_id, state)
                     emit(task_id, "optimization_iteration_completed", item)
+                    if retry_route:
+                        continue
                     break
                 trial_root = CANDIDATES / f"{task_id}-trial-{uuid.uuid4().hex}"
                 patch_result = run_optimizer_tool(task_id, "apply_trial_patch",
@@ -7065,17 +7139,21 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                          "detail": f"{', '.join(changed_files)} · 整项目 SHA-256 清单已验证"})
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 item = {"iteration": current_iteration, "title": "候选生成失败", "summary": str(exc)[:500],
-                        "status": "generation_failed", "median": None, "improvement_percent": None,
+                        "status": "generation_failed", "route": route, "median": None, "improvement_percent": None,
                         "correctness_status": "NOT_RUN", "changed_files": [], "unified_diff": "",
-                        "execution_trace": generation_trace + [{"step": "候选生成" if not generation_trace else "Patch 校验与应用",
-                                                                 "tool": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
-                                                                 "tool_id": "generate_patch_proposal" if not generation_trace else "apply_trial_patch",
-                                                                 "operation_id": generation_operation.get("operation_id") if not generation_trace else patch_operation.get("operation_id"),
+                        "execution_trace": generation_trace + [{"step": "候选生成" if not generated else "Patch 校验与应用",
+                                                                 "tool": "generate_patch_proposal" if not generated else "apply_trial_patch",
+                                                                 "tool_id": "generate_patch_proposal" if not generated else "apply_trial_patch",
+                                                                 "operation_id": generation_operation.get("operation_id") if not generated else patch_operation.get("operation_id"),
                                                                  "status": "failed", "detail": type(exc).__name__}]}
                 state["iterations"].append(item)
                 state.update(stage="generating_candidate", generation_failures=int(state.get("generation_failures", 0)) + 1)
+                if state["generation_failures"] >= 2:
+                    state["stop_reason"] = "two_rounds_without_improvement"
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", item)
+                if state.get("stop_reason"):
+                    break
                 continue
             state["generation_failures"] = 0
             sanitizer = sanitize_cuda_candidate(trial_root, changed_files, generation_trace)
@@ -7083,7 +7161,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 sanitizer_failed = sanitizer.get("status") == "COMPILE_FAILED" or str(sanitizer.get("status", "")).endswith("_FAILED")
                 item = {"iteration": current_iteration, "title": proposal.get("title", "CUDA 候选未通过 Sanitizer"),
                         "summary": str(sanitizer.get("summary") or "候选 CUDA Sanitizer 无法完成。"),
-                        "status": "rejected" if sanitizer_failed else "insufficient_evidence",
+                        "status": "rejected" if sanitizer_failed else "insufficient_evidence", "route": route,
                         "median": None, "improvement_percent": None,
                         "correctness_status": "FAIL" if sanitizer_failed else "INCONCLUSIVE",
                         "changed_files": changed_files, "patch_integrity": patch_integrity,
@@ -7144,7 +7222,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                      or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
             provider_name = model_provider_state().get("provider", "configured_model")
             item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
-                    "technique": proposal.get("technique"),
+                    "technique": proposal.get("technique"), "route": route,
                     "hypothesis": proposal.get("hypothesis") or "Agent 未提供独立假设；请将方案摘要视为待验证说明。",
                     "execution_trace": [
                         *generation_trace,
@@ -7174,6 +7252,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     if previous.get("status") == "best": previous["status"] = "superseded"
                 best_root = promote_optimizer_candidate(task_id, trial_root, state, best_proposal)
                 best_median = float(measured["median"])
+                reference = measured
                 best_fingerprints = measured["output_fingerprints"]
                 best_proposal = proposal
                 no_improvement = 0
