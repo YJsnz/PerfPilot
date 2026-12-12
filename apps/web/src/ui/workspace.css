@@ -1,13 +1,13 @@
 /* Navigation floats above opaque reading surfaces. */
 :root {
-  --pp-canvas: #16181c;
-  --pp-sidebar: #1c1f24;
-  --pp-shell: #121418;
-  --pp-surface: #22262c;
-  --pp-border: #383e46;
-  --pp-border-soft: #30353c;
+  --pp-canvas: #161617;
+  --pp-sidebar: #202022;
+  --pp-shell: #121213;
+  --pp-surface: #242426;
+  --pp-border: #3a3a3c;
+  --pp-border-soft: #303032;
   --pp-text-muted: #a5adb7;
-  --pp-glass: rgb(33 37 44 / 82%);
+  --pp-glass: rgb(38 38 40 / 82%);
   --edge: inset 0 1px rgb(255 255 255 / 8%);
   --lift: 0 16px 44px #0003;
   --pp-font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -47,7 +47,7 @@ body, button, input, select, textarea { font-family: var(--pp-font-body); }
 .quick-help .primary { font-size: 14px; border-radius: 20px; padding-inline: 20px; }
 .start-mode[data-module="总览"] .page-content {
   min-height: calc(100dvh - 56px);
-  background: radial-gradient(ellipse at 44% 32%, #4aafa21a, transparent 48%), radial-gradient(ellipse at 75% 55%, #5278cc12, transparent 54%), var(--pp-canvas);
+  background: var(--pp-canvas);
 }
 .start-mode .chat-home { width: min(810px,100%); margin-top: -3vh; }
 .start-mode .chat-brand { font: 600 13px var(--pp-font-body); letter-spacing: .12em; color: #c2cec9; margin-bottom: 18px; }
@@ -56,7 +56,7 @@ body, button, input, select, textarea { font-family: var(--pp-font-body); }
 .start-mode .chat-intro { margin: 14px auto 32px; color: #b2bfc5; font-size: 16px; }
 .start-mode .chat-compose {
   border-radius: 26px; border: 1px solid #ffffff24; padding: 20px;
-  background: linear-gradient(140deg,#30383c,#252930 82%); box-shadow: var(--edge),var(--lift);
+  background: #303032; box-shadow: var(--edge),var(--lift);
 }
 .start-mode .chat-compose:focus-within { border-color: var(--pp-accent); box-shadow: var(--edge),0 0 0 4px #8cecc514,var(--lift); }
 .start-mode .chat-compose textarea { font-size: 17px; min-height: 104px; }
@@ -108,65 +108,54 @@ body, button, input, select, textarea { font-family: var(--pp-font-body); }
   .app-shell button:active:not(:disabled) { transform: scale(.98); }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (prefers-reduced-motion: reduce) {
-  .tree-sheet,.quick-help,.app-shell .topbar { background: #22262c; backdrop-filter: none; }
+  .tree-sheet,.quick-help,.app-shell .topbar { background: #242426; backdrop-filter: none; }
 }
 
-/* A shared light field under the chrome. Keep text and code on quieter surfaces. */
+/* Neutral canvas with translucent controls above quieter reading surfaces. */
+.app-shell[data-module] { background: var(--pp-canvas); }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   @media not all and (prefers-reduced-transparency: reduce) {
-    .app-shell[data-module] {
-      background:
-        radial-gradient(ellipse 56% 80% at 9% 0%, #287771, transparent 80%),
-        radial-gradient(ellipse 46% 76% at 99% 20%, #414888, transparent 85%),
-        radial-gradient(ellipse 52% 48% at 58% 105%, #185462, transparent 95%),
-        #0c1220;
-      background-attachment: fixed;
-    }
     .app-shell[data-module] :is(.main-area,.page-content,.agent-compose-area) { background: transparent; }
     .app-shell[data-module] :is(.sidebar,.activity-rail,.topbar,.agent-trial-panel,.agent-composer,
         .chat-compose,.optimizer-context-strip,.quick-help,.tree-sheet,.tools-disclosure) {
-      --shine-x: 18%;
-      --shine-y: -40px;
-      background:
-        radial-gradient(ellipse 220px 125px at var(--shine-x) var(--shine-y), #deffff21, transparent),
-        linear-gradient(145deg,#ecffff13,transparent 40%,#bbdfff08),
-        #10172573;
-      border: 1px solid #deefff29;
-      border-top-color: #efffff57;
-      -webkit-backdrop-filter: blur(24px) saturate(155%);
-      backdrop-filter: blur(24px) saturate(155%);
-      box-shadow: inset 1px 1px 1px #fff2, inset -1px -1px 1px #b7eaff19,
-                  inset 0 0 14px #daffff08, 0 10px 28px #02091838;
+      background: rgb(48 48 50 / 66%);
+      border: 1px solid #ffffff1c;
+      border-top-color: #ffffff38;
+      -webkit-backdrop-filter: blur(24px);
+      backdrop-filter: blur(24px);
+      box-shadow: inset 0 1px 1px #ffffff0d, 0 6px 18px #0002;
     }
+    .app-shell[data-module] :is(.sidebar,.activity-rail) { background: rgb(36 36 38 / 78%); box-shadow: none; }
+    .app-shell[data-module] :is(.chat-compose,.agent-composer) { background: rgb(58 58 60 / 72%); }
     .app-shell[data-module] :is(.project-tree-row,.task-tree-row).selected {
-      background: linear-gradient(110deg,#91ffdb33,#ccfaff12);
+      background: #ffffff17;
       box-shadow: inset 0 1px #fff3, inset 0 -1px #fff1;
       border-radius: 14px;
     }
-    .app-shell[data-module] :is(.breadcrumbs,.breadcrumbs span,.agent-pinned-context span,.rail-icon) { color: #c3d6e2; }
+    .app-shell[data-module] :is(.breadcrumbs,.breadcrumbs span,.agent-pinned-context span,.rail-icon) { color: #c9c9ce; }
     .app-shell[data-module] .topbar { border-radius: 24px; margin-inline: 10px; top: 6px; }
     .app-shell[data-module] :is(.agent-composer,.agent-trial-panel,.chat-compose) { border-radius: 24px; }
-    .app-shell[data-module] .agent-conversation { background: #10182666; border-color: #ffffff21; border-radius: 24px; }
+    .app-shell[data-module] .agent-conversation { background: #1c1c1e; border-color: #ffffff21; border-radius: 24px; }
     .app-shell[data-module] :is(.agent-heading,.agent-pinned-context,.agent-trial-device,.agent-trial-progress,.agent-trial-metrics>div,.optimization-spec-card) {
-      background: #11192850; border-color: #fff2;
+      background: #ffffff06; border-color: #fff2;
     }
-    .app-shell[data-module] .assistant .message-bubble { background: #172230ab; border-color: #fff1; }
-    .app-shell[data-module] .user .message-bubble { background: #376e685c; border-color: #a4ffde36; }
+    .app-shell[data-module] .assistant .message-bubble { background: #ffffff08; border-color: #fff1; }
+    .app-shell[data-module] .user .message-bubble { background: #ffffff13; border-color: #ffffff1a; }
     .app-shell[data-module] :is(.agent-composer,.chat-compose):focus-within {
       border-color: #a0ffe3bf;
-      box-shadow: inset 0 1px 2px #fff4, 0 0 0 3px #6af6d31f, 0 12px 32px #030c2040;
+      box-shadow: inset 0 1px 2px #fff4, 0 0 0 3px #6af6d31f, 0 12px 32px #0004;
     }
     .app-shell[data-module] :is(.rail-selected,.search,.chat-suggestions button,.execution-target-trigger) {
-      border-radius: 30px; background: linear-gradient(145deg,#ffffff25,#ffffff09);
-      box-shadow: inset 0 1px 1px #fff4, inset 0 -1px 1px #fff2, 0 3px 8px #03081422;
-      color: #edfaff;
+      border-radius: 30px; background: #ffffff10;
+      box-shadow: inset 0 1px 1px #fff4, inset 0 -1px 1px #fff2, 0 3px 8px #0002;
+      color: #f5f5f7;
     }
-    .app-shell[data-module] :is(.rail-icon,.chat-suggestions button,.search):hover { background-color: #deffff1c; }
-    .app-shell[data-module] :is(.quick-help,.tree-sheet) { background-color: #101925cf; }
+    .app-shell[data-module] :is(.rail-icon,.chat-suggestions button,.search):hover { background-color: #ffffff1c; }
+    .app-shell[data-module] :is(.quick-help,.tree-sheet) { background-color: #242426ed; }
   }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   .app-shell[data-module] :is(.main-area,.sidebar,.activity-rail,.topbar,.agent-conversation,.agent-trial-panel,.agent-composer,.chat-compose,.optimizer-context-strip,.quick-help,.tree-sheet,.tools-disclosure) {
-    background: #101620; backdrop-filter: none; border-color: currentColor;
+    background: #151515; backdrop-filter: none; border-color: currentColor;
   }
 }
