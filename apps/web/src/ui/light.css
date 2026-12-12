@@ -119,12 +119,13 @@ body .global-search-dialog :is(.global-search-result.active,.global-search-resul
 }
 body .global-search-dialog :is(input,strong,b,small,footer,button) { color: var(--pp-text-secondary); }
 
-/* Prefer native Apple faces where available, with local Windows and CJK fallbacks. */
+/* Bundled faces keep the same hierarchy on Windows and Apple devices. */
 :root {
-  --pp-font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-  --pp-font-display: "SF Pro Display", -apple-system, "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  --pp-font-rounded: ui-rounded, "SF Pro Rounded", var(--pp-font-display);
-  --pp-font-utility: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace;
+  --pp-font-body: "Noto Sans SC Variable", -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --pp-font-display: "Space Grotesk Variable", var(--pp-font-body);
+  --pp-font-title: "Space Grotesk Variable", "Noto Serif SC", "Songti SC", serif;
+  --pp-font-rounded: "Space Grotesk Variable", var(--pp-font-body);
+  --pp-font-utility: "JetBrains Mono Variable", ui-monospace, "SF Mono", Consolas, var(--pp-font-body);
 }
 body, body :is(button,input,select,textarea,label,p,small,summary,.breadcrumbs,.message-author,.tree-section,.tree-heading,.agent-session,.brand-tag) {
   font-family: var(--pp-font-body);
@@ -185,3 +186,25 @@ body :is(pre,code,kbd,.file-editor-overlay pre,.agent-markdown code,.optimizer-i
 #root .app-shell :is(.skill-card-description,.skill-feature-copy p,.cuda-lab-chip small,.skill-store-stats span) { color: var(--pp-text-secondary); font-size: 14px; }
 #root .app-shell .skill-store-orbit-core span { font: 600 11px/1.4 var(--pp-font-body); letter-spacing: .025em; }
 #root .app-shell .module-title-row button svg { color: var(--pp-accent); }
+
+#root .app-shell :is(.chat-home h1,.skill-store-hero h1,.cuda-lab-hero h2) {
+  font-family: var(--pp-font-title);
+  font-weight: 700;
+  letter-spacing: .008em;
+  line-height: 1.4;
+}
+#root .app-shell :is(.module-title-row h1,.optimizer-header h1) {
+  font-family: var(--pp-font-display);
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+#root .sidebar-brand .brand-logo-wordmark::after { font-family: var(--pp-font-display); }
+#root .app-shell :is(.agent-markdown,.agent-conversation .message-bubble,.agent-composer textarea,.chat-compose textarea) {
+  font-family: var(--pp-font-body);
+  line-height: 1.75;
+}
+#root .app-shell :is(.skill-store-kicker,.cuda-lab-eyebrow,.optimizer-kicker,.optimizer-eyebrow,.brand-tag,.skill-store-orbit-core span) {
+  font-family: var(--pp-font-utility);
+  letter-spacing: .05em;
+}
+#root .app-shell .skill-store-orbit-core span { max-width: 96px; text-align: center; text-wrap: balance; }

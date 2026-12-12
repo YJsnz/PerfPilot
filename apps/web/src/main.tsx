@@ -28,6 +28,10 @@ import './ui/settings-polish.css'
 import './ui/explorer-polish.css'
 import './ui/interaction-system.css'
 import './ui/workspace.css'
+import '@fontsource-variable/space-grotesk/index.css'
+import '@fontsource-variable/noto-sans-sc/index.css'
+import '@fontsource/noto-serif-sc/700.css'
+import '@fontsource-variable/jetbrains-mono/index.css'
 import './ui/light.css'
 
 type GuardState = { error: Error | null }
