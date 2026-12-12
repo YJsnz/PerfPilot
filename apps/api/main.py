@@ -7153,8 +7153,28 @@ def autonomous_optimization_worker(task_id: str) -> None:
             elif evidence_insufficient: state["stop_reason"] = "insufficient_evidence"
             write_optimization_state(task_id, state)
             emit(task_id, "optimization_iteration_completed", item)
+        pending = []
+        generated_count = state.get("generated_count", current_iteration)
+
+        def generate_branch(branch):
+            operation = {}
+            try:
+                output = run_optimizer_tool(task_id, "generate_patch_proposal",
+                    lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target, route=branch),
+                    {"task_id": task_id}, {"execution_approved": True}, operation)
+                return branch, operation, output, None
+            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                return branch, operation, None, exc
+
         history_prior = strategy_memory(task_data["project_id"], selected_target, config["metric"])
         while current_iteration < max_iterations and no_improvement < 2 and state.get("stop_reason") not in {"hard_constraint_violation", "insufficient_evidence", "environment_drift"} and not cancellation_requested():
+            if pending and pending[0][0]["reference_id"] != reference["experiment_id"]:
+                emit(task_id, "stale_branch_discarded", {"operation_id": pending[0][1].get("operation_id"),
+                     "summary": "最佳版本已变化，丢弃旧版本并行候选，保留已使用的生成预算。"})
+                pending.clear()
+            if not pending and generated_count >= max_iterations:
+                state["stop_reason"] = "iteration_limit"
+                break
             current_iteration += 1
             if not pause_at_checkpoint("generating_candidate"):
                 finish_cancelled()
@@ -7178,25 +7198,43 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 write_optimization_state(task_id, state)
                 emit(task_id, "optimization_iteration_completed", item)
                 break
-            route = plan_candidate_route(optimization_spec, selected_target, reference,
-                                         state["iterations"], bool(cuda_sources), baseline_profile,
-                                         history_prior if app_settings()["memory"]["enabled"] else {},
-                                         max_iterations - current_iteration + 1, state.get("pareto_frontier"))
-            if not route:
-                state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
-                break
+            if not pending:
+                slots = max_iterations - generated_count
+                def choose(scope):
+                    return plan_candidate_route(scope, selected_target, reference, state["iterations"],
+                        bool(cuda_sources), baseline_profile,
+                        history_prior if app_settings()["memory"]["enabled"] else {},
+                        slots, state.get("pareto_frontier"))
+                first = choose(optimization_spec)
+                if not first:
+                    state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
+                    break
+                branches = [first]
+                alternatives = [k for k, count in first["allocation"].items() if count and k != first["technique"]]
+                if slots >= 2 and alternatives and not no_improvement and not state.get("generation_failures"):
+                    second = choose({**optimization_spec, "allowed_techniques": alternatives})
+                    second.update(allocation=first["allocation"], remaining=[k for k in first["remaining"] if k != second["technique"]])
+                    branches.append(second)
+                generated_count += len(branches)
+                state.update(generated_count=generated_count, current_route=first,
+                             parallel_routes=[r["technique"] for r in branches])
+                write_optimization_state(task_id, state)
+                with ThreadPoolExecutor(max_workers=len(branches)) as pool:
+                    pending = list(pool.map(generate_branch, branches))
+            route, generation_operation, proposal, generation_error = pending.pop(0)
+            if not pause_at_checkpoint("generating_candidate"):
+                finish_cancelled()
+                return
             state["current_route"] = route
             write_optimization_state(task_id, state)
             emit(task_id, "candidate_route_selected", {"iteration": current_iteration, **route})
             generation_trace = [{"step": "路线选择", "tool": "local_planner", "status": "completed",
                                  "detail": f'{OPTIMIZATION_TECHNIQUES[route["technique"]]} · {route["reason"]} · 参考实验 {route["reference_id"]}'}]
             generated = False
-            generation_operation: dict[str, str] = {}
             patch_operation: dict[str, str] = {}
             try:
-                proposal = run_optimizer_tool(task_id, "generate_patch_proposal",
-                                              lambda: generate_patch_proposal(task_id, best_root, execution_target=selected_target, route=route),
-                                              {"task_id": task_id}, {"execution_approved": True}, generation_operation)
+                if generation_error:
+                    raise generation_error
                 generated = True
                 generation_trace.append({"step": "候选生成", "tool": "generate_patch_proposal", "tool_id": "generate_patch_proposal",
                                          "operation_id": generation_operation.get("operation_id"), "status": "completed",
@@ -7223,7 +7261,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                             "execution_trace": generation_trace + [{"step": "Patch 校验与应用", "tool": "apply_trial_patch",
                                                                      "status": "skipped", "detail": "模型未提供可安全应用的差异。"}]}
                     state["iterations"].append(item)
-                    retry_route = bool(route["remaining"]) and current_iteration < max_iterations
+                    retry_route = bool(pending) or (bool(route["remaining"]) and generated_count < max_iterations)
                     state.update(stop_reason=None if retry_route else "no_safe_candidate", generation_failures=0)
                     write_optimization_state(task_id, state)
                     emit(task_id, "optimization_iteration_completed", item)
