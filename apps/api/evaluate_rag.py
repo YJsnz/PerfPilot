@@ -183,8 +183,15 @@ def main() -> int:
             raise SystemExit(f"could not read grounded-response trace: {exc}") from exc
         if not isinstance(trace, dict) or not isinstance(trace.get("version"), int) or isinstance(trace["version"], bool) or trace["version"] != 1 or not isinstance(trace.get("responses"), list):
             raise SystemExit("unsupported grounded-response trace format")
-        response_items = [item for item in trace["responses"]
-                          if isinstance(item, dict) and isinstance(item.get("case_id"), str)]
+        response_items = trace["responses"]
+        if not response_cases or not response_items:
+            raise SystemExit("grounded-response evaluation requires non-empty cases and responses")
+        for index, item in enumerate(response_items):
+            if (not isinstance(item, dict) or not isinstance(item.get("case_id"), str)
+                    or not item["case_id"].strip()
+                    or not isinstance(item.get("response_text"), str)
+                    or not isinstance(item.get("sources", []), list)):
+                raise SystemExit(f"malformed grounded-response record at index {index}")
         by_id = {item["case_id"]: item for item in response_items}
         expected_ids = {item["id"] for item in response_cases}
         response_ids = [item["case_id"] for item in response_items]
