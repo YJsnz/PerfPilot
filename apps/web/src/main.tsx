@@ -27,6 +27,7 @@ import './ui/skillhub-polish.css'
 import './ui/settings-polish.css'
 import './ui/explorer-polish.css'
 import './ui/interaction-system.css'
+import './ui/workspace.css'
 
 type GuardState = { error: Error | null }
 

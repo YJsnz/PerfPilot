@@ -1,3 +1,4 @@
+import { PanelLeft, Timer, ScanSearch } from 'lucide-react'
 import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Code2, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, Plus, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
@@ -253,7 +254,18 @@ export default function App() {
   const [skillPickerTarget, setSkillPickerTarget] = useState<'agent' | 'goal'>('agent')
   const agentComposerRef = useRef<HTMLTextAreaElement | null>(null)
   const [activeRail, setActiveRail] = useState('总览')
-  const [optimizationTab, setOptimizationTab] = useState('计划')
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 960px)').matches)
+  const [treeVisible, setTreeVisible] = useState(true)
+  const [drawer, setDrawer] = useState(false)
+  const [toolsExpanded, setToolsExpanded] = useState(false)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 960px)')
+    const resize = () => { setCompact(media.matches); setDrawer(false) }
+    media.addEventListener('change', resize)
+    return () => media.removeEventListener('change', resize)
+  }, [])
+  const [optimizationTab, selectTool] = useState('计划')
+  function setOptimizationTab(tab: string) { setToolsExpanded(true); selectTool(tab) }
   const conversationEndRef = useRef<HTMLDivElement | null>(null)
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const restoredTaskRef = useRef(false)
@@ -1242,8 +1254,13 @@ export default function App() {
     } catch (e) { setError(`Skill ${installed ? '安装' : '卸载'}失败：${String(e)}`) }
   }
 
+  const explorer = (
+    <aside className="sidebar">
+      <div className="sidebar-brand"><span className="brand-logo-icon" aria-hidden="true"/><span className="brand-logo-wordmark" role="img" aria-label="PerfPilot"/><span className="brand-tag">LOCAL</span></div>
+      <div className="explorer-tree"><div className="tree-heading"><span>项目</span><button title="导入项目" aria-label="导入项目" onClick={() => setShowImport(true)}><Plus size={15}/></button></div><div className="tree-section"><ChevronDown size={13}/><span>本地项目</span><button title="添加项目" aria-label="添加项目" onClick={() => setShowImport(true)}><CirclePlus size={14}/></button></div>{projects.length ? projects.map(project => <div className="project-tree-group" key={project.id}><div className="project-tree-entry"><button className={`project-tree-row ${project.id === projectId ? 'selected' : ''}`} aria-pressed={project.id === projectId} aria-expanded={Boolean(expandedProjects[project.id])} onClick={() => { selectProject(project.id); toggleProject(project.id) }}>{expandedProjects[project.id] ? <ChevronDown size={13}/> : <ArrowRight size={13}/>}<Folder size={15}/><span>{project.name}</span></button><button className="project-delete" title={`删除项目 ${project.name}`} aria-label={`删除项目 ${project.name}`} onClick={() => void deleteProject(project)}><Trash2 size={14}/></button></div>{expandedProjects[project.id] && <div className="project-file-tree">{projectTrees[project.id] ? renderProjectNodes(project, projectTrees[project.id]) : <div className="project-tree-loading">正在读取文件结构…</div>}</div>}</div>) : <div className="tree-empty"><span>还没有导入项目</span><button onClick={() => setShowImport(true)}>打开项目文件夹 <ArrowRight size={12}/></button><small>导入后，项目目录会显示在这里</small></div>}</div><div className="task-tree"><div className="tree-section"><Activity size={13}/><span>最近任务</span><small>{taskRecords.length}</small><button title="新建对话" aria-label="新建对话" onClick={startNewTask}><Plus size={14}/></button></div>{taskRecords.slice(0,12).map(record => { let label = '性能优化任务'; try { label = JSON.parse(record.goal_json).user_goal || label } catch {} return <button key={record.id} className={`task-tree-row ${task?.id === record.id ? 'selected' : ''}`} aria-current={task?.id === record.id ? 'page' : undefined} onClick={() => void openTask(record)} title={label}><span className="task-tree-dot"/><span>{label}</span><small>{record.status.replaceAll('_', ' ')}</small></button> })}</div>
+    </aside>)
   const viewMode = workspaceStarted ? 'work-mode' : task ? 'agent-mode' : 'start-mode'
-  return <div className={`app-shell ${viewMode}`} data-module={activeRail}>
+  return <div className={`app-shell ${viewMode}`} data-module={activeRail} data-tree={compact || !treeVisible ? "closed" : "open"}>
     <nav className="activity-rail" aria-label="功能导航">
       <div className="rail-top">
         <button className={`rail-icon ${activeRail === '总览' ? 'rail-selected' : ''}`} title="总览" aria-label="总览" aria-current={activeRail === '总览' ? 'page' : undefined} onClick={() => setActiveRail('总览')}><LayoutDashboard size={17}/></button>
@@ -1254,26 +1271,43 @@ export default function App() {
       </div>
       <div className="rail-bottom"><button className="rail-icon" title="设置" aria-label="设置" aria-haspopup="dialog" aria-expanded={showSettings} onClick={() => void openSettings()}><Settings2 size={17}/></button><div className="rail-avatar" title="PerfPilot">PP</div></div>
     </nav>
-    <aside className="sidebar">
-      <div className="sidebar-brand"><span className="brand-logo-icon" aria-hidden="true"/><span className="brand-logo-wordmark" role="img" aria-label="PerfPilot"/><span className="brand-tag">LOCAL</span></div>
-      <div className="explorer-tree"><div className="tree-heading"><span>项目</span><button title="导入项目" aria-label="导入项目" onClick={() => setShowImport(true)}><Plus size={15}/></button></div><div className="tree-section"><ChevronDown size={13}/><span>本地项目</span><button title="添加项目" aria-label="添加项目" onClick={() => setShowImport(true)}><CirclePlus size={14}/></button></div>{projects.length ? projects.map(project => <div className="project-tree-group" key={project.id}><div className="project-tree-entry"><button className={`project-tree-row ${project.id === projectId ? 'selected' : ''}`} aria-pressed={project.id === projectId} aria-expanded={Boolean(expandedProjects[project.id])} onClick={() => { selectProject(project.id); toggleProject(project.id) }}>{expandedProjects[project.id] ? <ChevronDown size={13}/> : <ArrowRight size={13}/>}<Folder size={15}/><span>{project.name}</span></button><button className="project-delete" title={`删除项目 ${project.name}`} aria-label={`删除项目 ${project.name}`} onClick={() => void deleteProject(project)}><Trash2 size={14}/></button></div>{expandedProjects[project.id] && <div className="project-file-tree">{projectTrees[project.id] ? renderProjectNodes(project, projectTrees[project.id]) : <div className="project-tree-loading">正在读取文件结构…</div>}</div>}</div>) : <div className="tree-empty"><span>还没有导入项目</span><button onClick={() => setShowImport(true)}>打开项目文件夹 <ArrowRight size={12}/></button><small>导入后，项目目录会显示在这里</small></div>}</div><div className="task-tree"><div className="tree-section"><Activity size={13}/><span>最近任务</span><small>{taskRecords.length}</small><button title="新建对话" aria-label="新建对话" onClick={startNewTask}><Plus size={14}/></button></div>{taskRecords.slice(0,12).map(record => { let label = '性能优化任务'; try { label = JSON.parse(record.goal_json).user_goal || label } catch {} return <button key={record.id} className={`task-tree-row ${task?.id === record.id ? 'selected' : ''}`} aria-current={task?.id === record.id ? 'page' : undefined} onClick={() => void openTask(record)} title={label}><span className="task-tree-dot"/><span>{label}</span><small>{record.status.replaceAll('_', ' ')}</small></button> })}</div>
-    </aside>
+    {!compact && treeVisible && explorer}
+
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumbs"><span>PerfPilot</span><b>/</b><strong>{projects.find(p => p.id === projectId)?.name || '总览'}</strong></div><div className="top-actions"><button type="button" className="search" aria-haspopup="dialog" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen(true)}><Search size={15}/><span>搜索项目与任务</span><kbd>{SEARCH_SHORTCUT_LABEL}</kbd></button><span className="top-divider"/><button className="icon-button" title="刷新设备能力" onClick={() => void refresh()}><Activity size={15}/></button><button className="icon-button" title="帮助"><CircleHelp size={17}/></button><div className="avatar small">PP</div></div></header>
+      <header className="topbar">
+        {compact ? <Dialog.Root open={drawer} onOpenChange={setDrawer}>
+          <Dialog.Trigger className="tree-toggle" aria-label="打开项目与最近任务"><PanelLeft size={19}/></Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="tree-shade"/>
+            <Dialog.Content className="tree-sheet" aria-describedby={undefined} onClick={event => {
+              if ((event.target as Element).closest('.project-file-row.file, .task-tree-row, .tree-heading button, .tree-section button, .tree-empty button, .project-delete')) setDrawer(false)
+            }}>
+              <Dialog.Title>项目与最近任务</Dialog.Title>
+              <Dialog.Close aria-label="收起目录"><X size={18}/></Dialog.Close>
+              {explorer}
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root> : <button className="tree-toggle" aria-label="项目侧栏" aria-expanded={treeVisible} onClick={() => setTreeVisible(value => !value)}><PanelLeft size={19}/></button>}
+        <div className="breadcrumbs"><span>{activeRail === "总览" ? "Agent" : activeRail}</span><b>/</b><strong>{projects.find(p => p.id === projectId)?.name || '总览'}</strong></div><div className="top-actions"><button type="button" className="search" aria-haspopup="dialog" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen(true)}><Search size={15}/><span>搜索项目与任务</span><kbd>{SEARCH_SHORTCUT_LABEL}</kbd></button><span className="top-divider"/><button className="icon-button" title="刷新设备能力" onClick={() => void refresh()}><Activity size={15}/></button><Dialog.Root><Dialog.Trigger className="icon-button" aria-label="使用帮助"><CircleHelp size={18}/></Dialog.Trigger>
+          <Dialog.Portal><Dialog.Overlay className="tree-shade"/><Dialog.Content className="quick-help">
+            <Dialog.Title>从项目开始</Dialog.Title><Dialog.Description>导入项目，描述目标并确认正确性要求。批准本机执行后，Agent 才会运行实验。</Dialog.Description>
+            <p><kbd>{SEARCH_SHORTCUT_LABEL}</kbd> 搜索项目与任务</p><p><kbd>/</kbd> 在输入框选择技能</p>
+            <Dialog.Close className="primary">知道了</Dialog.Close>
+          </Dialog.Content></Dialog.Portal></Dialog.Root></div></header>
 
       <div className="page-content">
-        {error && <div className="error-banner"><TriangleAlert size={16}/><span>{error}</span><button onClick={() => setError('')}><X size={15}/></button></div>}
+        {error && <div className="error-banner" role="alert"><TriangleAlert size={16}/><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError('')}><X size={15}/></button></div>}
         <section className="chat-home">
           <div className="chat-brand"><div className="chat-mark"><span className="brand-logo-icon" aria-hidden="true"/><i/></div><span>PERFPILOT <b>AI</b></span></div>
-          <h1>你好，今天想优化什么？</h1>
-          <p className="chat-intro">导入工程并描述优化目标。Agent 会读取项目、推断运行方式并自动采集可验证的基线。</p>
+          <h1>今天想优化什么？</h1>
+          <p className="chat-intro">选择项目，描述目标。确认方案后，Agent 会在独立副本中运行实验。</p>
           <div className="chat-compose">
             {renderSlashSkillMenu('goal')}
             <textarea value={goal} onChange={event => updateSlashDraft(event.target.value, 'goal')} onKeyDown={onGoalComposerKeyDown} rows={3} placeholder="描述优化目标…也可以输入 / 选择 Skill" aria-label="描述性能优化目标"/>
             <div className="chat-compose-footer"><div className="chat-context">{projects.length ? <select className="project-picker" value={projectId} onChange={e => selectProject(e.target.value)} aria-label="选择项目">{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select> : <span className="no-project">尚未导入项目</span>}<button className="attach-project" onClick={() => setShowImport(true)} title="导入本地项目"><CirclePlus size={15}/><span>导入</span></button><span className="context-divider"/><span className="local-note"><ShieldCheck size={13}/>本地快照 · 执行前会再次确认</span></div><button className="send-goal" onClick={() => void createTask()} disabled={busy || !goal.trim()} aria-label="开始任务">{busy ? '正在读取工程…' : '开始'}<ArrowRight size={15}/></button></div>
           </div>
-          <div className="chat-suggestions"><span>试试这样描述</span><button onClick={() => setGoal('找出这个工程中最耗时的函数，并给出有数据支持的优化建议')}>定位主要性能瓶颈</button><button onClick={() => setGoal('降低处理延迟，同时确保输出与基线保持一致')}>降低处理延迟</button><button onClick={() => setGoal('检查 CUDA Kernel 的正确性并分析可能的性能瓶颈')}>检查 CUDA Kernel</button></div>
+          <div className="chat-suggestions"><button onClick={() => setGoal('找出这个工程中最耗时的函数，并给出有数据支持的优化建议')}><ScanSearch size={17}/>定位性能瓶颈</button><button onClick={() => setGoal('降低处理延迟，同时确保输出与基线保持一致')}><Timer size={17}/>降低处理延迟</button><button onClick={() => setGoal('检查 CUDA Kernel 的正确性并分析可能的性能瓶颈')}><Cpu size={17}/>检查 CUDA Kernel</button></div>
         </section>
         {task && <section id="agent-conversation" className="agent-conversation">
           <div className="agent-heading"><div className="agent-heading-icon"><Sparkles size={17}/></div><div className="agent-heading-copy"><b>PerfPilot Agent</b><span>{progress?.build_ready ? '信息已齐备，可以开始构建' : '先读取项目，再确认需求与验证标准'}</span></div><span className="agent-session" title={agentStatus?.configured ? '已授权项目文本发送到所选模型服务' : '未配置模型服务，当前使用本地规则引导'}><i/>{agentStatus?.configured ? `${agentStatus.provider === 'deepseek' ? 'DEEPSEEK' : 'LOCAL MODEL'} · ${agentStatus.model}` : '本地引导 · 未配置模型服务'}</span></div>
@@ -1313,7 +1347,8 @@ export default function App() {
           </div>
         </section>}
         {task && <aside className="agent-trial-panel"><div className="agent-trial-heading"><span className="agent-trial-icon"><Workflow size={17}/></span><div><b>试验台</b><small>项目分析与优化进度</small></div><span className={`agent-trial-live ${optimization?.status === 'running' ? 'running' : ''}`}><i/>{optimization?.status === 'running' ? '运行中' : '待命'}</span></div><div className="agent-trial-device"><small>当前运行目标</small><b>{executionTargetInfo?.options.find(option => option.id === selectedExecutionTarget)?.label || (selectedExecutionTarget === 'gpu' ? 'GPU / CUDA' : selectedExecutionTarget === 'other' ? '其他路线' : 'CPU')}</b><span>{executionTargetInfo?.rationale || '正在分析项目语言、依赖和本机设备能力。'}</span></div>{progress?.analysis_summary.diagnostics?.primary_hypothesis && <section className="agent-diagnostic-card"><div><small>静态诊断 · 尚未实测</small><span>{progress.analysis_summary.diagnostics.project_type_confidence} 置信度</span></div><b>{progress.analysis_summary.diagnostics.primary_hypothesis.title}</b><p>{(progress.analysis_summary.diagnostics.primary_hypothesis.evidence || []).slice(0,2).join(' · ')}</p><details><summary>查看方向、验证方法与风险</summary><strong>预期收益（待量化）</strong><span>{progress.analysis_summary.diagnostics.primary_hypothesis.expected_benefit}</span><strong>工程成本</strong><span>{progress.analysis_summary.diagnostics.primary_hypothesis.engineering_cost}</span><strong>验证</strong>{progress.analysis_summary.diagnostics.primary_hypothesis.validation.map(item => <span key={item}>{item}</span>)}<strong>前置条件</strong>{progress.analysis_summary.diagnostics.primary_hypothesis.prerequisites.map(item => <span key={item}>{item}</span>)}<strong>反证信号</strong>{progress.analysis_summary.diagnostics.primary_hypothesis.falsifiers.map(item => <span key={item}>{item}</span>)}<strong>风险</strong>{progress.analysis_summary.diagnostics.primary_hypothesis.risks.map(item => <span key={item}>{item}</span>)}{progress.analysis_summary.diagnostics.hypotheses.length > 1 && <><strong>其他待验证方向</strong>{progress.analysis_summary.diagnostics.hypotheses.slice(1).map(item => <span key={item.category}>{item.title} · {item.confidence}</span>)}</>}</details></section>}{progress && <div className="agent-trial-progress"><div><span>需求信息</span><b>{progress.completed}/{progress.total}</b></div><i><span style={{width:`${progress.percent}%`}}/></i>{progress.items.map(item => <div className={`agent-trial-check ${item.complete ? 'complete' : ''}`} key={item.key}><span>{item.complete ? <Check size={12}/> : <Circle size={11}/>}</span><b>{item.label}</b><small>{item.complete ? '已确认' : '待确认'}</small></div>)}</div>}<div className="agent-trial-metrics"><div><small>基线</small><b>{optimization?.baseline_median == null ? '待采集' : `${optimization.baseline_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>当前最佳</small><b>{optimization?.best_median == null ? '—' : `${optimization.best_median.toFixed(3)}${(optimization.metric || runMetric) === 'total_runtime_ms' ? ' ms' : ` ${optimization.metric_label || runMetricLabel}`}`}</b></div><div><small>候选轮次</small><b>{optimization ? `${optimization.iteration}/${optimization.max_iterations}` : `0/${progress?.optimization_spec.experiment_budget.candidate_iterations || 5}`}</b></div></div>{optimization?.iterations?.length ? <div className="agent-trial-history"><small>最近候选</small>{optimization.iterations.slice(-3).reverse().map((item,index)=><div key={`${item.iteration}-${index}`}><span className={item.status === 'best' ? 'good' : item.status === 'rejected' ? 'bad' : ''}/><span>第 {item.iteration} 轮 · {item.title}</span><b>{item.status === 'best' ? '最佳' : item.status === 'rejected' ? '已淘汰' : item.status === 'generation_failed' ? '生成失败' : item.status}</b></div>)}</div> : <div className="agent-trial-empty">确认目标和验证标准后，试验记录会显示在这里。</div>}{!workspaceStarted && progress?.build_ready && <button className="agent-trial-build" disabled={sending || optimizationSpecDirty} onClick={() => void startBuild()}><Workflow size={15}/>{optimizationSpecDirty ? '请先保存目标变更' : '进入优化工作台'}<ArrowRight size={14}/></button>}{workspaceStarted && <button className="agent-trial-build" onClick={() => setActiveRail('全面优化')}><Activity size={15}/>查看完整试验工作台<ArrowRight size={14}/></button>}</aside>}
-        {activeRail !== '总览' && <section className="module-screen">
+        {activeRail === '全面优化' && task && <button className="tools-disclosure" aria-expanded={toolsExpanded} onClick={() => setToolsExpanded(value => !value)}><Settings2 size={17}/>分析工具与 Agent 计划<ChevronDown size={16}/></button>}
+        {activeRail !== '总览' && (activeRail !== '全面优化' || !task || toolsExpanded) && <section className="module-screen">
           <div className="eyebrow"><span className="eyebrow-line"/>PERFPILOT WORKSPACE</div>
           <div className="module-title-row"><div><h1>{activeRail === '项目中心' ? '项目' : activeRail === 'CUDA 优化台' ? 'CUDA 专项优化台' : activeRail === 'SkillHub' ? 'SkillHub' : '优化工具'}</h1><p>{activeRail === 'SkillHub' ? '可配置的 Agent 工作流与本机工具能力' : `${projects.find(p => p.id === projectId)?.name || '当前项目'} · ${activeRail === 'CUDA 优化台' ? 'GPU Kernel · CUDA 正确性 · 多轮性能验证' : workspaceStarted ? '当前优化任务' : '开始对话并确认需求后可运行工作流'}`}</p></div><button className="quiet-button" onClick={() => setActiveRail('总览')}><LayoutDashboard size={14}/>返回总览</button></div>
           {activeRail === '全面优化' && <nav className="optimization-tool-tabs" aria-label="优化工具"><button className={optimizationTab === '计划' ? 'selected' : ''} onClick={() => setOptimizationTab('计划')}>Agent 计划</button><button className={optimizationTab === 'CPU 分析' ? 'selected' : ''} onClick={() => setOptimizationTab('CPU 分析')}>CPU 分析</button><button className={optimizationTab === 'GPU 分析' ? 'selected' : ''} onClick={() => setOptimizationTab('GPU 分析')}>GPU 分析</button>{hasCudaProjectFiles && <button className={optimizationTab === 'CUDA 工具' ? 'selected' : ''} onClick={() => setOptimizationTab('CUDA 工具')}>CUDA 工具</button>}<button className={optimizationTab === 'Agent 技能' ? 'selected' : ''} onClick={() => setOptimizationTab('Agent 技能')}>Agent 技能</button></nav>}
@@ -1340,7 +1375,7 @@ export default function App() {
 
         {task && (activeRail === '全面优化' || (activeRail === 'CUDA 优化台' && hasCudaProjectFiles)) && <OptimizationWorkbench
           taskId={task.id} projectName={projects.find(project => project.id === projectId)?.name || '当前项目'} onOpenProject={() => setActiveRail('项目中心')} goal={progress?.optimization_spec.user_goal || goal} projectType={progress?.analysis_summary.diagnostics?.project_type || '项目画像分析中'} primaryMetricLabel={runMetricLabel} objectiveDirection={runObjective} hardConstraints={progress?.optimization_spec.hard_constraints || { preserve_functional_output: true, max_memory_mb: null, max_runtime_ms: null, accuracy_tolerance: null }} diagnostics={progress?.analysis_summary.diagnostics || null} experimentBudget={progress?.optimization_spec.experiment_budget} secondaryObjectives={progress?.optimization_spec.secondary_objectives} objectiveWeights={progress?.optimization_spec.objective_weights} patchProposal={patchProposal} patchStatus={patchStatus}
-          patchBusy={patchBusy} optimization={optimization} agentPlan={agentPlan} onViewAgentPlan={() => { setActiveRail('全面优化'); setOptimizationTab('计划') }} cpuProfile={cpuProfile}
+          patchBusy={patchBusy} optimization={optimization} agentPlan={agentPlan} onViewAgentPlan={() => { setToolsExpanded(true); setActiveRail('全面优化'); setOptimizationTab('计划') }} cpuProfile={cpuProfile}
           experimentHistory={experimentHistory} events={events}
           executionTargetInfo={executionTargetInfo} selectedExecutionTarget={activeRail === 'CUDA 优化台' ? 'gpu' : selectedExecutionTarget} fixedExecutionTarget={activeRail === 'CUDA 优化台' ? 'gpu' : undefined}
           onSelectExecutionTarget={target => void selectExecutionTarget(target)}
