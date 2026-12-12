@@ -28,6 +28,7 @@ import './ui/settings-polish.css'
 import './ui/explorer-polish.css'
 import './ui/interaction-system.css'
 import './ui/workspace.css'
+import './ui/light.css'
 
 type GuardState = { error: Error | null }
 

@@ -1,0 +1,120 @@
+/* Light desktop palette. Structure stays in workspace.css. */
+:root {
+  color-scheme: light;
+  --pp-canvas: #f2f2f7;
+  --pp-shell: #ececf1;
+  --pp-sidebar: #f7f7fa;
+  --pp-surface: #fff;
+  --pp-surface-raised: #fff;
+  --pp-surface-inset: #f5f5f7;
+  --pp-border: #dedee5;
+  --pp-border-soft: #e8e8ed;
+  --pp-border-strong: #bcbcc5;
+  --pp-text: #1c1c1e;
+  --pp-text-secondary: #424249;
+  --pp-text-muted: #62626b;
+  --pp-accent: #0064cf;
+  --pp-accent-strong: #004fa8;
+  --pp-focus: #007aff;
+  --pp-success: #087449;
+  --pp-warning: #905000;
+  --pp-danger: #c02729;
+  --pp-info: #0064cf;
+  --pp-glass: rgb(255 255 255 / 80%);
+  --edge: inset 0 1px 0 #fff;
+  --lift: 0 5px 20px #1818350b, 0 1px 3px #18183508;
+  --pp-shadow-overlay: 0 14px 48px #18183520;
+  color: var(--pp-text);
+  background: var(--pp-canvas);
+}
+body, #root .app-shell[data-module], #root .app-shell .main-area { background: var(--pp-canvas); color: var(--pp-text); }
+#root .app-shell .page-content { background: transparent; }
+#root .app-shell :is(.sidebar,.activity-rail) { background: var(--pp-sidebar); border-color: var(--pp-border); box-shadow: none; }
+#root .app-shell :is(.sidebar-brand,.agent-compose-area,.agent-heading,.agent-pinned-context,.agent-composer-footer,.agent-composer textarea,.chat-compose textarea,.agent-trial-heading,.conversation-scroll,.optimizer-workbench,.module-screen) {
+  background: transparent; border-color: var(--pp-border-soft);
+}
+#root .sidebar-brand .brand-logo-wordmark { background: none; width: auto; }
+#root .sidebar-brand .brand-logo-wordmark::after { content: 'PerfPilot'; font: 700 21px/1.3 var(--pp-font-body); letter-spacing: -.7px; color: var(--pp-text); }
+#root .brand-logo-icon { filter: drop-shadow(0 1px 2px #164d3970); }
+#root .app-shell :is(.topbar,.agent-composer,.chat-compose,.agent-trial-panel,.optimizer-context-strip,.tools-disclosure,.quick-help,.tree-sheet) {
+  background: var(--pp-glass); border: 1px solid #fff; box-shadow: var(--edge),var(--lift);
+}
+#root .app-shell :is(.agent-conversation,.module-card,.cuda-lab-card,.skill-store-card,.optimization-spec-card,.optimizer-iteration-body,[class^="optimizer-"][class*="-card"],.settings-center,.settings-section,.global-search-dialog) {
+  background: white; color: var(--pp-text); border-color: var(--pp-border-soft); box-shadow: var(--lift);
+}
+#root .app-shell :is(.agent-trial-device,.agent-trial-progress,.agent-trial-metrics>div,.agent-trial-history,.message-bubble,.optimizer-approval,.optimizer-agent-activity,.optimizer-diagnosis-primary,.optimizer-stop-reason,.optimizer-best-reason,.agent-session,.agent-model-chip,.agent-local-chip,.search,.execution-target-trigger,.brand-tag,kbd) {
+  background: var(--pp-surface-inset); border-color: var(--pp-border-soft); box-shadow: none;
+}
+#root .app-shell :is(.agent-conversation,.agent-trial-panel,.sidebar,.activity-rail,.topbar,.chat-home,.module-screen,.optimizer-workbench,.settings-center,.quick-help,.tree-sheet),
+#root .app-shell :is(h1,h2,h3,h4,strong,b,p,small,span,label,summary,time,button,a,li,dt,dd,th,td,textarea,input,select,kbd,div):not(pre *,code *,.file-editor-overlay *,.optimizer-iteration-diff *) {
+  color: var(--pp-text-secondary);
+  border-color: var(--pp-border);
+}
+#root .app-shell :is(h1,h2,h3,h4,strong,b,.message-bubble,.chat-home h1,.tree-heading,.agent-heading-copy b,.agent-markdown p) { color: var(--pp-text); }
+#root .app-shell :is(small,time,.agent-pinned-context span,.breadcrumbs,.chat-intro,.message-author,.conversation-label,.optimizer-kicker,.agent-trial-device span) { color: var(--pp-text-muted); }
+#root .app-shell :is(button,.icon-button,.rail-icon,.tree-toggle,.project-tree-row,.task-tree-row,.chat-suggestions button,.project-picker,.attach-project) {
+  background: transparent; color: var(--pp-text-secondary); box-shadow: none;
+}
+#root .app-shell :is(.chat-suggestions button,.execution-target-trigger,.project-picker,.attach-project,.search,.quiet-button) { background: #f6f6f9; border: 1px solid #e4e4eb; }
+#root .app-shell button:not(:disabled):hover { background: #e6e7ed; color: #111; }
+#root .app-shell :is(.rail-selected,.project-tree-row.selected,.task-tree-row.selected,.user .message-bubble,button[aria-selected=true],button[aria-pressed=true]) { background: #e1eeff; color: #004fa8; border-color: transparent; }
+#root .app-shell :is(.rail-icon,.tree-toggle,.icon-button,.chat-suggestions button,.agent-trial-icon,.agent-heading-icon) svg { color: var(--pp-accent); background: transparent; }
+#root .app-shell :is(.agent-trial-icon,.agent-heading-icon,.message-avatar,.agent-trial-live,.agent-trial-check.complete>span) { background: #e8f2ff; color: var(--pp-accent); }
+#root .app-shell :is(input:not([type=checkbox],[type=radio]),select,textarea) { background: #fafafd; color: var(--pp-text); border-color: var(--pp-border); accent-color: var(--pp-focus); }
+#root .app-shell :is(input,textarea)::placeholder { color: #70707a; }
+#root .app-shell :is(.agent-composer,.chat-compose):focus-within { border-color: #007aff; box-shadow: 0 0 0 3px #007aff20,var(--lift); }
+#root .app-shell :is(.send-goal,.agent-trial-build,.agent-composer-footer>button,.primary,.optimizer-start,.pp-button-primary) {
+  background: #006ada; color: white; border-color: transparent; border-radius: 24px;
+}
+#root .app-shell :is(.send-goal,.agent-trial-build,.agent-composer-footer>button,.primary,.optimizer-start):hover:not(:disabled) { background: #0057bc; color: white; }
+#root .app-shell :is(.send-goal,.agent-trial-build,.agent-composer-footer>button,.primary,.optimizer-start):disabled { background: #e5e5ea; color: #64646c; opacity: 1; }
+#root .app-shell :is(.error-banner,.optimizer-error,.bad,.error) { color: var(--pp-danger); background: #fff0ef; }
+#root .app-shell :is(.good,.agent-trial-check.complete small) { color: var(--pp-success); }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root { --pp-glass: white; --pp-border: #9999a3; }
+}
+
+/* Experiment evidence and status markers */
+#root .app-shell :is(.optimizer-context-field,.optimizer-agent-plan-summary,.optimizer-recent-activity,.optimizer-evidence-audit,
+  .optimizer-scoreboard,.optimizer-score-primary,.optimizer-score-cell,.optimizer-stage,.optimizer-iteration-metrics,
+  .optimizer-evidence-details,.optimizer-best-summary pre,.optimizer-iteration-metrics span,.optimizer-iteration-trace span,
+  .optimization-secondary-objectives,.optimization-technique-options,.skill-store-search,.skill-store-detail,
+  .skill-store-card span:not(.skill-card-icon),.skill-store-detail span,.optimizer-recommended) {
+  background: var(--pp-surface-inset); color: var(--pp-text-secondary); border-color: var(--pp-border-soft);
+}
+#root .app-shell :is(.optimizer-score-cell,.optimizer-context-field,.skill-store-detail) { background: white; }
+#root .app-shell :is(.optimizer-status,.optimizer-current-target,.optimizer-workflow-index,.optimizer-stage-mark,.optimizer-iteration-marker,
+  .optimizer-best-icon,.optimizer-vision-icon,.optimizer-vision-device,.optimizer-knowledge-icon,.rail-avatar,.skill-card-icon,
+  .skill-feature-icon,.optimizer-iteration-badge,.skill-card-state,.optimization-spec-heading>span) {
+  background: #e7f1ff; color: #005aba; border-color: transparent;
+}
+#root .app-shell :is(.optimizer-status.complete,.optimizer-iteration-badge.best,.optimization-spec-card.confirmed .optimization-spec-heading>span,
+  .skill-card-state.installed,.optimizer-stage.done .optimizer-stage-mark) { color: #05603c; background: #dcf6e8; }
+#root .app-shell :is(.optimizer-status.failed,.optimizer-iteration-badge.rejected) { color: #a32222; background: #ffe7e5; }
+#root .app-shell :is(.project-tree-row,.project-file-tree,.agent-pinned-context,.optimizer-header,.optimizer-workflow-index) svg { color: #50657c; }
+#root .app-shell :is(.optimizer-iteration-diff pre,.agent-markdown pre,.file-editor-overlay) { color: #f5f5f7; background: #202124; color-scheme: dark; }
+#root .app-shell .agent-markdown :not(pre)>code { color: #0053aa; background: #eaf1fa; }
+
+/* Dialogs render in a portal outside the application shell. */
+body :is(.settings-center.settings-dialog-content,.global-search-dialog,.execution-target-content) {
+  color: var(--pp-text); background: white; border-color: var(--pp-border); box-shadow: var(--pp-shadow-overlay);
+}
+body :is(.settings-center,.global-search-dialog,.execution-target-content) :is(h1,h2,h3,h4,div,section,article,button,span,b,strong,p,label,small,header,nav,footer,input,textarea,select) {
+  color: var(--pp-text-secondary); border-color: var(--pp-border);
+}
+body .settings-center :is(.settings-center-header,.settings-center-footer,.settings-center-nav,.settings-provider-row,.settings-capability-row,
+  .settings-safety-list article,.settings-test-button,.settings-cancel,.settings-model-probe,.settings-model-probe-grid article,
+  input,select,textarea,button:hover) { background: var(--pp-surface-inset); }
+body .settings-center :is(.settings-center-brand>span,.settings-section-icon,.settings-info-banner,.settings-capability-icon,
+  .settings-center-nav button.selected,.settings-safety-list article>span,.settings-center-message) { background: #e4efff; color: #0054b0; }
+body .settings-center .settings-toggle-track { background: #c5c5ca; }
+body .settings-center .settings-toggle-track i { background: white; }
+body .settings-center .settings-toggle input:checked + .settings-toggle-track { background: #28b95b; }
+body .settings-center button.settings-save { background: #006ada; color: white; }
+body .settings-center :is(h2,h3,b,strong) { color: var(--pp-text); }
+#root .app-shell .optimization-spec-card.confirmed .optimization-spec-heading small { background: #dcf6e8; color: #05603c; }
+body .global-search-backdrop { background: #14142138; }
+body .global-search-dialog :is(.global-search-result.active,.global-search-result:hover,.global-search-result-icon,kbd) {
+  color: #0054b0; background: #e4efff; border-color: #d1e5ff;
+}
+body .global-search-dialog :is(input,strong,b,small,footer,button) { color: var(--pp-text-secondary); }
