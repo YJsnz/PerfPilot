@@ -471,6 +471,11 @@ export default function OptimizationWorkbench(props: Props) {
             <div><h4>实验记录</h4>{props.experimentHistory.slice().reverse().map((item, index) => {
               const spread = item.sample_summary
               const cv = spread?.coefficient_variation_percent
+              const samplingLabels: Record<string, string> = {
+                noise_within_threshold: '波动已达标', extra_sample_budget_exhausted: '追加次数已用尽',
+                extra_time_budget: '预计超出追加时间预算', timing_unavailable: '缺少计时，停止追加',
+                sample_failed: '采样失败', cancelled: '已取消',
+              }
               const cpu = item.secondary_metrics?.cpu_time_seconds?.median
               const rss = item.secondary_metrics?.peak_rss_mb
               const treeCpu = item.secondary_metrics?.process_tree_cpu_time_seconds
@@ -491,6 +496,11 @@ export default function OptimizationWorkbench(props: Props) {
               const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}
               return <div className="optimizer-evidence-row" key={item.experiment_id || index}>
                 <span>{item.kind === 'baseline' ? '基线' : '候选'}</span><b>{metric(item.median, item.metric, item.metric_label, item.metric_unit)}</b>
+                {spread?.extra_time_budget_ms != null && <small>
+                  追加 {spread.adaptive_extra_samples_used} 次 · {samplingLabels[spread.adaptive_status] || spread.adaptive_status}
+                  {spread.slow_first_observed && ' · 首次正式采样偏慢，已保留'}
+                  {' · 追加进程时间软预算 '}{spread.extra_time_budget_ms / 1000} 秒
+                </small>}
                 <small>{spread?.count || item.samples?.length || 0} 次 · P95 {metric(item.p95, item.metric, item.metric_label, item.metric_unit)} · CV {typeof cv === 'number' ? `${cv.toFixed(2)}%` : '—'} · 直接进程 CPU {typeof cpu === 'number' ? `${cpu.toFixed(3)} s` : '—'} · 进程树 CPU {typeof treeCpu?.median === 'number' ? `${treeCpu.median.toFixed(3)} s` : '—'} · 直接进程峰值 RSS {typeof rss?.peak === 'number' ? `${rss.peak.toFixed(1)} MiB` : '—'} · 进程树聚合 RSS {typeof treeRss?.median === 'number' ? `${treeRss.median.toFixed(1)} MiB` : '—'} / 最大 {typeof treeRss?.peak === 'number' ? `${treeRss.peak.toFixed(1)} MiB` : '—'} · 树读写字节 {typeof treeRead?.median === 'number' ? `${treeRead.median.toLocaleString()} / ` : '— / '}{typeof treeWrite?.median === 'number' ? treeWrite.median.toLocaleString() : '—'} · 工作副本 {typeof workingTree?.peak === 'number' ? `${workingTree.peak.toFixed(1)} MiB` : '—'} · {metricStatus(item.metric_status || item.performance_status)} · 正确性 {item.correctness_status}</small>
                 {runFailures.map((failure: any, failureIndex: number) => <div className="optimizer-run-failure" key={`${failure.run ?? failureIndex}-${failureIndex}`}><b>{failure.phase === 'warmup' ? '预热' : '测量'}失败 · 第 {Number(failure.run ?? failureIndex) + 1} 次</b><span>{failure.output_limit_exceeded && typeof failure.captured_output_bytes === 'number' && typeof failure.output_limit_bytes === 'number' ? `stdout/stderr 输出达到 ${failure.captured_output_bytes.toLocaleString()} B，超过上限 ${failure.output_limit_bytes.toLocaleString()} B；Runner 已终止命令。` : failure.reason || 'Runner 未能完成此样本。'}</span></div>)}
                 {latencyRuns.length > 0 && <small>目标程序自报请求延迟 · {latencyRuns.reduce((sum: number, entry: any) => sum + entry.sample_count, 0).toLocaleString()} 个请求 · 各轮 P50 中位数 {requestP50?.toFixed(3)} ms · 各轮 P95 中位数 {requestP95?.toFixed(3)} ms · 未独立验证计时语义</small>}
@@ -528,7 +538,8 @@ export default function OptimizationWorkbench(props: Props) {
 
         <section className="optimizer-control-card">
           <span className="optimizer-kicker">RUN CONTROL</span><h3>开始自动优化</h3>
-          <p>按已确认预算采集基线、最多验证 {iterationBudget} 个候选；每个候选 {warmupBudget} 次预热、至少 {sampleBudget} 次测量，CV 高于 {props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 {adaptiveExtraBudget} 次。你不需要提供测量结果。</p>
+          <p>基线与最多 {iterationBudget} 轮候选各预热 {warmupBudget} 次，至少测量 {sampleBudget} 次。
+            {adaptiveExtraBudget > 0 ? `不足 3 次、首样本偏慢或 CV 超过 ${props.experimentBudget?.adaptive_cv_threshold_percent ?? 5}% 时最多追加 ${adaptiveExtraBudget} 次。每组追加进程时间按单次超时值估算控制。` : '未启用追加采样。'}</p>
           {props.buildApprovalRequired && <label className="optimizer-approval"><input type="checkbox" checked={props.buildApproved} onChange={e => props.setBuildApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准本机构建与测试</b><small>允许执行配置的构建/测试命令；GPU/CUDA 路线还会编译候选并运行 Compute Sanitizer。</small></span></label>}
           <label className="optimizer-approval"><input type="checkbox" checked={props.executionApproved} onChange={e => props.setExecutionApproved(e.target.checked)} disabled={active}/><span><ShieldCheck size={16}/><b>批准运行项目代码</b><small>允许本轮在临时项目副本中执行基线、候选或分析命令；这不是操作系统安全沙箱。</small></span></label>
           {active ? <div className="optimizer-control-actions">{optimization?.status === 'paused' || optimization?.status === 'pausing' ? <Button variant="secondary" className="optimizer-resume" leadingIcon={<Play size={14}/>} onClick={props.onResumeOptimization} disabled={props.runnerBusy}>{optimization?.status === 'pausing' ? '撤销暂停' : '继续优化'}</Button> : <Button variant="secondary" className="optimizer-pause" leadingIcon={<Pause size={14}/>} onClick={props.onPauseOptimization} disabled={props.runnerBusy || optimization?.pause_requested}>暂停</Button>}<Button variant="danger" className="optimizer-cancel" leadingIcon={<Square size={14}/>} onClick={props.onCancelOptimization} disabled={props.runnerBusy || optimization?.cancel_requested}>{optimization?.cancel_requested ? '正在停止…' : '停止'}</Button></div> : <Button variant="primary" className="optimizer-start" leadingIcon={terminal ? <RotateCcw size={16}/> : <Play size={16}/>} onClick={props.onStartOptimization} loading={props.runnerBusy} disabled={!props.configSaved || !props.executionApproved || (props.buildApprovalRequired && !props.buildApproved) || !props.projectContextShareAllowed}>

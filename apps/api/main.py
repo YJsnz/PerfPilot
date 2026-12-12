@@ -5790,6 +5790,10 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
     runs = config["measure_runs"]
     adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
     max_runs = runs + adaptive_extra_runs
+    extra_time_budget_ms = config["timeout_seconds"] * 1000
+    sampling_decisions = []
+    first_run_slow = False
+    cost_limited = False
     cv_threshold = float(config.get("adaptive_cv_threshold_percent", 5.0))
     samples = []
     wall_clock_samples = []
@@ -5926,11 +5930,32 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                 break
             samples.append(value)
             if len(samples) >= runs:
-                if not adaptive_extra_runs or len(samples) >= max_runs:
+                if not adaptive_extra_runs:
                     break
                 mean = statistics.fmean(samples)
                 cv = statistics.pstdev(samples) / abs(mean) * 100 if mean else None
-                if len(samples) >= max(runs, 3) and cv is not None and cv <= cv_threshold:
+                # Estimate only optional process time. Never discard the first observation.
+                durations = wall_clock_samples
+                timed = all(isinstance(ms, (int, float)) and math.isfinite(ms) and ms >= 0 for ms in durations)
+                next_ms = statistics.median(durations[-3:]) if timed else None
+                spent_ms = sum(durations[runs:]) if timed else None
+                if timed and len(samples) == max(runs, 3):
+                    later = statistics.median(durations[1:])
+                    first_run_slow = later > 0 and durations[0] > later * 1.5
+                stable = len(samples) >= 3 and cv is not None and cv <= cv_threshold
+                confirm_first = first_run_slow and len(samples) == max(runs, 3)
+                if stable and not confirm_first:
+                    decision = "noise_within_threshold"
+                elif len(samples) >= max_runs:
+                    decision = "extra_sample_budget_exhausted"
+                elif not timed or spent_ms + next_ms > extra_time_budget_ms:
+                    cost_limited = True
+                    decision = "extra_time_budget" if timed else "timing_unavailable"
+                else:
+                    decision = "confirm_slow_first" if confirm_first else "minimum_for_cv" if len(samples) < 3 else "high_noise"
+                sampling_decisions.append({"count": len(samples), "cv_percent": cv, "decision": decision,
+                                           "extra_elapsed_ms": spent_ms, "estimated_next_ms": next_ms})
+                if stable and not confirm_first or cost_limited or len(samples) >= max_runs:
                     break
         index += 1
     valid = len(samples) >= runs and not errors
@@ -6154,7 +6179,8 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    if sample_stddev is not None and sample_mean else None)
     adaptive_status = ("disabled" if adaptive_extra_runs == 0 else
                        "sample_failed" if errors else
-                       "noise_within_threshold" if len(samples) >= max(runs, 3) and measured_cv is not None and measured_cv <= cv_threshold else
+                       "cancelled" if cancelled else
+                       sampling_decisions[-1]["decision"] if sampling_decisions else
                        "extra_sample_budget_exhausted")
     sample_summary = {"count": len(samples) if valid else 0,
                       "mean": sample_mean,
@@ -6165,6 +6191,9 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                       "median_bootstrap_95": bootstrap_median_interval(samples) if valid else None,
                       "adaptive_cv_threshold_percent": cv_threshold,
                       "adaptive_extra_samples_used": max(0, len(samples) - runs),
+                      "extra_time_budget_ms": extra_time_budget_ms if adaptive_extra_runs else None,
+                      "slow_first_observed": first_run_slow,
+                      "sampling_decisions": sampling_decisions,
                       "adaptive_status": adaptive_status}
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
