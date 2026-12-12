@@ -110,3 +110,63 @@ body, button, input, select, textarea { font-family: var(--pp-font-body); }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (prefers-reduced-motion: reduce) {
   .tree-sheet,.quick-help,.app-shell .topbar { background: #22262c; backdrop-filter: none; }
 }
+
+/* A shared light field under the chrome. Keep text and code on quieter surfaces. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media not all and (prefers-reduced-transparency: reduce) {
+    .app-shell[data-module] {
+      background:
+        radial-gradient(ellipse 56% 80% at 9% 0%, #287771, transparent 80%),
+        radial-gradient(ellipse 46% 76% at 99% 20%, #414888, transparent 85%),
+        radial-gradient(ellipse 52% 48% at 58% 105%, #185462, transparent 95%),
+        #0c1220;
+      background-attachment: fixed;
+    }
+    .app-shell[data-module] :is(.main-area,.page-content,.agent-compose-area) { background: transparent; }
+    .app-shell[data-module] :is(.sidebar,.activity-rail,.topbar,.agent-trial-panel,.agent-composer,
+        .chat-compose,.optimizer-context-strip,.quick-help,.tree-sheet,.tools-disclosure) {
+      --shine-x: 18%;
+      --shine-y: -40px;
+      background:
+        radial-gradient(ellipse 220px 125px at var(--shine-x) var(--shine-y), #deffff21, transparent),
+        linear-gradient(145deg,#ecffff13,transparent 40%,#bbdfff08),
+        #10172573;
+      border: 1px solid #deefff29;
+      border-top-color: #efffff57;
+      -webkit-backdrop-filter: blur(24px) saturate(155%);
+      backdrop-filter: blur(24px) saturate(155%);
+      box-shadow: inset 1px 1px 1px #fff2, inset -1px -1px 1px #b7eaff19,
+                  inset 0 0 14px #daffff08, 0 10px 28px #02091838;
+    }
+    .app-shell[data-module] :is(.project-tree-row,.task-tree-row).selected {
+      background: linear-gradient(110deg,#91ffdb33,#ccfaff12);
+      box-shadow: inset 0 1px #fff3, inset 0 -1px #fff1;
+      border-radius: 14px;
+    }
+    .app-shell[data-module] :is(.breadcrumbs,.breadcrumbs span,.agent-pinned-context span,.rail-icon) { color: #c3d6e2; }
+    .app-shell[data-module] .topbar { border-radius: 24px; margin-inline: 10px; top: 6px; }
+    .app-shell[data-module] :is(.agent-composer,.agent-trial-panel,.chat-compose) { border-radius: 24px; }
+    .app-shell[data-module] .agent-conversation { background: #10182666; border-color: #ffffff21; border-radius: 24px; }
+    .app-shell[data-module] :is(.agent-heading,.agent-pinned-context,.agent-trial-device,.agent-trial-progress,.agent-trial-metrics>div,.optimization-spec-card) {
+      background: #11192850; border-color: #fff2;
+    }
+    .app-shell[data-module] .assistant .message-bubble { background: #172230ab; border-color: #fff1; }
+    .app-shell[data-module] .user .message-bubble { background: #376e685c; border-color: #a4ffde36; }
+    .app-shell[data-module] :is(.agent-composer,.chat-compose):focus-within {
+      border-color: #a0ffe3bf;
+      box-shadow: inset 0 1px 2px #fff4, 0 0 0 3px #6af6d31f, 0 12px 32px #030c2040;
+    }
+    .app-shell[data-module] :is(.rail-selected,.search,.chat-suggestions button,.execution-target-trigger) {
+      border-radius: 30px; background: linear-gradient(145deg,#ffffff25,#ffffff09);
+      box-shadow: inset 0 1px 1px #fff4, inset 0 -1px 1px #fff2, 0 3px 8px #03081422;
+      color: #edfaff;
+    }
+    .app-shell[data-module] :is(.rail-icon,.chat-suggestions button,.search):hover { background-color: #deffff1c; }
+    .app-shell[data-module] :is(.quick-help,.tree-sheet) { background-color: #101925cf; }
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .app-shell[data-module] :is(.main-area,.sidebar,.activity-rail,.topbar,.agent-conversation,.agent-trial-panel,.agent-composer,.chat-compose,.optimizer-context-strip,.quick-help,.tree-sheet,.tools-disclosure) {
+    background: #101620; backdrop-filter: none; border-color: currentColor;
+  }
+}
