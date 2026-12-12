@@ -1,7 +1,6 @@
-import { PanelLeft, Timer, ScanSearch } from 'lucide-react'
-import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, KeyboardEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Code2, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, Plus, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleHelp, CirclePlus, Code2, Cpu, File, FileCode2, FileJson2, FileText, Folder, FolderOpen, Gauge, GitBranch, HardDrive, Image as ImageIcon, LayoutDashboard, Library, MemoryStick, PanelLeft, Plus, ScanSearch, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, Timer, Trash2, TriangleAlert, Workflow, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import OptimizationWorkbench from './OptimizationWorkbench'
@@ -1397,7 +1396,7 @@ export default function App() {
           buildCommand={buildCommand} setBuildCommand={value => { setBuildCommand(value); setConfigSaved(false); setBuildApproved(false); setExecutionApproved(false) }}
           testCommand={testCommand} setTestCommand={value => { setTestCommand(value); setConfigSaved(false); setBuildApproved(false); setExecutionApproved(false) }}
           configSaved={configSaved} projectContextShareAllowed={Boolean(settingsDraft?.privacy.share_project_context)}
-          buildApprovalRequired={Boolean(buildCommand.trim() || testCommand.trim() || activeRail === 'CUDA 优化台' || optimizationTab === 'CUDA 工具' || ((activeRail === 'CUDA 优化台' ? 'gpu' : selectedExecutionTarget) === 'gpu' && containsCudaSource(projectTrees[projectId] || [])))}
+          buildApprovalRequired={Boolean(buildCommand.trim() || testCommand.trim() || activeRail === 'CUDA 优化台' || optimizationTab === 'CUDA 工具' || (selectedExecutionTarget === 'gpu' && containsCudaSource(projectTrees[projectId] || [])))}
           buildApproved={buildApproved} setBuildApproved={setBuildApproved}
           executionApproved={executionApproved} setExecutionApproved={setExecutionApproved}
           runnerBusy={runnerBusy} onStartOptimization={() => void startAutonomousOptimization(activeRail === 'CUDA 优化台' ? 'gpu' : undefined)} onCancelOptimization={() => void cancelAutonomousOptimization()}
