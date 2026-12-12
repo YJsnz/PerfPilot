@@ -310,3 +310,24 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
 @container chat (max-width: 390px) {
   #root .app-shell .agent-heading .agent-session { display: none; }
 }
+
+/* Scale tabular figures to the actual trial column, including narrow sidebars. */
+#root .app-shell .agent-trial-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+#root .app-shell .agent-trial-metrics .trial-value {
+  container-type: inline-size; min-width: 0; padding: 13px 9px 11px;
+  text-align: center; gap: 5px; align-content: center; border-radius: 14px;
+}
+#root .app-shell .trial-value b {
+  font-family: var(--pp-font-display); font-weight: 700; font-variant-numeric: tabular-nums;
+  line-height: 1.15; letter-spacing: -.045em; white-space: nowrap; color: #24334a;
+}
+#root .app-shell .trial-value small { font: 550 13px/1.4 var(--pp-font-body); }
+#root .app-shell .trial-value span { font: 600 12px/1.2 var(--pp-font-display); letter-spacing: .08em; }
+#root .app-shell .agent-trial-metrics .trial-best { background: #e6f1ff; border-color: #c2ddff; }
+#root .app-shell .trial-best :is(b,small,span) { color: #0058bf; }
+#root .app-shell .trial-note { grid-column: 1/-1; text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+#root .app-shell .agent-trial-metrics .trial-rounds {
+  display: flex; justify-content: space-between; align-items: center; padding: 6px 4px;
+  border: none; background: transparent;
+}
+#root .app-shell .trial-rounds b { font: 650 18px var(--pp-font-display); }
