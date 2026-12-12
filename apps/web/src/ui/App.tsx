@@ -167,6 +167,18 @@ const fileKinds: [string[], LucideIcon, string][] = [
   [['zip', 'tar', 'gz', '7z'], FileArchive, 'archive'],
 ]
 
+// Move only the inner rim. Content stays still while the light direction changes.
+function reflectGlass(event: React.PointerEvent<HTMLDivElement>) {
+  if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return
+  const surface = event.target.closest<HTMLElement>('.topbar,.agent-composer,.chat-compose,.rail-icon,.chat-suggestions button')
+  if (!surface || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const rect = surface.getBoundingClientRect()
+  const x = (event.clientX - rect.left) / rect.width
+  const y = (event.clientY - rect.top) / rect.height
+  surface.style.setProperty('--rim-x', (2 - x * 4).toFixed(1) + 'px')
+  surface.style.setProperty('--rim-y', (2 - y * 4).toFixed(1) + 'px')
+}
+
 function TrialValue({ label, value, unit, best = false }: {
   label: string; value?: number | null; unit: string; best?: boolean
 }) {
@@ -1299,7 +1311,7 @@ export default function App() {
   const trialUnit = isFrameRate ? 'FPS' : trialMetric === 'total_runtime_ms' ? 'ms' : ''
   const trialNote = isFrameRate ? trialLabel.replace(/^FPS\s*/i, '').replace(/^[（(]|[）)]$/g, '') : trialUnit ? '' : trialLabel
   const viewMode = workspaceStarted ? 'work-mode' : task ? 'agent-mode' : 'start-mode'
-  return <div className={`app-shell ${viewMode}`} data-module={activeRail} data-tree={compact || !treeVisible ? "closed" : "open"}>
+  return <div onPointerMove={reflectGlass} className={`app-shell ${viewMode}`} data-module={activeRail} data-tree={compact || !treeVisible ? "closed" : "open"}>
     <nav className="activity-rail" aria-label="功能导航">
       <div className="rail-top">
         <button className={`rail-icon ${activeRail === '总览' ? 'rail-selected' : ''}`} title="总览" aria-label="总览" aria-current={activeRail === '总览' ? 'page' : undefined} onClick={() => setActiveRail('总览')}><House size={21} strokeWidth={1.8} aria-hidden="true"/></button>

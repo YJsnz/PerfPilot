@@ -331,3 +331,51 @@ body .execution-target-menu .execution-target-option svg { color: var(--pp-accen
   border: none; background: transparent;
 }
 #root .app-shell .trial-rounds b { font: 650 18px var(--pp-font-display); }
+
+/* Only the floating controls sample content below them. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media (prefers-contrast: no-preference) and (forced-colors: none) {
+    #root .app-shell {
+      --glass-rim: inset var(--rim-x,1px) var(--rim-y,2px) 2px #fff,
+        inset calc(-1 * var(--rim-x,1px)) calc(-1 * var(--rim-y,2px)) 3px #73839c38,
+        inset 0 0 0 1px #ffffffab, 0 0 0 1px #25304a12;
+      --glass-depth: 0 3px 6px #1a28410a, 0 12px 28px -8px #20345929;
+    }
+    #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip) {
+      background: rgb(255 255 255 / 52%);
+      border: 1px solid #ffffffbf;
+      -webkit-backdrop-filter: blur(16px) saturate(155%);
+      backdrop-filter: blur(16px) saturate(155%);
+      box-shadow: var(--glass-rim),var(--glass-depth);
+      border-radius: 28px;
+    }
+    #root .app-shell .topbar { position: sticky; top: 6px; }
+    #root .app-shell :is(.chat-compose,.agent-composer) textarea { background: transparent; }
+    #root .app-shell :is(.agent-composer,.chat-compose):focus-within {
+      box-shadow: var(--glass-rim),0 0 0 3px #007aff25,var(--glass-depth);
+    }
+    #root .app-shell :is(.rail-selected,.rail-icon:hover,.chat-suggestions button,.execution-target-trigger,.search) {
+      background: #ffffff70; border-color: #ffffff90;
+      box-shadow: var(--glass-rim),0 3px 8px #1625410d;
+    }
+    #root .app-shell .rail-icon.rail-selected { background: #cde5ffb3; }
+    #root .app-shell .agent-conversation { background: #f8f9fc; }
+    #root .app-shell .assistant .message-bubble { background: white; }
+    /* Equal overlap and end padding preserve scroll range and the last message. */
+    #root .app-shell .conversation-scroll { margin-bottom: -92px; padding-bottom: 108px; }
+    #root .app-shell .agent-compose-area { position: relative; border-top: none; pointer-events: none; }
+    #root .app-shell .agent-compose-area > * { pointer-events: auto; }
+    #root .app-shell .agent-composer { background: rgb(255 255 255 / 62%); }
+    #root .app-shell :is(.quick-help,.tree-sheet) { background: #ffffffda; }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #root .app-shell :is(.topbar,.agent-composer,.chat-compose,.quick-help,.tree-sheet,.optimizer-context-strip,.rail-selected,.chat-suggestions button,.execution-target-trigger,.search) {
+    background: white; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: var(--lift);
+  }
+}
+#root .app-shell .conversation-end { scroll-margin-bottom: 108px; }
+#root .app-shell .top-actions .search { white-space: nowrap; }
+@media (min-width: 961px) {
+  #root .app-shell .top-actions .search { width: max-content; min-width: 196px; }
+}
