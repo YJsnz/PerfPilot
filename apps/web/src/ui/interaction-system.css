@@ -30,13 +30,48 @@
   border-bottom-color: var(--pp-border, #3a3d3e);
 }
 .editor-back-agent { min-height: 38px; border-radius: 9px; }
-.editor-file-tab { min-width: 0; min-height: 42px; font-size: 14px; }
+.editor-file-tab { min-width: 0; min-height: 42px; font-size: 14px; color: var(--pp-text, #1c1c1e); border-bottom-color: var(--pp-accent, #0064cf); }
+.editor-readonly { color: var(--pp-text-muted, #62626b); }
+.editor-readonly svg { color: var(--pp-success, #087449); }
 .file-editor-body { min-width: 0; background: var(--pp-canvas, #1c1d1e); }
 .file-code-view { min-width: 0; }
 .file-code-view pre { font-size: 14px; line-height: 1.7; tab-size: 4; }
 .file-line-numbers { font-size: 12px; line-height: 1.7; }
 .file-editor-status { min-height: 36px; font-size: 12px; }
 .file-editor-empty { padding: 24px; line-height: 1.6; }
+.file-image-preview {
+  min-height: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: clamp(16px, 3vw, 40px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--pp-text-secondary, #424249);
+  background: var(--pp-canvas, #f2f2f7);
+}
+.file-image-stage {
+  width: min(100%, 860px);
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border: 1px solid var(--pp-border, #d5d7dd);
+  border-radius: 12px;
+  background: #e8e9ed;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 8%);
+}
+.file-image-stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100dvh - 190px);
+  object-fit: contain;
+}
+.file-image-preview figcaption { font-size: 13px; text-align: center; }
 @media (max-width: 600px) {
   .file-editor-toolbar { min-height: 52px; padding-inline: 8px; }
   .file-editor-status { padding-inline: 10px; }

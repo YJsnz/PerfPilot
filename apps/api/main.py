@@ -7753,6 +7753,88 @@ def rollback_candidate_patch(task_id: str) -> dict[str, str]:
     return {"status": "rolled_back"}
 
 
+def render_pgm_preview(data: bytes) -> dict[str, Any]:
+    """Decode the first P2/P5 image into a browser-readable grayscale PNG."""
+    import base64
+    import struct
+    import zlib
+
+    whitespace = b" \t\r\n\v\f"
+    position = 0
+
+    def token() -> bytes:
+        nonlocal position
+        while position < len(data):
+            if data[position] in whitespace:
+                position += 1
+            elif data[position] == ord("#"):
+                while position < len(data) and data[position] not in b"\r\n":
+                    position += 1
+            else:
+                break
+        start = position
+        while position < len(data) and data[position] not in whitespace and data[position] != ord("#"):
+            position += 1
+        if start == position:
+            raise ValueError("PGM 文件内容不完整")
+        return data[start:position]
+
+    magic = token()
+    if magic not in (b"P2", b"P5"):
+        raise ValueError("仅支持 P2 和 P5 灰度图")
+    try:
+        width, height, maximum = (int(token()) for _ in range(3))
+    except ValueError as exc:
+        raise ValueError("PGM 图像头无效") from exc
+    if not 1 <= width <= 16384 or not 1 <= height <= 16384 or width * height > 4_194_304 or not 1 <= maximum <= 65535:
+        raise ValueError("PGM 尺寸或灰度范围超出预览限制")
+    count = width * height
+    if magic == b"P5":
+        # The raster starts immediately after the separator. Pixel bytes may be whitespace.
+        if position >= len(data) or data[position] not in whitespace:
+            raise ValueError("PGM 缺少图像数据分隔符")
+        position += 2 if data[position:position + 2] == b"\r\n" else 1
+        sample_size = 1 if maximum < 256 else 2
+        raster = data[position:position + count * sample_size]
+        if len(raster) != count * sample_size:
+            raise ValueError("PGM 像素数据不完整")
+        if maximum == 255:
+            pixels = raster
+        else:
+            samples = raster if sample_size == 1 else (
+                (raster[i] << 8) | raster[i + 1] for i in range(0, len(raster), 2)
+            )
+            pixels = bytearray()
+            for value in samples:
+                if value > maximum:
+                    raise ValueError("PGM 像素值超出灰度范围")
+                pixels.append((value * 255 + maximum // 2) // maximum)
+    else:
+        pixels = bytearray()
+        for _ in range(count):
+            try:
+                value = int(token())
+            except ValueError as exc:
+                raise ValueError("PGM 像素数据无效") from exc
+            if not 0 <= value <= maximum:
+                raise ValueError("PGM 像素值超出灰度范围")
+            pixels.append((value * 255 + maximum // 2) // maximum)
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff)
+
+    compressor = zlib.compressobj()
+    compressed = bytearray()
+    for row in range(height):
+        compressed.extend(compressor.compress(b"\x00" + pixels[row * width:(row + 1) * width]))
+    compressed.extend(compressor.flush())
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", bytes(compressed)) + chunk(b"IEND", b""))
+    return {"kind": "image", "language": "pgm", "width": width, "height": height,
+            "max_value": maximum, "image_data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PerfPilot/0.1"
 
@@ -8008,6 +8090,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "project_file_not_found"})
             if not target.is_relative_to(root) or not target.is_file() or is_sensitive_path(target):
                 return self.reply(404, {"error": "project_file_not_found"})
+            if target.suffix.lower() == ".pgm":
+                if target.stat().st_size > 32 * 1024 * 1024:
+                    return self.reply(413, {"error": "pgm_preview_too_large"})
+                content = target.read_bytes()
+                try:
+                    preview = render_pgm_preview(content)
+                except ValueError as exc:
+                    return self.reply(422, {"error": str(exc)})
+                return self.reply(200, {"path": relative.as_posix(), "bytes": len(content), **preview})
             if target.stat().st_size > 1024 * 1024:
                 return self.reply(413, {"error": "project_file_too_large", "limit_bytes": 1024 * 1024})
             content = target.read_bytes()
