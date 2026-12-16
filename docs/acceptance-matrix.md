@@ -124,6 +124,7 @@ The dated sections below are historical evidence from their listed dates and do 
 | F-85 Automatic promotion sample minimum | Reject automatic runs whose configured formal sample count is below the promotion gate minimum. | API and workbench require at least five formal samples per version for automatic optimization. Manual measurement retains its smaller sample range. Runtime verification is pending. |
 | F-86 Nsight Systems CUDA summaries | Parse bounded Kernel, memory-operation and CUDA API CSV exports; preserve unavailable results. | The workbench and report expose cumulative durations, transfer directions and synchronization API totals. Overlapping times cannot establish wall time. Real GPU capture remains unverified for this slice. |
 | F-87 CUDA trace guided planning | Bind a timeline to copied source, commands and benchmark environment before using it for GPU route hypotheses. | Only matching baseline traces guide the planner; overlapping durations remain advisory. Legacy or changed inputs are excluded. GPU behavior awaits validation. |
+| F-88 Accuracy tolerance | Gate candidates using versioned target-reported classification counts and matching dataset identity. | The baseline median is compared to the candidate minimum. Missing or mismatched records block promotion. Semantic verification and runtime validation remain pending. |
 
 ## Current environment limits
 

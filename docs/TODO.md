@@ -92,6 +92,8 @@
 
 **验收：** 同一候选能同时保存多个有效指标及采集来源；工具缺失、采集失败和数据不稳定有不同状态。
 
+**准确率约束进度（2026-12-16）：** 已接入分类准确率自报协议 `PERFPILOT_ACCURACY` v1。Runner 校验各次记录、数据集 SHA-256 和样本数，以基线中位数与候选最低准确率比较绝对下降。缺失或不匹配时不能放行；零容差表示不允许下降。工作台和报告展示约束结果。预测、标注与摘要真实性尚未独立核验，准确率主指标适配器仍待实现。协议见 [准确率容差协议](accuracy-contract.md)。本切片未运行测试。
+
 ## P3：领域策略与 Skill / Tool 闭环
 
 - [~] 将 Skill 明确作为领域工作流程，将 Tool 明确作为有 Schema 的可执行动作。（注册表已区分引导型 Skill 与可执行 Tool；已接入工具 Schema 校验。技术资料检索 SkillHub 项现依赖注册的 `project_knowledge_search` Tool，并按 RAG 开关与 Tool 可用性显示状态；公网请求仍需本次操作或设置授权。Agent 计划执行 `configure_run` 会打开全面优化工作台中的运行配置并定位表单，`review_results` 会跳转并定位候选历史，`request_more_evidence` 会返回需求对话；`pipeline_profiling` 会在保存运行配置、执行授权及 Nsight Systems 可用时调用真实系统时间线 API；CUDA Sanitizer/Nsight Compute 动作会复用当前 `.cu` 选择或选首个发现文件作为入口，并在运行/构建批准与工具可用后调用对应 API。其他动作的完整自动调用闭环仍未完成。）

@@ -46,11 +46,13 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlpa
 try:
     from .model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from .evaluate_local_model import evaluate_provider as evaluate_model_contract
+    from .accuracy_report import accuracy_constraint, parse_accuracy_report, summarize_accuracy
     from .nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from .execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
     from model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from evaluate_local_model import evaluate_provider as evaluate_model_contract
+    from accuracy_report import accuracy_constraint, parse_accuracy_report, summarize_accuracy
     from nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 
@@ -3973,6 +3975,17 @@ def build_task_report(task_id: str) -> str:
              "## 执行环境分析", "", f"- 当前路线：`{target_info['selected'].upper()}`",
              f"- Agent 建议：`{target_info['recommended'].upper()}`（置信度：{target_info['confidence']}）",
              f"- 分析：{target_info['rationale']}", "", "## 候选改动", ""]
+    accuracy_experiments = [item for item in experiments
+                            if (item.get("accuracy_metrics") or {}).get("status") not in {None, "not_configured"}]
+    if accuracy_experiments:
+        lines.extend(["## 准确率约束证据", "", "准确率由目标程序自报，数据集标识和样本数由 Runner 检查，实际标注与预测尚未独立核验。", ""])
+        for item in accuracy_experiments:
+            accuracy = item["accuracy_metrics"]
+            check = (item.get("constraint_checks") or {}).get("accuracy_tolerance") or {}
+            lines.append(f"- {item.get('kind')} · {item.get('experiment_id')} · {accuracy.get('status')} · "
+                         f"中位准确率 {accuracy.get('median', '—')} · 最低 {accuracy.get('minimum', '—')} · "
+                         f"约束 {check.get('status', 'unavailable')} · 下降 {check.get('actual_drop', '—')}")
+        lines.append("")
     if optimization:
         lines.extend(["## 自动优化过程", "",
                       f"- 状态：`{optimization.get('status', '—')}`",
@@ -4615,7 +4628,7 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
             "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
                                                             "sample_summary", "secondary_metrics", "output_metric_evidence", "vision_stage_metrics",
-                                                            "constraint_checks", "constraint_status",
+                                                            "constraint_checks", "constraint_status", "accuracy_metrics",
                                                             "correctness_status", "created_at")} for item in experiments],
             "selected_execution_target": config.get("execution_target") or goal.get("requested_execution_target", "auto"),
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5],
@@ -4993,7 +5006,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
         for key in ("max_memory_mb", "max_runtime_ms", "accuracy_tolerance"):
             value = constraints.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
-                                      not math.isfinite(value) or value <= 0 or
+                                      not math.isfinite(value) or (value < 0 if key == "accuracy_tolerance" else value <= 0) or
                                       (key == "accuracy_tolerance" and value > 1)):
                 errors.append(f"hard_constraints.{key} is invalid")
     objective = config.get("objective", "minimize")
@@ -5638,7 +5651,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             readiness_marker: str | None = None,
             collect_throughput: bool = False,
             collect_latency: bool = False,
-            collect_gpu_memory: bool = False) -> dict[str, Any]:
+            collect_gpu_memory: bool = False, collect_accuracy: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -5854,12 +5867,16 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                 "stderr": redact_sensitive_text(stderr)}
     duration_ms = (time.perf_counter() - started) * 1000
     numeric_value = None
+    accuracy_evidence, accuracy_status = (parse_accuracy_report(stdout) if collect_accuracy and proc.returncode == 0
+                                          else (None, "not_configured"))
     if metric == "stdout_numeric" and proc.returncode == 0:
         numeric_lines = stdout.strip().splitlines()
         if collect_throughput:
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_THROUGHPUT=")]
         if collect_latency:
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_LATENCY=")]
+        if accuracy_evidence:
+            numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_ACCURACY=")]
         numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_IO=")]
         try: numeric_value = float(numeric_lines[-1])
         except (ValueError, IndexError): pass
@@ -5878,7 +5895,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     execution_backend_evidence = None
     if metric == "vision_fps" and proc.returncode == 0:
         frame_match = re.search(r"(?m)^verification=PASS;frames=(\d+);cpu_parity_frames=(\d+)\s*$", stdout)
-        try: reported_fps = float(stdout.strip().splitlines()[-1])
+        try: reported_fps = float([line for line in stdout.strip().splitlines()
+                                   if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))][-1])
         except (ValueError, IndexError): reported_fps = None
         if frame_match and int(frame_match.group(1)) > 0 and reported_fps is not None and math.isfinite(reported_fps) and reported_fps > 0:
             numeric_value = reported_fps
@@ -5941,7 +5959,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     normalized_stdout = stdout.replace("\r\n", "\n").strip()
     verification_stdout = normalized_stdout
     if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
-        output_lines = normalized_stdout.splitlines()
+        output_lines = [line for line in normalized_stdout.splitlines()
+                        if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))]
         stable_lines = []
         for line in output_lines[:-1]:
             if throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="):
@@ -5961,6 +5980,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
                                            if not (throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="))
                                            and not (latency_evidence and line.startswith("PERFPILOT_LATENCY="))
                                            and not (io_report_evidence and line.startswith("PERFPILOT_IO="))).strip()
+    if accuracy_evidence:
+        verification_stdout = "\n".join(line for line in verification_stdout.splitlines()
+                                         if not line.startswith("PERFPILOT_ACCURACY=")).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
             "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
@@ -5969,6 +5991,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "throughput_status": throughput_status,
             "latency_status": latency_status,
             "io_report_status": io_report_status,
+            "accuracy_status": accuracy_status, "accuracy_evidence": accuracy_evidence,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "throughput_evidence": throughput_evidence,
@@ -6083,12 +6106,13 @@ BENCHMARK_LANE = BenchmarkLane()
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
             reference_fingerprints: list[str] | None = None,
             cancel_event: threading.Event | None = None,
-            reference_environment_signature: str | None = None) -> dict[str, Any]:
+            reference_environment_signature: str | None = None,
+            reference_accuracy: dict[str, Any] | None = None) -> dict[str, Any]:
     scheduling = BENCHMARK_LANE.acquire(cancel_event, lambda: emit(
         task_id, "benchmark_queued", {"kind": kind, "summary": "等待当前基准实验结束。"}))
     try:
         return measure_in_lane(task_id, kind, command, cwd, config, reference_fingerprints,
-                               cancel_event, reference_environment_signature, scheduling)
+                               cancel_event, reference_environment_signature, scheduling, reference_accuracy)
     finally:
         BENCHMARK_LANE.release()
 
@@ -6097,7 +6121,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             reference_fingerprints: list[str] | None = None,
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None,
-            scheduling: dict[str, Any] | None = None) -> dict[str, Any]:
+            scheduling: dict[str, Any] | None = None,
+            reference_accuracy: dict[str, Any] | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
     max_runs = runs + adaptive_extra_runs
@@ -6111,6 +6136,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
     output_fingerprints: list[str] = []
     program_outputs = []
     output_metric_evidence = []
+    accuracy_samples = []
+    accuracy_requested = (config.get("hard_constraints") or {}).get("accuracy_tolerance") is not None
     execution_backend_samples = []
     vision_stage_samples: list[dict[str, float]] = []
     process_resource_samples = []
@@ -6168,6 +6195,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                                  readiness_marker=config.get("readiness_marker"),
                                  collect_throughput="throughput" in config.get("secondary_objectives", []),
                                  collect_latency="latency_ms" in config.get("secondary_objectives", []),
+                                 collect_accuracy=accuracy_requested,
                                  collect_gpu_memory=(config.get("metric") == "peak_vram_gb"
                                                      or "peak_vram_gb" in config.get("secondary_objectives", [])))
                 result["isolation_backend"] = execution_backend
@@ -6196,6 +6224,9 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
         if index >= config["warmup_runs"]:
             wall_clock_samples.append(result.get("duration_ms"))
             output_fingerprints.append(result.get("correctness_sha256", result["stdout_sha256"]))
+            if accuracy_requested:
+                accuracy_samples.append(result.get("accuracy_evidence") or {"status": "unavailable",
+                                                                            "reason": result.get("accuracy_status")})
             if result.get("vision_fps_evidence"):
                 output_metric_evidence.append(result["vision_fps_evidence"])
             if result.get("throughput_evidence"):
@@ -6354,9 +6385,11 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
         constraint_checks["max_memory_mb"] = {"status": "passed" if measured and actual <= max_memory else
                                                "violated" if measured else "unavailable",
                                                "limit": max_memory, "actual_max": actual, "unit": "MiB"}
+    accuracy_metrics = (summarize_accuracy(accuracy_samples, sample_count if valid else -1)
+                        if accuracy_requested else {"status": "not_configured"})
     if constraints.get("accuracy_tolerance") is not None:
-        constraint_checks["accuracy_tolerance"] = {"status": "unsupported", "limit": constraints["accuracy_tolerance"],
-                                                    "reason": "当前 Runner 尚无独立准确率适配器。"}
+        constraint_checks["accuracy_tolerance"] = accuracy_constraint(
+            accuracy_metrics, reference_accuracy, constraints["accuracy_tolerance"], kind == "baseline")
     check_statuses = [item["status"] for item in constraint_checks.values()]
     constraint_status = ("violated" if "violated" in check_statuses else
                          "inconclusive" if any(status in {"unavailable", "unsupported"} for status in check_statuses) else
@@ -6562,6 +6595,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
               "p95": sorted(samples)[max(0, math.ceil(0.95 * len(samples)) - 1)] if valid else None,
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
               "output_metric_evidence": output_metric_evidence,
+              "accuracy_metrics": accuracy_metrics,
               "execution_backend_evidence": {
                   "status": (execution_backend_samples[0]["status"] if len(execution_backend_samples) == len(samples)
                              and all(item["status"] == execution_backend_samples[0]["status"] for item in execution_backend_samples)
@@ -6634,6 +6668,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                    "comparison_status": result["comparison_status"],
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
+                   "accuracy_metrics": result["accuracy_metrics"],
                    "vision_stage_metrics": result["vision_stage_metrics"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
@@ -7329,6 +7364,9 @@ def autonomous_optimization_worker(task_id: str) -> None:
             finish_cancelled()
             return
         profile_rows = rows("SELECT result_json FROM cpu_profiles WHERE task_id=?", (task_id,))
+        if ((config.get("hard_constraints") or {}).get("accuracy_tolerance") is not None
+                and (baseline.get("accuracy_metrics") or {}).get("status") != "measured"):
+            raise RuntimeError("基线缺少一致的准确率记录，无法验证准确率容差。请检查 PERFPILOT_ACCURACY 输出。")
         baseline_profile = json.loads(profile_rows[0]["result_json"]) if profile_rows else {}
         if baseline_profile.get("profiled_entrypoint") != next(iter(config["baseline_command"][1:]), None):
             baseline_profile = {}
@@ -7373,7 +7411,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
                                                           best_fingerprints, cancel_event=cancel_event,
-                                                          reference_environment_signature=baseline_environment_signature),
+                                                          reference_environment_signature=baseline_environment_signature,
+                                                          reference_accuracy=baseline.get("accuracy_metrics")),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -7419,6 +7458,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "accuracy_constraint": (measured.get("constraint_checks") or {}).get("accuracy_tolerance"),
                     "pareto_status": pareto_status, "uncertainty_gate": uncertainty_gate,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
@@ -7646,7 +7686,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
             measured = run_optimizer_tool(task_id, "optimization_measurement",
                                           lambda: measure(task_id, "candidate", config["candidate_command"], trial_root, config,
                                                           best_fingerprints, cancel_event=cancel_event,
-                                                          reference_environment_signature=baseline_environment_signature),
+                                                          reference_environment_signature=baseline_environment_signature,
+                                                          reference_accuracy=baseline.get("accuracy_metrics")),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -7701,6 +7742,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
+                    "accuracy_constraint": (measured.get("constraint_checks") or {}).get("accuracy_tolerance"),
                     "pareto_status": pareto_status, "uncertainty_gate": uncertainty_gate,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
@@ -9089,7 +9131,8 @@ class Handler(BaseHTTPRequestHandler):
                     if value in (None, ""):
                         normalized_constraints[key] = None
                         continue
-                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                            or (value < 0 if key == "accuracy_tolerance" else value <= 0)):
                         return self.reply(400, {"error": f"invalid_constraint_{key}"})
                     if key == "accuracy_tolerance" and value > 1:
                         return self.reply(400, {"error": "accuracy_tolerance_must_be_between_0_and_1"})
@@ -9541,9 +9584,16 @@ class Handler(BaseHTTPRequestHandler):
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
                         state = "INCONCLUSIVE" if baseline.get("metric_status") == "inconclusive" else "FAILED"
                         return comparison_response({"task_id": task_id, "status": state, "baseline": baseline, "candidate": None, "preflight": preflight})
+                    if ((config.get("hard_constraints") or {}).get("accuracy_tolerance") is not None
+                            and (baseline.get("accuracy_metrics") or {}).get("status") != "measured"):
+                        with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
+                        return comparison_response({"task_id": task_id, "status": "INCONCLUSIVE", "baseline": baseline,
+                                                    "candidate": None, "preflight": preflight,
+                                                    "reason": "基线缺少一致的 PERFPILOT_ACCURACY 记录。"})
                     candidate = measure(task_id, "candidate", candidate_command, candidate_root_dir, config,
                                         baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None,
-                                        reference_environment_signature=baseline["benchmark_environment_signature"]) if candidate_available else None
+                                        reference_environment_signature=baseline["benchmark_environment_signature"],
+                                        reference_accuracy=baseline.get("accuracy_metrics")) if candidate_available else None
                     base_value, candidate_value = baseline["median"], candidate["median"] if candidate else None
                     if candidate and candidate["performance_status"] == "MEASURED" and candidate.get("comparison_status") == "comparable" and base_value:
                         change = (candidate_value - base_value) / base_value * 100
