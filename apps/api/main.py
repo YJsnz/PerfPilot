@@ -2879,7 +2879,7 @@ def strategy_memory(project_id, target, metric):
     return {k: {"wins": len(v), "median_gain": statistics.median(v)} for k, v in gains.items()}
 
 
-def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile, memory=None, slots=1, frontier=None):
+def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile, memory=None, slots=1, frontier=None, cuda_trace=None):
     """Choose a hypothesis for this version. Never expand the confirmed scope."""
     gpu = {"cuda_kernel", "gpu_offloading"}
     allowed = [key for key in spec["allowed_techniques"]
@@ -2909,6 +2909,26 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile,
     if target == "gpu":
         preferred = "cuda_kernel" if has_cuda else "gpu_offloading"
         reason += "，保留 GPU 路线" + ("，项目含 CUDA 源文件" if has_cuda else "")
+        if cuda_trace and cuda_trace.get("status") == "matched" and reference.get("kind") == "baseline":
+            reports = cuda_trace.get("reports") or {}
+            kernels = reports.get("cuda_gpu_kern_sum") or {}
+            memory_ops = reports.get("cuda_gpu_mem_time_sum") or {}
+            api = reports.get("cuda_api_sum") or {}
+            def duration(value):
+                return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+            kernel_ns = duration(kernels.get("total_ns")) if kernels.get("status") == "measured" else 0
+            memory_groups = (memory_ops.get("groups_ns") or {}) if memory_ops.get("status") == "measured" else {}
+            transfer_ns = sum(duration(memory_groups.get(key)) for key in
+                              ("host_to_device", "device_to_host", "device_to_device", "peer_to_peer"))
+            sync_ns = duration((api.get("groups_ns") or {}).get("synchronization_api")) if api.get("status") == "measured" else 0
+            if kernel_ns > 0:
+                if has_cuda and max(transfer_ns, sync_ns) > kernel_ns and "gpu_offloading" in allowed:
+                    preferred = "gpu_offloading"
+                    reason += "，匹配基线的时间线提示优先探索传输与主机设备协作"
+                else:
+                    reason += "，参考匹配基线的 CUDA Kernel 时间线"
+                reason += (f"（Kernel {kernel_ns / 1_000_000:.3f} ms、已识别复制 {transfer_ns / 1_000_000:.3f} ms、"
+                           f"同步 API {sync_ns / 1_000_000:.3f} ms，累计时间可能重叠，仅作假设）")
     tried = []
     for item in reversed(iterations):
         if item.get("status") == "best":
@@ -2968,6 +2988,8 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile,
     if tried:
         reason += "，结合当前版本未晋级记录优先探索尝试较少的方向"
     return {"technique": key, "reason": reason, "reference_id": reference["experiment_id"],
+            "cuda_trace": cuda_trace if target == "gpu" and reference.get("kind") == "baseline" and cuda_trace
+                          and cuda_trace.get("status") == "matched" else None,
             "pareto_gaps": gaps, "allocation": allocation, "scores": {k: round(v, 3) for k, v in scores.items()},
             "remaining": [k for k in ranked[1:] if k not in tried],
             "recent": [{k: item.get(k) for k in ("technique", "status", "correctness_status",
@@ -3755,6 +3777,26 @@ def run_cuda_profile(task_id: str, source_name: str, kernel_filter: str = "",
     return result
 
 
+def snapshot_content_signature(root: Path, paths: list[str]) -> str:
+    """Identify the exact files copied by snapshot_directory before build or execution."""
+    digest = hashlib.sha256()
+    for name in sorted(paths):
+        file_hash = hashlib.sha256()
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("项目快照文件已变化。")
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                file_hash.update(chunk)
+        digest.update(name.encode("utf-8") + b"\0" + file_hash.digest())
+    return digest.hexdigest()
+
+
+def system_profile_command_signature(config: dict[str, Any]) -> str:
+    return benchmark_environment_signature({key: config.get(key) or [] for key in
+                                            ("baseline_command", "build_command", "test_command")})
+
+
 def collect_nsys_cuda_summary(nsys: str, report: Path, worktree: Path, config: dict[str, Any]) -> dict[str, Any]:
     """Export bounded CUDA summaries from a completed Nsight Systems report."""
     scope = "summed trace durations; overlapping events are not application wall time"
@@ -3799,7 +3841,9 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
     # do not let best-effort snapshot cleanup mask a completed profile.
     with tempfile.TemporaryDirectory(prefix="nsys-profile-", dir=RUNS, ignore_cleanup_errors=True) as run_dir:
         worktree = Path(run_dir) / "project"
-        snapshot_directory(Path(project["source"]), worktree)
+        copied = snapshot_directory(Path(project["source"]), worktree)
+        source_signature = snapshot_content_signature(worktree, copied)
+        environment_signature = benchmark_environment_signature(benchmark_environment_snapshot())
         stage_failure = None
         for stage_key in ("build_command", "test_command"):
             stage = config.get(stage_key) or []
@@ -3842,6 +3886,9 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
                 note = "nsys 命令已结束，但没有生成预期的 .nsys-rep 时间线文件。"
             result = {"id": profile_id, "status": status, "created_at": created,
                       "source": "configured baseline", "command": redact_command(command), "trace": trace_domains,
+                      "source_signature": source_signature,
+                      "command_signature": system_profile_command_signature(config),
+                      "environment_signature": environment_signature,
                       "cuda_summary": cuda_summary,
                       "profile": profile, "artifact": artifact_name, "artifact_size": artifact_size, "note": note}
     with connect() as db:
@@ -3850,6 +3897,33 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
     emit(task_id, "system_profile_completed", {"profile_id": profile_id, "status": result["status"],
                                                  "summary": "Nsight Systems timeline capture finished on an isolated project copy."})
     return result
+
+
+def verified_cuda_trace(task_id: str, source: Path, config: dict[str, Any], environment_signature: str) -> dict[str, Any]:
+    """Only associate a timeline with the baseline when its recorded inputs match."""
+    unavailable = {"status": "unavailable"}
+    stored = rows("SELECT result_json FROM system_profiles WHERE task_id=? ORDER BY created_at DESC LIMIT 1", (task_id,))
+    if not stored:
+        return {**unavailable, "reason": "no_timeline"}
+    profile = json.loads(stored[0]["result_json"])
+    summary = profile.get("cuda_summary") or {}
+    if profile.get("status") != "PROFILED" or summary.get("status") not in {"measured", "partial"}:
+        return {**unavailable, "reason": "no_cuda_summary"}
+    if not profile.get("source_signature") or not profile.get("command_signature") or not profile.get("environment_signature"):
+        return {**unavailable, "reason": "legacy_timeline"}
+    if (profile["command_signature"] != system_profile_command_signature(config)
+            or profile["environment_signature"] != environment_signature):
+        return {**unavailable, "reason": "command_or_environment_changed"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="trace-identity-", dir=RUNS, ignore_cleanup_errors=True) as directory:
+            snapshot = Path(directory) / "project"
+            copied = snapshot_directory(source, snapshot)
+            if snapshot_content_signature(snapshot, copied) != profile["source_signature"]:
+                return {**unavailable, "reason": "source_changed"}
+    except (OSError, ValueError):
+        return {**unavailable, "reason": "source_identity_unavailable"}
+    return {"status": "matched", "profile_id": profile.get("id"), "created_at": profile.get("created_at"),
+            "scope": summary.get("scope"), "reports": summary.get("reports") or {}}
 
 
 def build_task_report(task_id: str) -> str:
@@ -7258,6 +7332,10 @@ def autonomous_optimization_worker(task_id: str) -> None:
         baseline_profile = json.loads(profile_rows[0]["result_json"]) if profile_rows else {}
         if baseline_profile.get("profiled_entrypoint") != next(iter(config["baseline_command"][1:]), None):
             baseline_profile = {}
+        cuda_trace = (verified_cuda_trace(task_id, source_root, config, baseline_environment_signature)
+                      if selected_target == "gpu" else None)
+        if cuda_trace:
+            state["cuda_trace_status"] = {key: cuda_trace.get(key) for key in ("status", "reason", "profile_id")}
         best_root_path = candidate_root(task_id)
         proposal_rows = rows("SELECT proposal_json,status FROM patch_proposals WHERE task_id=?", (task_id,))
         starting_proposal = json.loads(proposal_rows[0]["proposal_json"]) if proposal_rows else None
@@ -7446,7 +7524,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     return plan_candidate_route(scope, selected_target, reference, state["iterations"],
                         bool(cuda_sources), baseline_profile,
                         history_prior if app_settings()["memory"]["enabled"] else {},
-                        slots, state.get("pareto_frontier"))
+                        slots, state.get("pareto_frontier"), cuda_trace)
                 first = choose(optimization_spec)
                 if not first:
                     state.update(stop_reason="no_safe_candidate", error="所选设备与已授权优化方向没有交集。")
