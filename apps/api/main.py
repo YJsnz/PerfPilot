@@ -357,6 +357,12 @@ def provenance_records_for_task(task_id: str) -> list[dict[str, Any]]:
     return records
 
 
+SECRET_COMMAND_FLAG = re.compile(
+    r"(?i)^(?:--?|/)(?:api[-_]?key|access[-_]?key|access[-_]?token|refresh[-_]?token|"
+    r"auth[-_]?token|token|client[-_]?secret|password|passwd|secret|credential)(?:$|[=:])"
+)
+
+
 def redact_command(command: list[str]) -> list[str]:
     safe: list[str] = []
     redact_next = False
@@ -364,14 +370,15 @@ def redact_command(command: list[str]) -> list[str]:
         value = str(raw)
         if redact_next:
             safe.append("[REDACTED]"); redact_next = False; continue
-        if re.search(r"(?i)(api[-_]?key|token|secret|password|credential)", value):
-            if "=" in value or ":" in value:
+        flag = SECRET_COMMAND_FLAG.match(value)
+        if flag:
+            if value.endswith(("=", ":")) or "=" in value or ":" in value:
                 separator = "=" if "=" in value else ":"
                 safe.append(value.split(separator, 1)[0] + separator + "[REDACTED]")
             else:
                 safe.append(value); redact_next = True
-            continue
-        safe.append(value)
+        else:
+            safe.append(redact_sensitive_text(value))
     return safe
 
 
@@ -380,15 +387,18 @@ def redact_sensitive_text(value: str) -> str:
     text = str(value)
     text = re.sub(r"(?im)-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED PRIVATE KEY]", text)
     text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", text)
+    text = re.sub(r"(?i)(\b(?:proxy-)?authorization\s*:\s*)(?:basic|bearer)\s+[^\s,;]+",
+                  r"\1[REDACTED]", text)
+    text = re.sub(r"(?i)(\bhttps?://)[^/\s@]+@", r"\1[REDACTED]@", text)
     text = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "[REDACTED TOKEN]", text)
     text = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED ACCESS KEY]", text)
     text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s]+", r"\1[REDACTED]", text)
-    text = re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
+    text = re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|password|passwd|secret|credential)\b\s*[:=]\s*)([\"']?)[^\s,;\"'&]+", r"\1\2[REDACTED]", text)
     return text
 
 
 PERSISTED_SECRET_FIELD = re.compile(
-    r"(?i)^(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
+    r"(?i)^(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|"
     r"secret|password|passwd|credential|credentials|authorization|bearer|private[_-]?key)$"
 )
 
@@ -3781,7 +3791,7 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
                 status = "REPORT_MISSING"
                 note = "nsys 命令已结束，但没有生成预期的 .nsys-rep 时间线文件。"
             result = {"id": profile_id, "status": status, "created_at": created,
-                      "source": "configured baseline", "command": command, "trace": ["cuda", "nvtx", "wddm"],
+                      "source": "configured baseline", "command": redact_command(command), "trace": ["cuda", "nvtx", "wddm"],
                       "profile": profile, "artifact": artifact_name, "artifact_size": artifact_size, "note": note}
     with connect() as db:
         db.execute("INSERT INTO system_profiles(id,task_id,result_json,created_at) VALUES(?,?,?,?)",
@@ -4734,6 +4744,8 @@ def eligible_agent_actions(evidence: dict[str, Any]) -> set[str]:
 
 def validate_run_config(config: dict[str, Any]) -> list[str]:
     errors: list[str] = []
+    if redact_persisted_payload(config) != config:
+        errors.append("运行配置包含可识别的凭证，请从配置中移除并通过受控环境提供。")
     command = config.get("command")
     errors.extend(validate_command(command))
     timeout = config.get("timeout_seconds", 60)
@@ -4845,6 +4857,8 @@ def validate_command(command: Any) -> list[str]:
     if (not isinstance(command, list) or not command or len(command) > 64 or
             not all(isinstance(x, str) and 0 < len(x) <= 4096 and "\x00" not in x for x in command)):
         return ["command must be a non-empty argument array (maximum 64 arguments)"]
+    if any(SECRET_COMMAND_FLAG.search(argument) or redact_sensitive_text(argument) != argument for argument in command):
+        return ["command must not contain inline credentials or credential flags; supply credentials through a controlled environment"]
     executable = command[0]
     if Path(executable).name.lower() in {"python", "python.exe", "py", "py.exe"}:
         if len(command) < 2:
@@ -6266,7 +6280,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                       "slow_first_observed": first_run_slow,
                       "sampling_decisions": sampling_decisions,
                       "adaptive_status": adaptive_status}
-    result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": command,
+    result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": redact_command(command),
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "benchmark_environment": benchmark_environment,
               "benchmark_environment_signature": environment_signature,
@@ -7681,7 +7695,7 @@ def run_preflight(source_root: Path, config: dict[str, Any]) -> dict[str, Any]:
                              command_env=None if prepared_backend == "wsl_bubblewrap" else cuda_host_toolchain()[1],
                              resource_limits=config.get("resource_limits"), isolation_backend=prepared_backend)
             result["isolation_backend"] = prepared_backend
-        stages.append({"stage": label, "command": command, **result})
+        stages.append({"stage": label, "command": redact_command(command), **result})
         if not result["ok"]: return {"status": "FAILED", "stages": stages}
     return {"status": "PASSED" if stages else "SKIPPED", "stages": stages}
 
