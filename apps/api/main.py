@@ -1358,6 +1358,7 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     configs: list[str] = []
     config_contents: dict[str, str] = {}
     total_text_bytes = 0
+    text_file_sha256: dict[str, str] = {}
     unreadable_text_files: list[str] = []
     analysis_complete = True
     source_exts = {".py", ".pyi", ".cu", ".cuh", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".md", ".rst", ".txt", ".toml", ".yaml", ".yml", ".json", ".ini", ".cfg", ".cmake", ".sh", ".bat", ".ps1"}
@@ -1390,6 +1391,7 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
                 continue
             total_text_bytes += len(raw)
             text_files.append(relative)
+            text_file_sha256[relative] = hashlib.sha256(raw).hexdigest()
             if relative in configs: config_contents[relative] = text[:40_000]
             if file_path.name.lower().startswith("readme"):
                 readmes.append({"path": relative, "excerpt": text[:12000]})
@@ -1505,7 +1507,8 @@ def analyze_snapshot(root: Path) -> dict[str, Any]:
     return {"analysis_version": 1, "analysis_complete": analysis_complete,
             "file_count": len(inventory), "text_file_count": len(text_files),
             "text_bytes_read": total_text_bytes, "unreadable_text_files": unreadable_text_files,
-            "inventory": inventory, "text_files_read": text_files, "config_files": sorted(configs),
+            "inventory": inventory, "text_files_read": text_files, "text_file_sha256": text_file_sha256,
+            "config_files": sorted(configs),
             "languages": languages, "entrypoint_candidates": entrypoints,
             "python_modules": python_modules, "cuda_kernels": cuda_kernels, "readmes": readmes[:5],
             "project_profile": project_profile,
@@ -2249,6 +2252,10 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
     paths = analysis.get("text_files_read", [])
     if not isinstance(paths, list):
         paths = []
+    expected_hashes = analysis.get("text_file_sha256")
+    if task_id and not isinstance(expected_hashes, dict):
+        # Legacy task snapshots cannot establish the identity of source text.
+        return None
     rag = app_settings()["rag"]
     chunk_size = max(256, min(8000, int(rag.get("chunk_size", 1800))))
     allowed_extensions = {".py", ".pyi", ".cu", ".cuh", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".md", ".rst", ".txt", ".toml", ".yaml", ".yml", ".json", ".ini", ".cfg", ".cmake", ".sh", ".bat", ".ps1"}
@@ -2262,6 +2269,17 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
             continue
         normalized = relative.as_posix()
         if relative.suffix.lower() not in allowed_extensions or is_sensitive_path(Path(normalized)):
+            continue
+        expected_hash = expected_hashes.get(normalized) if isinstance(expected_hashes, dict) else None
+        if isinstance(expected_hashes, dict) and (not isinstance(expected_hash, str)
+                                                or not re.fullmatch(r"[0-9a-f]{64}", expected_hash)):
+            continue
+        existing = rows("SELECT file_sha256,chunk_size,chunker_version FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? AND relative_path=? LIMIT 1",
+                        (project_id, analysis_hash, normalized))
+        if (expected_hash and existing and existing[0]["file_sha256"] == expected_hash
+                and existing[0]["chunk_size"] == chunk_size
+                and existing[0]["chunker_version"] == PROJECT_SOURCE_CHUNKER_VERSION):
+            seen_paths.add(normalized)
             continue
         file_path = root.joinpath(*relative.parts)
         try:
@@ -2279,11 +2297,11 @@ def refresh_project_source_index(project_id: str, task_id: str | None = None) ->
             text_content = raw.decode("utf-8-sig")
         except (OSError, UnicodeError, ValueError):
             continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_hash and digest != expected_hash:
+            continue
         seen_paths.add(normalized)
         total_bytes += len(raw)
-        digest = hashlib.sha256(raw).hexdigest()
-        existing = rows("SELECT file_sha256,chunk_size,chunker_version FROM project_source_chunks WHERE project_id=? AND analysis_sha256=? AND relative_path=? LIMIT 1",
-                        (project_id, analysis_hash, normalized))
         if (existing and existing[0]["file_sha256"] == digest and existing[0]["chunk_size"] == chunk_size
                 and existing[0]["chunker_version"] == PROJECT_SOURCE_CHUNKER_VERSION):
             continue
@@ -2588,6 +2606,8 @@ def search_project_knowledge(task_id: str, query: str, limit: int | None = None,
                 fetched += 1
             except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
                 errors.append(f"{result['domain']}: {str(exc)[:160]}")
+    if not isinstance(task_analysis_snapshot(task_id).get("text_file_sha256"), dict):
+        errors.append("旧任务缺少源码文件指纹，无法核对项目知识片段。请重新创建任务以建立可验证索引。")
     project_matches = project_source_matches(task["project_id"], query, limit, task_id=task_id)
     matched_sources = retrieve_knowledge(task["project_id"], query, limit, task_id=task_id)
     ranked_matches = [{**item, "id": item.get("id") or f"project:{item.get('path', item.get('title', ''))}:{item.get('line_start', 0)}",
