@@ -46,10 +46,12 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urljoin, urlpa
 try:
     from .model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from .evaluate_local_model import evaluate_provider as evaluate_model_contract
+    from .nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from .execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
     from model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from evaluate_local_model import evaluate_provider as evaluate_model_contract
+    from nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3753,6 +3755,31 @@ def run_cuda_profile(task_id: str, source_name: str, kernel_filter: str = "",
     return result
 
 
+def collect_nsys_cuda_summary(nsys: str, report: Path, worktree: Path, config: dict[str, Any]) -> dict[str, Any]:
+    """Export bounded CUDA summaries from a completed Nsight Systems report."""
+    scope = "summed trace durations; overlapping events are not application wall time"
+    unavailable = {"status": "unavailable", "scope": scope, "reports": {}}
+    command = [nsys, "stats"]
+    for name in NSYS_CUDA_REPORTS:
+        command.extend(["--report", name])
+    command.extend(["--format", "csv", "--output", ".", str(report)])
+    try:
+        result = run_one(command, worktree, config.get("timeout_seconds", 60), "total_runtime_ms",
+                         cuda_host_toolchain()[1], resource_limits=config.get("resource_limits"))
+        if not result.get("ok"):
+            return {**unavailable, "reason": "stats_command_failed", "exit_code": result.get("exit_code")}
+        summaries = {
+            name: read_cuda_summary(Path(str(report.with_suffix("")) + "_" + name + ".csv"),
+                                    name, redact_sensitive_text)
+            for name in NSYS_CUDA_REPORTS
+        }
+        measured = sum(item["status"] == "measured" for item in summaries.values())
+        return {"status": "measured" if measured == len(summaries) else "partial" if measured else "unavailable",
+                "scope": scope, "reports": summaries}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {**unavailable, "reason": "stats_export_unavailable"}
+
+
 def run_system_profile(task_id: str) -> dict[str, Any]:
     """Profile the configured baseline command with Nsight Systems in a disposable snapshot."""
     task = task_row(task_id)
@@ -3788,8 +3815,8 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
                       "source": "configured baseline", "stage_failure": stage_failure, "artifact": None}
         else:
             output_prefix = Path(run_dir) / "timeline"
-            # Windows Nsight Systems exposes WDDM tracing instead of the Linux/macOS osrt trace domain.
-            profile_command = [nsys, "profile", "--trace=cuda,nvtx,wddm", "--stats=true",
+            trace_domains = ["cuda", "nvtx"] + (["wddm"] if sys.platform == "win32" else ["osrt"] if sys.platform.startswith("linux") else [])
+            profile_command = [nsys, "profile", "--trace=" + ",".join(trace_domains),
                                "--force-overwrite=true", "--sample=none", "--cpuctxsw=none",
                                "--output", str(output_prefix), *resolve_command(command, worktree)]
             profile = run_one(profile_command, worktree, config.get("timeout_seconds", 60),
@@ -3798,13 +3825,15 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
             generated = Path(str(output_prefix) + ".nsys-rep")
             artifact_name = None
             artifact_size = 0
+            cuda_summary = {"status": "unavailable", "reason": "timeline_unavailable", "reports": {}}
             status = "PROFILE_FAILED" if not profile["ok"] else "PROFILED"
             note = "Nsight Systems 采集已在隔离项目副本中完成。时间线文件可在本地 Nsight Systems GUI 中打开。"
-            if profile["ok"] and generated.is_file():
+            if profile["ok"] and not generated.is_symlink() and generated.is_file():
                 artifact_size = generated.stat().st_size
                 if artifact_size <= 512 * 1024 * 1024:
                     artifact_name = f"{profile_id}.nsys-rep"
                     shutil.copy2(generated, PROFILE_ARTIFACTS / artifact_name)
+                    cuda_summary = collect_nsys_cuda_summary(nsys, generated, worktree, config)
                 else:
                     status = "ARTIFACT_TOO_LARGE"
                     note = "采集完成，但报告超过 512 MiB 上限，未保存到任务历史。可缩短程序运行时间后重试。"
@@ -3812,7 +3841,8 @@ def run_system_profile(task_id: str) -> dict[str, Any]:
                 status = "REPORT_MISSING"
                 note = "nsys 命令已结束，但没有生成预期的 .nsys-rep 时间线文件。"
             result = {"id": profile_id, "status": status, "created_at": created,
-                      "source": "configured baseline", "command": redact_command(command), "trace": ["cuda", "nvtx", "wddm"],
+                      "source": "configured baseline", "command": redact_command(command), "trace": trace_domains,
+                      "cuda_summary": cuda_summary,
                       "profile": profile, "artifact": artifact_name, "artifact_size": artifact_size, "note": note}
     with connect() as db:
         db.execute("INSERT INTO system_profiles(id,task_id,result_json,created_at) VALUES(?,?,?,?)",
@@ -4011,6 +4041,14 @@ def build_task_report(task_id: str) -> str:
                       f"- 跟踪类别：{', '.join(system_profile.get('trace', [])) or '—'}",
                       f"- 报告文件：`{system_profile.get('artifact') or '未生成'}`",
                       system_profile.get("note", "")])
+        cuda_summary = system_profile.get("cuda_summary") or {}
+        if cuda_summary:
+            lines.append(f"- CUDA 汇总：{cuda_summary.get('status', 'unavailable')}。累计时间可能重叠，不能作为端到端耗时。")
+            for name, summary in (cuda_summary.get("reports") or {}).items():
+                if summary.get("status") == "measured":
+                    lines.append(f"  - {name}：{summary['total_ns'] / 1_000_000:.3f} ms，{summary['row_count']} 类记录。")
+                else:
+                    lines.append(f"  - {name}：证据不可用。")
         profile_run = system_profile.get("profile") or system_profile.get("stage_failure") or {}
         raw_profile = profile_run.get("stdout") or profile_run.get("stderr") or ""
         if raw_profile: lines.extend(["", "```text", raw_profile[-8000:], "```"])
@@ -4516,7 +4554,8 @@ def task_evidence(task_id: str) -> dict[str, Any]:
                                "metric_status": kernel.get("metric_status", "unavailable"),
                                "metrics": kernel.get("metrics", [])[:100],
                                "strategy_hypotheses": kernel.get("strategy_hypotheses", [])[:8]} if kernel else None,
-            "system_profile": {"status": system.get("status"), "artifact_available": bool(system.get("artifact"))} if system else None,
+            "system_profile": {"status": system.get("status"), "artifact_available": bool(system.get("artifact")),
+                               "cuda_summary": system.get("cuda_summary")} if system else None,
             "patch_status": patch_rows[0]["status"] if patch_rows else "none",
             "available_tools": {tool.id: bool(tool.available()) for tool in TOOLS},
             "tool_capabilities": [tool.capability_record() for tool in TOOLS]}
