@@ -5923,10 +5923,67 @@ def benchmark_environment_signature(snapshot: dict[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+class BenchmarkLane:
+    """Serialize measurement batches within this API process in arrival order."""
+
+    def __init__(self) -> None:
+        self.condition = threading.Condition()
+        self.waiters: list[object] = []
+        self.active = False
+
+    def acquire(self, cancel_event: threading.Event | None, on_wait: Callable[[], None]) -> dict[str, Any]:
+        ticket = object()
+        started = time.monotonic()
+        with self.condition:
+            self.waiters.append(ticket)
+            queued = self.active or len(self.waiters) > 1
+        try:
+            if queued:
+                on_wait()
+            with self.condition:
+                while True:
+                    if cancel_event and cancel_event.is_set():
+                        raise RuntimeError("排队中的实验已取消。")
+                    if not self.active and self.waiters[0] is ticket:
+                        self.waiters.pop(0)
+                        self.active = True
+                        return {"status": "acquired", "queued": queued,
+                                "wait_ms": round((time.monotonic() - started) * 1000, 3),
+                                "scope": "api_process_measurement_batches"}
+                    self.condition.wait(timeout=0.2)
+        finally:
+            with self.condition:
+                if ticket in self.waiters:
+                    self.waiters.remove(ticket)
+                    self.condition.notify_all()
+
+    def release(self) -> None:
+        with self.condition:
+            self.active = False
+            self.condition.notify_all()
+
+
+BENCHMARK_LANE = BenchmarkLane()
+
+
 def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
             reference_fingerprints: list[str] | None = None,
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None) -> dict[str, Any]:
+    scheduling = BENCHMARK_LANE.acquire(cancel_event, lambda: emit(
+        task_id, "benchmark_queued", {"kind": kind, "summary": "等待当前基准实验结束。"}))
+    try:
+        return measure_in_lane(task_id, kind, command, cwd, config, reference_fingerprints,
+                               cancel_event, reference_environment_signature, scheduling)
+    finally:
+        BENCHMARK_LANE.release()
+
+
+def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, config: dict[str, Any],
+            reference_fingerprints: list[str] | None = None,
+            cancel_event: threading.Event | None = None,
+            reference_environment_signature: str | None = None,
+            scheduling: dict[str, Any] | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
     max_runs = runs + adaptive_extra_runs
@@ -6347,6 +6404,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                       "sampling_decisions": sampling_decisions,
                       "adaptive_status": adaptive_status}
     result = {"experiment_id": str(uuid.uuid4()), "kind": kind, "command": redact_command(command),
+              "benchmark_scheduling": scheduling,
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "benchmark_environment": benchmark_environment,
               "benchmark_environment_signature": environment_signature,
@@ -6454,6 +6512,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "metric_status": result["metric_status"],
                    "samples": result["samples"], "median": result["median"], "p95": result["p95"],
                    "sample_summary": result["sample_summary"],
+                   "benchmark_scheduling": result["benchmark_scheduling"],
                    "sample_plan": result["sample_plan"],
                    "benchmark_environment": result["benchmark_environment"],
                    "benchmark_environment_signature": result["benchmark_environment_signature"],

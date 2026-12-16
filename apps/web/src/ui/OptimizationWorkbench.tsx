@@ -158,6 +158,7 @@ const taskActivityLabels: Record<string, string> = {
   skills_routed: 'Skill 路由已完成', requirements_updated: '需求确认进度已更新', optimization_spec_confirmed: '优化目标与约束已确认', execution_target_selected: '本轮目标设备已选择',
   workspace_started: '已进入优化工作区', run_config_saved: '运行配置已保存', agent_plan_created: 'Agent 计划已生成',
   optimization_started: '自动优化已启动', optimization_queued: '自动优化已排队', optimization_pause_requested: '已请求在安全点暂停', optimization_paused: '自动优化已暂停',
+  benchmark_queued: '等待其他基准实验完成',
   optimization_resume_requested: '已请求恢复优化', optimization_resumed: '自动优化已恢复', optimization_interrupted: '优化因 API 重启而中断', optimization_iteration_completed: '候选迭代已完成',
   optimization_completed: '自动优化已结束', optimization_failed: '自动优化失败', optimization_cancelled: '自动优化已取消', optimization_cancel_requested: '已请求取消优化',
   experiment_completed: '实验运行完成', experiment_cancelled: '实验已取消', cpu_profile_completed: 'CPU 热点采集完成', cpu_profile_skipped: 'CPU 热点采集跳过',
@@ -521,6 +522,7 @@ export default function OptimizationWorkbench(props: Props) {
               const domain = sampleDomains.get(String(item.metric || '')) || { min: 0, span: 1 }
               const stageLabels: Record<string,string> = {session_init_ms:'初始化',video_read_ms:'读取/解码',preprocess_ms:'预处理',inference_ms:'推理',postprocess_ms:'后处理',preview_render_ms:'预览绘制',verification_ms:'正确性校验'}
               return <div className="optimizer-evidence-row" key={item.experiment_id || index}>
+                {item.benchmark_scheduling?.queued && <small>本批次排队 {(item.benchmark_scheduling.wait_ms / 1000).toFixed(1)} 秒 · API 内串行测量</small>}
                 {item.benchmark_environment_evidence && <small>
                   {item.benchmark_environment_evidence.status === 'changed_at_boundaries' ? '环境标识在测量前后发生变化，本轮不可比较'
                     : item.benchmark_environment_evidence.status === 'unchanged_at_boundaries' ? '测量前后环境标识一致 · 未监测瞬时负载'
