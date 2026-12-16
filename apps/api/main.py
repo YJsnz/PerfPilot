@@ -64,6 +64,7 @@ MAX_UPLOAD = 50 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_RUN_SECONDS = 300
 MAX_MEASURE_RUNS = 20
+MIN_PROMOTION_SAMPLES = 5
 MAX_OPTIMIZATION_MEASUREMENTS = 200
 MAX_PROJECT_BYTES = 250 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
@@ -6557,7 +6558,7 @@ def candidate_uncertainty_gate(reference: dict[str, Any], candidate: dict[str, A
                                 "reason": "insufficient_samples"}
     def valid_samples(measurement: dict[str, Any]) -> list[float] | None:
         samples = measurement.get("samples")
-        if (not isinstance(samples, list) or not 5 <= len(samples) <= 20
+        if (not isinstance(samples, list) or not MIN_PROMOTION_SAMPLES <= len(samples) <= MAX_MEASURE_RUNS
                 or any(not isinstance(v, (int, float)) or isinstance(v, bool)
                        or not math.isfinite(v) or v < 0 for v in samples)):
             return None
@@ -7685,7 +7686,8 @@ def start_autonomous_optimization(task_id: str, max_iterations: int = 5,
                                  warmup_runs: int = 1, adaptive_extra_samples: int = 0,
                                  adaptive_cv_threshold_percent: float = 5.0) -> dict[str, Any]:
     if not 1 <= max_iterations <= 20: raise ValueError("candidate_iterations must be between 1 and 20")
-    if not 1 <= samples_per_candidate <= MAX_MEASURE_RUNS: raise ValueError(f"samples_per_candidate must be between 1 and {MAX_MEASURE_RUNS}")
+    if not MIN_PROMOTION_SAMPLES <= samples_per_candidate <= MAX_MEASURE_RUNS:
+        raise ValueError(f"自动优化每个版本至少需要 {MIN_PROMOTION_SAMPLES} 次正式测量以评估候选证据，请在目标配置中调整。")
     if not 0 <= warmup_runs <= 5: raise ValueError("warmup_runs must be between 0 and 5")
     if not 0 <= adaptive_extra_samples <= 10: raise ValueError("adaptive_extra_samples must be between 0 and 10")
     if samples_per_candidate + adaptive_extra_samples > MAX_MEASURE_RUNS:
