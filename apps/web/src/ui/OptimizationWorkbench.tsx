@@ -122,7 +122,7 @@ const stages: Record<string, string> = {
   complete: '迭代完成', failed: '需要处理'
 }
 
-function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' || kind === 'latency_ms' ? ' ms' : kind === 'peak_vram_gb' ? ' GiB' : kind === 'accuracy' ? ' ratio' : kind === 'io_requests_per_second' ? ' requests/s' : unit ? ` ${unit}` : kind === 'throughput' ? ' items/s' : label ? ` ${label}` : ''}` }
+function metric(value?: number | null, kind = 'total_runtime_ms', label?: string, unit?: string) { return value == null ? '—' : `${value.toFixed(3)}${kind === 'total_runtime_ms' || kind === 'startup_time_ms' || kind === 'latency_ms' ? ' ms' : kind === 'peak_vram_gb' ? ' GiB' : kind === 'accuracy' ? ' ratio' : kind === 'gpu_throughput' ? ' items/s' : kind === 'io_requests_per_second' ? ' requests/s' : unit ? ` ${unit}` : kind === 'throughput' ? ' items/s' : label ? ` ${label}` : ''}` }
 function metricStatus(status?: string) { return status === 'measured' ? '已测量' : status === 'inferred' ? '推断' : status === 'unavailable' ? '不可用' : status === 'inconclusive' ? '指标语义未验证' : status || '状态未知' }
 function diffCounts(diff = '') {
   const lines = diff.split('\n')
@@ -142,7 +142,7 @@ function iterationMetricResults(item: Iteration, experiments: any[], secondaryOb
   const experiment = experiments.find(candidate => candidate.experiment_id === (item as any).experiment_id)
   if (!experiment) return []
   const metrics: IterationMetric[] = [{ label: experiment.metric_label || experiment.metric || '主指标', median: experiment.median ?? null, unit: experiment.metric_unit || '', status: experiment.metric_status || experiment.performance_status || 'unavailable', sample_count: experiment.samples?.length || 0 }]
-  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', peak_vram_gb: '峰值显存', io_requests_per_second: 'I/O 请求吞吐（目标自报）', read_bytes: '读取字节', write_bytes: '写入字节', latency_ms: '请求 P95 延迟（目标自报）', throughput: '吞吐量（目标自报）', accuracy: '分类准确率（目标自报）' }
+  const names: Record<string, string> = { cpu_time_seconds: 'CPU 时间', peak_memory_mb: '峰值 RSS', peak_vram_gb: '峰值显存', io_requests_per_second: 'I/O 请求吞吐（目标自报）', read_bytes: '读取字节', write_bytes: '写入字节', latency_ms: '请求 P95 延迟（目标自报）', throughput: '吞吐量（目标自报）', accuracy: '分类准确率（目标自报）', gpu_throughput: 'GPU 设备端吞吐（CUDA Event 自报）' }
   secondaryObjectives.forEach(key => {
     const sourceKey = key === 'peak_memory_mb' ? 'peak_rss_mb' : key
     const value = experiment.secondary_metrics?.[sourceKey]

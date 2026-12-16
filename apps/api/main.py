@@ -47,12 +47,14 @@ try:
     from .model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from .evaluate_local_model import evaluate_provider as evaluate_model_contract
     from .accuracy_report import accuracy_constraint, accuracy_matches_baseline, parse_accuracy_report, summarize_accuracy
+    from .gpu_event_report import gpu_events_match_baseline, parse_gpu_event_report, summarize_gpu_events
     from .nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from .execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 except ImportError:  # Support `python apps/api/main.py` as well as package imports.
     from model_providers import configured_provider, OpenAICompatibleProvider, probe_agent_capabilities
     from evaluate_local_model import evaluate_provider as evaluate_model_contract
     from accuracy_report import accuracy_constraint, accuracy_matches_baseline, parse_accuracy_report, summarize_accuracy
+    from gpu_event_report import gpu_events_match_baseline, parse_gpu_event_report, summarize_gpu_events
     from nsys_summary import REPORTS as NSYS_CUDA_REPORTS, read_cuda_summary
     from execution_sandbox import build_wsl_bubblewrap_command, isolation_backends
 
@@ -2973,7 +2975,7 @@ def plan_candidate_route(spec, target, reference, iterations, has_cuda, profile,
                      "read_bytes": "io_optimization", "write_bytes": "io_optimization",
                      "io_requests_per_second": "io_optimization", "cpu_time_seconds": "cpu_optimization",
                      "latency_ms": "algorithm_change", "throughput": "cpu_optimization",
-                     "accuracy": "algorithm_change"}[focus]
+                     "accuracy": "algorithm_change", "gpu_throughput": "cuda_kernel"}[focus]
         if direction in scores:
             scores[direction] += min(1.25, 3 * gaps[focus]["weighted_gap"])
         reason += f"，参考 Pareto 实验 {gaps[focus]['experiment_id']}，兼顾 {focus}"
@@ -3976,6 +3978,16 @@ def build_task_report(task_id: str) -> str:
              "## 执行环境分析", "", f"- 当前路线：`{target_info['selected'].upper()}`",
              f"- Agent 建议：`{target_info['recommended'].upper()}`（置信度：{target_info['confidence']}）",
              f"- 分析：{target_info['rationale']}", "", "## 候选改动", ""]
+    gpu_event_experiments = [item for item in experiments
+                             if (item.get("gpu_throughput_metrics") or {}).get("status") not in {None, "not_configured"}]
+    if gpu_event_experiments:
+        lines.extend(["## GPU 设备端吞吐", "", "计时来自目标程序自报的同步 CUDA Event 区间，不能作为端到端耗时。", ""])
+        for item in gpu_event_experiments:
+            gpu = item["gpu_throughput_metrics"]
+            lines.append(f"- {item.get('kind')} · {item.get('experiment_id')} · {gpu.get('status')} · "
+                         f"中位吞吐 {gpu.get('median', '—')} items/s · 设备 {gpu.get('device_id', '—')} · "
+                         f"基线可比 {gpu.get('comparable_to_baseline', False)}")
+        lines.append("")
     accuracy_experiments = [item for item in experiments
                             if (item.get("accuracy_metrics") or {}).get("status") not in {None, "not_configured"}]
     if accuracy_experiments:
@@ -4238,14 +4250,14 @@ OPTIMIZATION_TECHNIQUES = {
 }
 OPTIMIZATION_METRIC_DIRECTIONS = {
     "total_runtime_ms": "minimize", "startup_time_ms": "minimize", "latency_ms": "minimize",
-    "fps": "maximize", "throughput": "maximize", "peak_memory_mb": "minimize",
+    "fps": "maximize", "throughput": "maximize", "gpu_throughput": "maximize", "peak_memory_mb": "minimize",
     "peak_vram_gb": "minimize", "io_requests_per_second": "maximize",
     "read_bytes": "minimize", "write_bytes": "minimize",
     "accuracy": "maximize", "energy_j": "minimize",
 }
 OPTIMIZATION_METRIC_UNITS = {
     "total_runtime_ms": "ms", "startup_time_ms": "ms", "latency_ms": "ms", "fps": "frames/s",
-    "throughput": "items/s", "peak_memory_mb": "MiB", "peak_vram_gb": "GiB",
+    "throughput": "items/s", "gpu_throughput": "items/s", "peak_memory_mb": "MiB", "peak_vram_gb": "GiB",
     "io_requests_per_second": "requests/s", "read_bytes": "bytes", "write_bytes": "bytes",
     "accuracy": "ratio", "energy_j": "J",
 }
@@ -4259,6 +4271,7 @@ PARETO_SECONDARY_METRICS = {
     "latency_ms": ("latency_ms", "minimize", "ms"),
     "throughput": ("throughput", "maximize", "items/s"),
     "accuracy": ("accuracy", "maximize", "ratio"),
+    "gpu_throughput": ("gpu_throughput", "maximize", "items/s"),
 }
 OPTIMIZATION_TARGETS = {"auto", "cpu", "gpu", "other"}
 
@@ -4271,12 +4284,14 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
     latency_report = metric == "latency_ms"
     throughput_report = metric == "throughput"
     accuracy_report = metric == "accuracy"
+    gpu_event_report = metric == "gpu_throughput"
     gpu_memory = metric == "peak_vram_gb"
     io_request_rate = metric == "io_requests_per_second"
     process_io_bytes = metric in {"read_bytes", "write_bytes"}
     return {"metric": metric, "unit": OPTIMIZATION_METRIC_UNITS[metric],
             "direction": OPTIMIZATION_METRIC_DIRECTIONS[metric],
-            "adapter_id": ("runner_accuracy_report" if accuracy_report else
+            "adapter_id": ("runner_gpu_event_report" if gpu_event_report else
+                           "runner_accuracy_report" if accuracy_report else
                            "runner_latency_report" if latency_report else
                            "runner_throughput_report" if throughput_report else
                            "runner_io_report" if io_request_rate else
@@ -4286,7 +4301,8 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
                            "runner_wall_clock" if wall_clock else
                            "runner_process_rss" if metric == "peak_memory_mb" else
                            "vision_armor_fps" if vision_fps else "stdout_numeric"),
-            "value_source": ("runner_validated_target_reported_classification_counts" if accuracy_report else
+            "value_source": ("runner_validated_target_reported_cuda_event_interval" if gpu_event_report else
+                             "runner_validated_target_reported_classification_counts" if accuracy_report else
                              "runner_validated_target_reported_request_latency_samples" if latency_report else
                              "runner_validated_target_reported_items_and_elapsed_ms" if throughput_report else
                              "runner_validated_target_reported_io_requests_and_elapsed_ms" if io_request_rate else
@@ -4296,7 +4312,8 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
                              "runner_duration_ms" if wall_clock else
                              "runner_process_peak_working_set" if metric == "peak_memory_mb" else
                              "vision_armor_verified_fps_stdout" if vision_fps else "target_program_last_stdout_line"),
-            "semantic_validation": ("classification_counts_and_dataset_identity_checked; predictions and labels are not independently verified" if accuracy_report else
+            "semantic_validation": ("target_reported_synchronized_cuda_events; device and workload identity checked, event timing not independently verified" if gpu_event_report else
+                                     "classification_counts_and_dataset_identity_checked; predictions and labels are not independently verified" if accuracy_report else
                                      "positive_finite_request_latency_samples_from_single_versioned_stdout_record; target-reported scope is not independently verified" if latency_report else
                                      "positive_items_and_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if throughput_report else
                                      "nonnegative_requests_and_positive_elapsed_ms_from_single_versioned_stdout_record; target-reported scope is not independently verified" if io_request_rate else
@@ -4307,7 +4324,8 @@ def optimization_metric_contract(metric: str, profile_id: str | None = None) -> 
                                      "runner_sampled_direct_process_resident_working_set" if metric == "peak_memory_mb" else
                                      "positive_fps_with_verified_frame_count_from_builtin_onnx_vision_project" if vision_fps else
                                      "numeric_shape_only; metric meaning is not independently verified"),
-            "validity": ("all runs require one valid PERFPILOT_ACCURACY v1 record with matching dataset and count" if accuracy_report else
+            "validity": ("all runs require one valid PERFPILOT_GPU_EVENTS v1 record with matching device and workload" if gpu_event_report else
+                         "all runs require one valid PERFPILOT_ACCURACY v1 record with matching dataset and count" if accuracy_report else
                          "nvidia-smi must return process-attributed GPU memory for every measured invocation; otherwise the sample is unavailable" if gpu_memory else
                          "all requested runs must expose the selected direct-process I/O byte counter; otherwise the sample is unavailable" if process_io_bytes else
                          "each requested run must emit exactly one valid PERFPILOT_IO v1 record with a positive elapsed_ms; otherwise the sample is unavailable" if io_request_rate else
@@ -4340,6 +4358,8 @@ def normalize_optimization_spec(value: Any) -> dict[str, Any]:
         inferred_metric = "latency_ms"
     elif any(word in lowered for word in ("显存", "vram")):
         inferred_metric = "peak_vram_gb"
+    elif any(word in lowered for word in ("gpu 吞吐", "gpu吞吐", "设备端吞吐", "gpu throughput")):
+        inferred_metric = "gpu_throughput"
     elif any(word in lowered for word in ("吞吐", "throughput", "qps", "请求数每秒")):
         inferred_metric = "throughput"
     elif any(word in lowered for word in ("准确率", "精度", "accuracy")):
@@ -4495,9 +4515,12 @@ def execution_target_for_task(task_id: str) -> dict[str, Any]:
             except OSError: pass
     gpu_backends = env.get("gpu_backends", [])
     gpu_stack = project_gpu_stack or bool(gpu_backends)
-    goal = json.loads(task["goal_json"] or "{}").get("user_goal", "")
+    goal_spec = normalize_optimization_spec(json.loads(task["goal_json"] or "{}"))
+    goal = goal_spec.get("user_goal", "")
     goal_lower = goal.lower()
-    gpu_requested = any(term in goal_lower for term in ("gpu", "cuda", "显卡", "图形处理器"))
+    gpu_requested = (goal_spec.get("primary_metric") == "gpu_throughput"
+                     or "gpu_throughput" in goal_spec.get("secondary_objectives", [])
+                     or any(term in goal_lower for term in ("gpu", "cuda", "显卡", "图形处理器")))
     io_or_memory_focus = any(term in goal_lower for term in ("内存", "内存带宽", "io", "i/o", "磁盘", "网络", "数据库", "memory", "disk", "filesystem", "database"))
     if gpu_available and (gpu_stack or (kernels and env.get("cuda_compiler")) or (gpu_requested and env.get("cuda_compiler"))):
         recommended = "gpu"
@@ -4635,7 +4658,7 @@ def task_evidence(task_id: str) -> dict[str, Any]:
             "baseline_is_python": bool(config.get("baseline_command") and Path(config["baseline_command"][0]).name.lower() in {"python", "python.exe", "py", "py.exe"}),
             "experiments": [{key: item.get(key) for key in ("kind", "performance_status", "metric_status", "metric_contract", "median", "p95",
                                                             "sample_summary", "secondary_metrics", "output_metric_evidence", "vision_stage_metrics",
-                                                            "constraint_checks", "constraint_status", "accuracy_metrics",
+                                                            "constraint_checks", "constraint_status", "accuracy_metrics", "gpu_throughput_metrics",
                                                             "correctness_status", "created_at")} for item in experiments],
             "selected_execution_target": config.get("execution_target") or goal.get("requested_execution_target", "auto"),
             "cpu_profile": {"status": cpu.get("status"), "hotspots": cpu.get("hotspots", [])[:5],
@@ -4976,7 +4999,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 50: errors.append("adaptive_cv_threshold_percent must be greater than 0 and at most 50")
     if not isinstance(warmups, int) or isinstance(warmups, bool) or not 0 <= warmups <= 5: errors.append("warmup_runs must be between 0 and 5")
     metric = config.get("metric", "total_runtime_ms")
-    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "io_requests_per_second", "read_bytes", "write_bytes", "stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "accuracy"}: errors.append("metric is unsupported")
+    if not isinstance(metric, str) or metric not in {"total_runtime_ms", "startup_time_ms", "latency_ms", "throughput", "gpu_throughput", "io_requests_per_second", "read_bytes", "write_bytes", "stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "accuracy"}: errors.append("metric is unsupported")
     readiness_marker = config.get("readiness_marker", "")
     if not isinstance(readiness_marker, str) or len(readiness_marker) > 256 or "\x00" in readiness_marker:
         errors.append("readiness_marker must be a string up to 256 characters without NUL")
@@ -4999,6 +5022,7 @@ def validate_run_config(config: dict[str, Any]) -> list[str]:
                                       "runner_latency_report": "latency_ms",
                                       "runner_throughput_report": "throughput",
                                       "runner_accuracy_report": "accuracy",
+                                      "runner_gpu_event_report": "gpu_throughput",
                                       "runner_io_report": "io_requests_per_second",
                                       "runner_process_io": requested_metric,
                                       "runner_process_rss": "peak_memory_mb",
@@ -5659,7 +5683,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             readiness_marker: str | None = None,
             collect_throughput: bool = False,
             collect_latency: bool = False,
-            collect_gpu_memory: bool = False, collect_accuracy: bool = False) -> dict[str, Any]:
+            collect_gpu_memory: bool = False, collect_accuracy: bool = False,
+            collect_gpu_events: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "timed_out": False, "exit_code": None,
@@ -5877,8 +5902,12 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     numeric_value = None
     accuracy_evidence, accuracy_status = (parse_accuracy_report(stdout) if (collect_accuracy or metric == "accuracy") and proc.returncode == 0
                                           else (None, "not_configured"))
+    gpu_event_evidence, gpu_event_status = (parse_gpu_event_report(stdout) if (collect_gpu_events or metric == "gpu_throughput") and proc.returncode == 0
+                                            else (None, "not_configured"))
     if metric == "accuracy" and accuracy_evidence:
         numeric_value = accuracy_evidence["accuracy"]
+    if metric == "gpu_throughput" and gpu_event_evidence:
+        numeric_value = gpu_event_evidence["items_per_second"]
     if metric == "stdout_numeric" and proc.returncode == 0:
         numeric_lines = stdout.strip().splitlines()
         if collect_throughput:
@@ -5887,6 +5916,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_LATENCY=")]
         if accuracy_evidence:
             numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_ACCURACY=")]
+        if gpu_event_evidence:
+            numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_GPU_EVENTS=")]
         numeric_lines = [line for line in numeric_lines if not line.startswith("PERFPILOT_IO=")]
         try: numeric_value = float(numeric_lines[-1])
         except (ValueError, IndexError): pass
@@ -5906,7 +5937,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if metric == "vision_fps" and proc.returncode == 0:
         frame_match = re.search(r"(?m)^verification=PASS;frames=(\d+);cpu_parity_frames=(\d+)\s*$", stdout)
         try: reported_fps = float([line for line in stdout.strip().splitlines()
-                                   if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))][-1])
+                                   if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))
+                                   and not (gpu_event_evidence and line.startswith("PERFPILOT_GPU_EVENTS="))][-1])
         except (ValueError, IndexError): reported_fps = None
         if frame_match and int(frame_match.group(1)) > 0 and reported_fps is not None and math.isfinite(reported_fps) and reported_fps > 0:
             numeric_value = reported_fps
@@ -5970,7 +6002,8 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     verification_stdout = normalized_stdout
     if metric in {"stdout_numeric", "vision_fps"} and numeric_value is not None:
         output_lines = [line for line in normalized_stdout.splitlines()
-                        if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))]
+                        if not (accuracy_evidence and line.startswith("PERFPILOT_ACCURACY="))
+                        and not (gpu_event_evidence and line.startswith("PERFPILOT_GPU_EVENTS="))]
         stable_lines = []
         for line in output_lines[:-1]:
             if throughput_evidence and line.startswith("PERFPILOT_THROUGHPUT="):
@@ -5993,6 +6026,9 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
     if accuracy_evidence:
         verification_stdout = "\n".join(line for line in verification_stdout.splitlines()
                                          if not line.startswith("PERFPILOT_ACCURACY=")).strip()
+    if gpu_event_evidence:
+        verification_stdout = "\n".join(line for line in verification_stdout.splitlines()
+                                         if not line.startswith("PERFPILOT_GPU_EVENTS=")).strip()
     return {"ok": proc.returncode == 0 and not stdout_capture_incomplete, "timed_out": False, "exit_code": proc.returncode,
             "error": "stdout_capture_incomplete" if stdout_capture_incomplete else None,
             "duration_ms": round(duration_ms, 3), "numeric_value": numeric_value,
@@ -6002,6 +6038,7 @@ def run_one(command: list[str], cwd: Path, timeout: int, metric: str,
             "latency_status": latency_status,
             "io_report_status": io_report_status,
             "accuracy_status": accuracy_status, "accuracy_evidence": accuracy_evidence,
+            "gpu_event_status": gpu_event_status, "gpu_event_evidence": gpu_event_evidence,
             "process_resources": process_resources,
             "vision_fps_evidence": vision_fps_evidence,
             "throughput_evidence": throughput_evidence,
@@ -6117,12 +6154,13 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             reference_fingerprints: list[str] | None = None,
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None,
-            reference_accuracy: dict[str, Any] | None = None) -> dict[str, Any]:
+            reference_accuracy: dict[str, Any] | None = None,
+            reference_gpu_events: dict[str, Any] | None = None) -> dict[str, Any]:
     scheduling = BENCHMARK_LANE.acquire(cancel_event, lambda: emit(
         task_id, "benchmark_queued", {"kind": kind, "summary": "等待当前基准实验结束。"}))
     try:
         return measure_in_lane(task_id, kind, command, cwd, config, reference_fingerprints,
-                               cancel_event, reference_environment_signature, scheduling, reference_accuracy)
+                               cancel_event, reference_environment_signature, scheduling, reference_accuracy, reference_gpu_events)
     finally:
         BENCHMARK_LANE.release()
 
@@ -6132,7 +6170,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None,
             scheduling: dict[str, Any] | None = None,
-            reference_accuracy: dict[str, Any] | None = None) -> dict[str, Any]:
+            reference_accuracy: dict[str, Any] | None = None,
+            reference_gpu_events: dict[str, Any] | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
     max_runs = runs + adaptive_extra_runs
@@ -6149,6 +6188,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
     accuracy_samples = []
     accuracy_requested = (config.get("metric") == "accuracy" or "accuracy" in config.get("secondary_objectives", [])
                           or (config.get("hard_constraints") or {}).get("accuracy_tolerance") is not None)
+    gpu_event_samples = []
+    gpu_events_requested = config.get("metric") == "gpu_throughput" or "gpu_throughput" in config.get("secondary_objectives", [])
     execution_backend_samples = []
     vision_stage_samples: list[dict[str, float]] = []
     process_resource_samples = []
@@ -6207,6 +6248,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                                  collect_throughput="throughput" in config.get("secondary_objectives", []),
                                  collect_latency="latency_ms" in config.get("secondary_objectives", []),
                                  collect_accuracy=accuracy_requested,
+                                 collect_gpu_events=gpu_events_requested,
                                  collect_gpu_memory=(config.get("metric") == "peak_vram_gb"
                                                      or "peak_vram_gb" in config.get("secondary_objectives", [])))
                 result["isolation_backend"] = execution_backend
@@ -6220,6 +6262,9 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
         if (result.get("ok") and config.get("metric") == "accuracy"
                 and result.get("accuracy_status") != "measured"):
             result = {**result, "ok": False, "error": "准确率主指标需要一条有效的 PERFPILOT_ACCURACY v1 记录。"}
+        if (result.get("ok") and config.get("metric") == "gpu_throughput"
+                and result.get("gpu_event_status") != "measured"):
+            result = {**result, "ok": False, "error": "GPU 设备端吞吐需要一条有效的 PERFPILOT_GPU_EVENTS v1 记录。"}
         if (result.get("ok") and config.get("metric") == "latency_ms"
                 and result.get("latency_status") != "measured"):
             reason = "未找到延迟分布记录。" if result.get("latency_status") == "not_seen" else "延迟分布记录格式或数据无效。"
@@ -6241,6 +6286,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             if accuracy_requested:
                 accuracy_samples.append(result.get("accuracy_evidence") or {"status": "unavailable",
                                                                             "reason": result.get("accuracy_status")})
+            if gpu_events_requested:
+                gpu_event_samples.append(result.get("gpu_event_evidence") or {"status": "unavailable"})
             if result.get("vision_fps_evidence"):
                 output_metric_evidence.append(result["vision_fps_evidence"])
             if result.get("throughput_evidence"):
@@ -6265,7 +6312,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             except (TypeError, json.JSONDecodeError):
                 pass
             value = result.get("startup_time_ms") if config["metric"] == "startup_time_ms" else \
-                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "throughput", "latency_ms", "io_requests_per_second", "read_bytes", "write_bytes", "accuracy"} else result["duration_ms"]
+                    result["numeric_value"] if config["metric"] in {"stdout_numeric", "peak_memory_mb", "peak_vram_gb", "vision_fps", "throughput", "latency_ms", "io_requests_per_second", "read_bytes", "write_bytes", "accuracy", "gpu_throughput"} else result["duration_ms"]
             if value is None:
                 if config["metric"] == "peak_memory_mb":
                     error = result.get("process_resources", {}).get("unavailable_reason") or "peak RSS telemetry unavailable"
@@ -6329,10 +6376,15 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
     accuracy_metrics = (summarize_accuracy(accuracy_samples, len(samples) if valid else -1)
                         if accuracy_requested else {"status": "not_configured"})
     accuracy_comparable = accuracy_matches_baseline(accuracy_metrics, reference_accuracy, kind == "baseline")
+    gpu_event_metrics = (summarize_gpu_events(gpu_event_samples, len(samples) if valid else -1)
+                         if gpu_events_requested else {"status": "not_configured"})
+    gpu_events_comparable = gpu_events_match_baseline(gpu_event_metrics, reference_gpu_events, kind == "baseline")
+    if gpu_events_requested:
+        gpu_event_metrics["comparable_to_baseline"] = gpu_events_comparable
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
-    elif requested_metric is None and config.get("metric") in {"peak_memory_mb", "peak_vram_gb", "io_requests_per_second", "read_bytes", "write_bytes", "accuracy"}:
+    elif requested_metric is None and config.get("metric") in {"peak_memory_mb", "peak_vram_gb", "io_requests_per_second", "read_bytes", "write_bytes", "accuracy", "gpu_throughput"}:
         requested_metric = config["metric"]
     metric_contract = config.get("metric_contract") or (optimization_metric_contract(requested_metric)
                                                             if isinstance(requested_metric, str) and requested_metric in OPTIMIZATION_METRIC_DIRECTIONS else None)
@@ -6346,6 +6398,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
     metric_status = ("unavailable" if not valid else
                      "measured" if metric_contract and metric_contract["adapter_id"] in {"runner_wall_clock", "runner_startup_marker", "runner_process_rss"} else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_accuracy_report" and accuracy_comparable else
+                     "measured" if metric_contract and metric_contract["adapter_id"] == "runner_gpu_event_report" and gpu_events_comparable else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_nvidia_smi_process_vram" and gpu_memory_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "vision_armor_fps" and vision_metric_evidence_count == len(samples) else
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_latency_report" and latency_metric_evidence_count == len(samples) else
@@ -6538,6 +6591,13 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                    if accuracy_comparable else [],
         "reason": None if accuracy_comparable or not accuracy_requested else "missing_or_mismatched_dataset",
     }
+    resource_metrics["gpu_throughput"] = {
+        "status": "measured" if gpu_events_comparable else "inconclusive" if gpu_events_requested else "not_configured",
+        "unit": "items/s", "source": "target_reported_cuda_events", "independently_verified": False,
+        "median": gpu_event_metrics.get("median") if gpu_events_comparable else None,
+        "samples": gpu_event_metrics.get("samples", []) if gpu_events_comparable else [],
+        "reason": None if gpu_events_comparable or not gpu_events_requested else "missing_or_mismatched_device_or_workload",
+    }
     vision_stage_keys = ("session_init_ms", "video_read_ms", "preprocess_ms", "inference_ms",
                          "postprocess_ms", "preview_render_ms", "verification_ms")
     vision_metric = config["metric"] == "vision_fps"
@@ -6620,6 +6680,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
               "sample_summary": sample_summary, "secondary_metrics": resource_metrics,
               "output_metric_evidence": output_metric_evidence,
               "accuracy_metrics": accuracy_metrics,
+              "gpu_throughput_metrics": gpu_event_metrics,
               "execution_backend_evidence": {
                   "status": (execution_backend_samples[0]["status"] if len(execution_backend_samples) == len(samples)
                              and all(item["status"] == execution_backend_samples[0]["status"] for item in execution_backend_samples)
@@ -6693,6 +6754,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
                    "accuracy_metrics": result["accuracy_metrics"],
+                   "gpu_throughput_metrics": result["gpu_throughput_metrics"],
                    "vision_stage_metrics": result["vision_stage_metrics"],
                    "constraint_checks": result["constraint_checks"], "constraint_status": result["constraint_status"],
                    "correctness_status": result["correctness_status"],
@@ -6818,7 +6880,8 @@ def optimization_iteration_metric_results(measurement: dict[str, Any] | None,
         resource = resource_metrics.get(config[0]) or {}
         record(objective, {"cpu_time_seconds": "CPU 时间", "peak_memory_mb": "峰值 RSS",
                            "read_bytes": "读取字节", "write_bytes": "写入字节",
-                           "io_requests_per_second": "I/O 请求吞吐（目标自报）", "accuracy": "分类准确率（目标自报）"}.get(objective, objective),
+                           "io_requests_per_second": "I/O 请求吞吐（目标自报）", "accuracy": "分类准确率（目标自报）",
+                           "gpu_throughput": "GPU 设备端吞吐（目标自报）"}.get(objective, objective),
                resource.get("median"), config[2], resource.get("status", "unavailable"),
                resource.get("samples"))
     return results
@@ -7438,7 +7501,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                           lambda: measure(task_id, "candidate", config["candidate_command"], best_root_path, config,
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature,
-                                                          reference_accuracy=baseline.get("accuracy_metrics")),
+                                                          reference_accuracy=baseline.get("accuracy_metrics"),
+                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics")),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -7713,7 +7777,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                           lambda: measure(task_id, "candidate", config["candidate_command"], trial_root, config,
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature,
-                                                          reference_accuracy=baseline.get("accuracy_metrics")),
+                                                          reference_accuracy=baseline.get("accuracy_metrics"),
+                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics")),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -9416,13 +9481,15 @@ class Handler(BaseHTTPRequestHandler):
                               "io_requests_per_second": "I/O 请求吞吐（requests/s）",
                               "read_bytes": "进程读取字节", "write_bytes": "进程写入字节",
                                      "peak_memory_mb": "进程峰值 RSS（MiB）", "peak_vram_gb": "进程峰值显存（GiB）",
-                                     "accuracy": "准确率（程序输出）", "energy_j": "能耗（程序输出 J）"}
+                                     "accuracy": "准确率（目标程序自报）", "gpu_throughput": "GPU 设备端吞吐（CUDA Event 自报）",
+                              "energy_j": "能耗（程序输出 J）"}
                     metric_profile_id = "vision_armor" if vision_project else None
                     metric = ("total_runtime_ms" if spec["primary_metric"] == "total_runtime_ms" else
                               "startup_time_ms" if spec["primary_metric"] == "startup_time_ms" else
                               "latency_ms" if spec["primary_metric"] == "latency_ms" else
                               "throughput" if spec["primary_metric"] == "throughput" else
                               "accuracy" if spec["primary_metric"] == "accuracy" else
+                              "gpu_throughput" if spec["primary_metric"] == "gpu_throughput" else
                               "io_requests_per_second" if spec["primary_metric"] == "io_requests_per_second" else
                               spec["primary_metric"] if spec["primary_metric"] in {"read_bytes", "write_bytes"} else
                               "peak_memory_mb" if spec["primary_metric"] == "peak_memory_mb" else
@@ -9490,6 +9557,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "runner_latency_report": "latency_ms",
                                               "runner_throughput_report": "throughput",
                                               "runner_accuracy_report": "accuracy",
+                                              "runner_gpu_event_report": "gpu_throughput",
                                               "runner_io_report": "io_requests_per_second",
                                               "runner_process_io": requested_metric,
                                               "runner_process_rss": "peak_memory_mb",
@@ -9626,7 +9694,8 @@ class Handler(BaseHTTPRequestHandler):
                     candidate = measure(task_id, "candidate", candidate_command, candidate_root_dir, config,
                                         baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None,
                                         reference_environment_signature=baseline["benchmark_environment_signature"],
-                                        reference_accuracy=baseline.get("accuracy_metrics")) if candidate_available else None
+                                        reference_accuracy=baseline.get("accuracy_metrics"),
+                                        reference_gpu_events=baseline.get("gpu_throughput_metrics")) if candidate_available else None
                     base_value, candidate_value = baseline["median"], candidate["median"] if candidate else None
                     if candidate and candidate["performance_status"] == "MEASURED" and candidate.get("comparison_status") == "comparable" and base_value:
                         change = (candidate_value - base_value) / base_value * 100

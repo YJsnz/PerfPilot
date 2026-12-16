@@ -96,6 +96,8 @@
 
 **分类准确率指标进度（2026-12-16）：** `PERFPILOT_ACCURACY` v1 可用作主指标和 Pareto 次目标。候选与基线数据集标识或计数不一致时，准确率不参与比较；缺失次目标会阻止进入完整前沿。准确率来自目标自报，预测和标注语义仍需独立核验；实际运行验证待统一执行。
 
+**GPU 设备端吞吐进度（2026-12-16）：** 新增 `PERFPILOT_GPU_EVENTS` v1，支持主指标和 Pareto 次目标。Runner 根据目标程序自报的同步 CUDA Event 间隔与处理数量计算 items/s，并校验各次及基线的设备、工作负载摘要和数量。缺失或不匹配时指标无法比较。事件同步、设备执行和工作量尚未独立核验，端到端耗时仍需单独测量；真实 GPU 验证待统一执行。协议见 [GPU 设备端吞吐协议](gpu-event-contract.md)。
+
 ## P3：领域策略与 Skill / Tool 闭环
 
 - [~] 将 Skill 明确作为领域工作流程，将 Tool 明确作为有 Schema 的可执行动作。（注册表已区分引导型 Skill 与可执行 Tool；已接入工具 Schema 校验。技术资料检索 SkillHub 项现依赖注册的 `project_knowledge_search` Tool，并按 RAG 开关与 Tool 可用性显示状态；公网请求仍需本次操作或设置授权。Agent 计划执行 `configure_run` 会打开全面优化工作台中的运行配置并定位表单，`review_results` 会跳转并定位候选历史，`request_more_evidence` 会返回需求对话；`pipeline_profiling` 会在保存运行配置、执行授权及 Nsight Systems 可用时调用真实系统时间线 API；CUDA Sanitizer/Nsight Compute 动作会复用当前 `.cu` 选择或选首个发现文件作为入口，并在运行/构建批准与工具可用后调用对应 API。其他动作的完整自动调用闭环仍未完成。）
