@@ -44,6 +44,16 @@ def summarize_accuracy(records: list[dict], expected: int) -> dict:
             "median": float(statistics.median(ratios)), "minimum": float(min(ratios))}
 
 
+def accuracy_matches_baseline(current: dict, baseline: dict | None, is_baseline: bool) -> bool:
+    if current.get("status") != "measured":
+        return False
+    if is_baseline:
+        return True
+    return bool(baseline and baseline.get("status") == "measured"
+                and (current.get("dataset_sha256"), current.get("total"))
+                == (baseline.get("dataset_sha256"), baseline.get("total")))
+
+
 def accuracy_constraint(current: dict, baseline: dict | None, tolerance: float, is_baseline: bool) -> dict:
     result = {"limit": tolerance, "unit": "absolute_accuracy_ratio", "source": "target_reported",
               "independently_verified": False}
