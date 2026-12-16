@@ -104,6 +104,7 @@ type Props = {
   onRollback: () => void
   onSelectCandidateVersion: (versionId: string) => void
   onExport: () => void
+  onExportAgentTrace: () => void
   onExportProject: () => void
   exportProjectBusy: boolean
   exportProjectMessage: string
@@ -317,6 +318,7 @@ export default function OptimizationWorkbench(props: Props) {
         }}><Play size={15}/>实验控制</button>
         <button className="optimizer-icon-button optimizer-project-export" onClick={props.onExportProject} disabled={active || props.exportProjectBusy} title={active ? '自动迭代结束后可导出当前最佳项目' : '打包完整项目源码、目录结构和配置'}><Package size={16}/><span>{props.exportProjectBusy ? '正在打包…' : '导出项目'}</span></button>
         <button className="optimizer-icon-button" onClick={props.onExport} title="导出任务报告"><ArrowDownToLine size={17}/><span>导出报告</span></button>
+        <button className="optimizer-icon-button" onClick={props.onExportAgentTrace} disabled={!props.agentPlan} title="导出结构化 Agent 规划轨迹"><FileCode2 size={16}/><span>规划轨迹</span></button>
       </div>
     </header>
     {props.exportProjectMessage && <div className="optimizer-export-message">{props.exportProjectMessage}</div>}

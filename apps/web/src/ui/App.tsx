@@ -1258,6 +1258,15 @@ export default function App() {
     } catch (e) { setError(String(e)) }
   }
 
+  async function downloadAgentTrace() {
+    if (!task) return
+    try {
+      const trace = await api(`/tasks/${task.id}/agent/trace`)
+      const url = URL.createObjectURL(new Blob([JSON.stringify(trace, null, 2)], { type: 'application/json' }))
+      const link = document.createElement('a'); link.href = url; link.download = `perfpilot-${task.id.slice(0, 8)}-agent-trace.json`; link.click(); URL.revokeObjectURL(url)
+    } catch (e) { setError(String(e)) }
+  }
+
   async function downloadOptimizedProject() {
     if (!task || projectExportBusy || ['queued', 'running', 'pausing', 'paused'].includes(optimization?.status || '')) return
     setProjectExportBusy(true); setProjectExportMessage('')
@@ -1473,6 +1482,7 @@ export default function App() {
           onPauseOptimization={() => void controlAutonomousOptimization('pause')} onResumeOptimization={() => void controlAutonomousOptimization('resume')}
           onSaveConfig={() => void saveRunConfig()} onGeneratePatch={() => void generateCandidatePatch()}
           onRollback={() => void rollbackCandidatePatch()} onSelectCandidateVersion={versionId => void selectCandidateVersion(versionId)} onExport={() => void downloadTaskReport()}
+          onExportAgentTrace={() => void downloadAgentTrace()}
           onExportProject={() => void downloadOptimizedProject()} exportProjectBusy={projectExportBusy} exportProjectMessage={projectExportMessage}
           visionPreviewAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionMetricsAvailable={containsOnnxVideoProject(projectTrees[projectId] || [])} visionPreviewUrl={visionPreviewUrl}
           visionPreviewBusy={visionPreviewBusy} visionPreviewMessage={visionPreviewMessage} onRunVisionPreview={() => void runVisionPreview()}

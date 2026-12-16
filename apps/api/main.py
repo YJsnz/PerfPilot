@@ -4716,6 +4716,37 @@ def create_agent_plan(task_id: str) -> dict[str, Any]:
     return plan
 
 
+def export_agent_plan_trace(task_id: str) -> dict[str, Any]:
+    """Export only recorded planning decisions, with no prompts or project content."""
+    if not task_row(task_id):
+        raise ValueError("task_not_found")
+    plans = rows("SELECT plan_json FROM agent_plans WHERE task_id=? ORDER BY created_at, rowid LIMIT 101", (task_id,))
+    if not plans:
+        raise ValueError("尚无 Agent 规划记录。")
+    if len(plans) > 100:
+        raise ValueError("规划记录超过导出上限。")
+    results = []
+    for row in plans:
+        plan = json.loads(row["plan_json"])
+        if not isinstance(plan, dict):
+            raise ValueError("规划记录格式无效，无法导出。")
+        action = plan.get("action_id")
+        if not isinstance(action, str) or action not in AGENT_ACTIONS:
+            raise ValueError("规划动作不符合注册表，无法导出。")
+        actual: dict[str, Any] = {"action_id": action}
+        evidence = plan.get("evidence") or {}
+        target = evidence.get("selected_execution_target") if isinstance(evidence, dict) else None
+        if isinstance(target, str) and target in {"auto", "cpu", "gpu", "other"}:
+            actual["execution_target"] = target
+        call = plan.get("tool_call") or {}
+        if (isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]
+                and call.get("name") == "request_agent_action" and isinstance(call.get("arguments"), dict)
+                and call["arguments"].get("action_id") == action):
+            actual["tool_call"] = {"name": "request_agent_action", "arguments": {"action_id": action}}
+        results.append({"case_id": f"plan-{len(results) + 1}", "actual": actual})
+    return {"version": 1, "scope": "recorded_planning_decisions_only", "results": results}
+
+
 def tools_available(evidence: dict[str, Any], tool_id: str) -> bool:
     return bool(evidence.get("available_tools", {}).get(tool_id))
 
@@ -8317,6 +8348,12 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             plans = rows("SELECT plan_json FROM agent_plans WHERE task_id=? ORDER BY created_at DESC LIMIT 1", (match.group(1),))
             return self.reply(200, {"plan": json.loads(plans[0]["plan_json"]) if plans else None})
+        match = re.fullmatch(r"/api/tasks/([\w-]+)/agent/trace", path)
+        if match:
+            try:
+                return self.reply(200, export_agent_plan_trace(match.group(1)))
+            except ValueError as exc:
+                return self.reply(404 if str(exc) == "task_not_found" else 409, {"error": str(exc)})
         match = re.fullmatch(r"/api/tasks/([\w-]+)/report", path)
         if match:
             if not task_row(match.group(1)): return self.reply(404, {"error": "task_not_found"})
