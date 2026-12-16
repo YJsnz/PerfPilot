@@ -1,0 +1,32 @@
+name: API static checks
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/api/**', 'scripts/check_api_static.py', '.github/workflows/api-static.yml']
+  pull_request:
+    paths: ['apps/api/**', 'scripts/check_api_static.py', '.github/workflows/api-static.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Check tracked API syntax
+        run: python scripts/check_api_static.py
+      - name: Record check scope
+        if: always()
+        run: |
+          echo "### API static syntax" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Checks tracked Python and JSON syntax only. Runtime, model, CUDA and behavioral validation are outside this check." >> "$GITHUB_STEP_SUMMARY"
