@@ -25,6 +25,16 @@ Run `python apps/api/evaluate_agent_trace.py --trace <trace.json> --output <repo
 
 The evaluator checks a bounded JSON Schema subset for registered tool argument objects: object/array/string/boolean/integer/number/null types, required and additional-property rules, nested properties/items, enum/const, string and array sizes, and numeric bounds. The fixtures include a valid nested call and a call that must be rejected for wrong types, a false approval flag, and an injected field. The evaluator does not call a model, execute project code, or fetch public documents. It redacts common credential strings before writing actual values into the report. That filter does not remove arbitrary private source or personal data, so input traces must still be authorized and minimized. It checks normalized decision and policy fields, so it cannot score the semantic quality of free-form explanations by itself. Model replay/capture, automated case generation from real failures, comprehensive trace sanitization, CI enforcement and the first measured baseline are still pending.
 
+## Preparing a reviewed failure fixture
+
+To turn an authorized normalized failure into a repeatable, synthetic case, prepare a JSON file containing only `case` and `actual`. The case uses the existing corpus format and the actual object uses the trace format above. Replace project code, prompts, paths, personal data and credentials with synthetic material before confirming review.
+
+```powershell
+python apps/api/prepare_agent_regression.py --source-cases <cases.json> --source-trace <trace.json> --case-id <original-id> --reviewed-fixture <synthetic.json> --confirm-reviewed --output-dir <new-directory>
+```
+
+The tool verifies that the source fails and the synthetic fixture fails the same checks. It writes only the reviewed fixture, a matching trace and their hashes to a new directory. Common credentials and local paths are rejected, but automated scanning cannot detect all private content. The original trace is never copied. Review the output before adding the case to the shared corpus. The generated trace intentionally reproduces a failure, so the evaluator should report FAIL until the behavior is corrected. This tool does not collect live model traces or validate semantic equivalence.
+
 ### Comparable baselines
 
 Reports include `corpus_sha256` over the validated cases keyed by ID. Formatting, object key order and top-level case order do not affect it. Changing inputs or expected checks invalidates comparisons even when IDs match. For legacy reports, rerun the original trace with the same case file and save a new baseline. If inputs changed, capture fresh traces from both versions. This fingerprint identifies the case set only. It cannot authenticate a trace or establish which model produced it.
