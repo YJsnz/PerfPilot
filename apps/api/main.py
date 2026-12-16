@@ -5902,6 +5902,10 @@ def parse_ncu_metrics(output: str) -> list[dict[str, Any]]:
         return []
 
 
+class BenchmarkEnvironmentDrift(RuntimeError):
+    pass
+
+
 def benchmark_environment_snapshot() -> dict[str, Any]:
     """Capture the host identity relevant to comparing repeated benchmark runs."""
     environment.cache_clear()
@@ -6095,6 +6099,17 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                     break
         index += 1
     valid = len(samples) >= runs and not errors
+    boundary_evidence = {"status": "not_checked", "start_signature": environment_signature,
+                         "end_signature": None, "end_environment": None,
+                         "scope": "host identity at batch boundaries; transient load is not measured"}
+    if valid and not cancelled:
+        end_environment = benchmark_environment_snapshot()
+        end_signature = benchmark_environment_signature(end_environment)
+        boundary_evidence.update(status="unchanged_at_boundaries" if end_signature == environment_signature
+                                 else "changed_at_boundaries",
+                                 end_signature=end_signature, end_environment=end_environment)
+        if end_signature != environment_signature:
+            comparison_status = "environment_drift"
     requested_metric = config.get("requested_primary_metric")
     if requested_metric is None and config.get("metric") == "total_runtime_ms":
         requested_metric = "total_runtime_ms"
@@ -6335,6 +6350,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
               "cwd_label": "isolated project snapshot", "metric": config["metric"],
               "benchmark_environment": benchmark_environment,
               "benchmark_environment_signature": environment_signature,
+              "benchmark_environment_evidence": boundary_evidence,
               "comparison_status": comparison_status,
               "timeout_seconds": config["timeout_seconds"],
               "resource_limits": config.get("resource_limits", {"max_output_mb": None,
@@ -6441,6 +6457,7 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
                    "sample_plan": result["sample_plan"],
                    "benchmark_environment": result["benchmark_environment"],
                    "benchmark_environment_signature": result["benchmark_environment_signature"],
+                   "benchmark_environment_evidence": result["benchmark_environment_evidence"],
                    "comparison_status": result["comparison_status"],
                    "secondary_metrics": result["secondary_metrics"],
                    "output_metric_evidence": result["output_metric_evidence"],
@@ -7105,6 +7122,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if baseline.get("cancelled"):
             finish_cancelled()
             return
+        if baseline.get("comparison_status") == "environment_drift":
+            raise BenchmarkEnvironmentDrift("基线测量期间运行环境标识发生变化，停止自动优化。")
         if baseline.get("metric_status") != "measured":
             raise RuntimeError("基线指标采集来源未验证，当前结果不能作为优化排序依据。")
         if baseline.get("performance_status") != "MEASURED" or baseline.get("correctness_status") != "PASS":
@@ -7590,7 +7609,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         if cancellation_requested():
             finish_cancelled()
         else:
-            state.update(status="failed", stage="failed", error=str(exc)[:800], stop_reason="runner_error")
+            state.update(status="failed", stage="failed", error=str(exc)[:800],
+                         stop_reason="environment_drift" if isinstance(exc, BenchmarkEnvironmentDrift) else "runner_error")
             write_optimization_state(task_id, state)
             with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
             emit(task_id, "optimization_failed", {"summary": str(exc)[:400]})
@@ -9334,14 +9354,20 @@ class Handler(BaseHTTPRequestHandler):
                     with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("EXPERIMENTING", task_id))
                     emit(task_id, "execution_approved", {"operation": "run_comparison", "tool_id": "run_comparison", "summary": "User explicitly approved local execution of the selected project commands."})
                     baseline = measure(task_id, "baseline", baseline_command, source_root, config)
+                    if baseline.get("comparison_status") == "environment_drift":
+                        with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FINAL_REVIEW", task_id))
+                        return comparison_response({"task_id": task_id, "status": "INCONCLUSIVE", "baseline": baseline,
+                                                    "candidate": None, "preflight": preflight,
+                                                    "reason": "基线测量前后环境标识发生变化。"})
                     if baseline["performance_status"] != "MEASURED":
                         with connect() as db: db.execute("UPDATE tasks SET status=? WHERE id=?", ("FAILED", task_id))
                         state = "INCONCLUSIVE" if baseline.get("metric_status") == "inconclusive" else "FAILED"
                         return comparison_response({"task_id": task_id, "status": state, "baseline": baseline, "candidate": None, "preflight": preflight})
                     candidate = measure(task_id, "candidate", candidate_command, candidate_root_dir, config,
-                                        baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None) if candidate_available else None
+                                        baseline["output_fingerprints"] if config.get("verification_type", "match_baseline_output") == "match_baseline_output" else None,
+                                        reference_environment_signature=baseline["benchmark_environment_signature"]) if candidate_available else None
                     base_value, candidate_value = baseline["median"], candidate["median"] if candidate else None
-                    if candidate and candidate["performance_status"] == "MEASURED" and base_value:
+                    if candidate and candidate["performance_status"] == "MEASURED" and candidate.get("comparison_status") == "comparable" and base_value:
                         change = (candidate_value - base_value) / base_value * 100
                         improvement = -change if config.get("objective", "minimize") == "minimize" else change
                     else:
@@ -9349,6 +9375,7 @@ class Handler(BaseHTTPRequestHandler):
                     candidate_constraint_status = candidate.get("constraint_status", "not_configured") if candidate else "not_evaluated"
                     decision = ("BASELINE_ONLY" if not candidate else
                                 "HARD_CONSTRAINT_FAILED" if candidate_constraint_status == "violated" else
+                                "INCONCLUSIVE" if candidate.get("comparison_status") != "comparable" else
                                 "INCONCLUSIVE" if candidate_constraint_status == "inconclusive" else
                                 "MEASURED_CANDIDATE" if baseline["metric_status"] == "measured" and candidate["metric_status"] == "measured"
                                 and baseline["correctness_status"] == "PASS" and candidate["correctness_status"] == "PASS" else "INCONCLUSIVE")
@@ -9356,10 +9383,13 @@ class Handler(BaseHTTPRequestHandler):
                                   "relative_change_percent": round(change, 3) if change is not None else None,
                                   "relative_improvement_percent": round(improvement, 3) if improvement is not None else None,
                                   "decision": decision,
+                                  "comparison_status": candidate.get("comparison_status") if candidate else "reference",
                                   "constraint_status": candidate_constraint_status,
                                   "metric_status": "measured" if baseline["metric_status"] == "measured" and (not candidate or candidate["metric_status"] == "measured") else "inconclusive",
                                   "note": ("候选违反已确认的硬约束，不能作为优化结果。"
                                            if decision == "HARD_CONSTRAINT_FAILED" else
+                                           "测量期间或基线与候选之间的环境标识发生变化，性能结果不可比较。"
+                                           if candidate and candidate.get("comparison_status") == "environment_drift" else
                                            "硬约束缺少可用采集器，暂不能判断候选是否满足目标。"
                                            if candidate_constraint_status == "inconclusive" else
                                            "目标指标来源尚未验证，数值仅保存为原始输出，不用于判断优化效果。"
