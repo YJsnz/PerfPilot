@@ -6406,6 +6406,58 @@ def objective_improvement_percent(current: float, candidate: float, objective: s
     return delta / abs(current) * 100
 
 
+def candidate_uncertainty_gate(reference: dict[str, Any], candidate: dict[str, Any],
+                               objective: str) -> dict[str, Any]:
+    """Check rank evidence after scaling by the required improvement."""
+    minimum = 2.0
+    alpha = 0.05
+    decision: dict[str, Any] = {"status": "inconclusive", "minimum_improvement_percent": minimum,
+                                "method": "exact_permutation_rank_sum", "alpha": alpha,
+                                "reason": "insufficient_samples"}
+    def valid_samples(measurement: dict[str, Any]) -> list[float] | None:
+        samples = measurement.get("samples")
+        if (not isinstance(samples, list) or not 5 <= len(samples) <= 20
+                or any(not isinstance(v, (int, float)) or isinstance(v, bool)
+                       or not math.isfinite(v) or v < 0 for v in samples)):
+            return None
+        return [float(v) for v in samples]
+
+    ref, observed = valid_samples(reference), valid_samples(candidate)
+    if not ref or not observed or objective not in {"minimize", "maximize"}:
+        return decision
+    # Scale the candidate to the required effect boundary before ranking.
+    scale = 1 + minimum / 100 if objective == "maximize" else 1 - minimum / 100
+    adjusted = [v / scale for v in observed]
+    pooled = sorted([(v, False) for v in ref] + [(v, True) for v in adjusted])
+    ranks: list[int] = []
+    candidate_rank_sum = 0
+    start = 0
+    while start < len(pooled):
+        end = start + 1
+        while end < len(pooled) and pooled[end][0] == pooled[start][0]:
+            end += 1
+        doubled_rank = start + 1 + end
+        ranks.extend([doubled_rank] * (end - start))
+        candidate_rank_sum += doubled_rank * sum(1 for _, is_candidate in pooled[start:end] if is_candidate)
+        start = end
+
+    # Count all label assignments by sample count and doubled rank sum.
+    n = len(observed)
+    counts: list[dict[int, int]] = [{0: 1}] + [{} for _ in range(n)]
+    for index, rank in enumerate(ranks):
+        for size in range(min(n, index + 1), 0, -1):
+            for subtotal, ways in counts[size - 1].items():
+                total = subtotal + rank
+                counts[size][total] = counts[size].get(total, 0) + ways
+    extreme = sum(ways for rank_sum, ways in counts[n].items()
+                  if (rank_sum >= candidate_rank_sum if objective == "maximize" else rank_sum <= candidate_rank_sum))
+    p_value = extreme / math.comb(len(pooled), n)
+    decision.update(status="supported" if p_value <= alpha else "inconclusive",
+                    reason="rank_evidence_supported" if p_value <= alpha else "rank_evidence_insufficient",
+                    p_value=p_value, reference_samples=len(ref), candidate_samples=n)
+    return decision
+
+
 def current_best_selection(kind: str, experiment_id: str, value: float, baseline_value: float,
                            objective: str, improvement_percent: float | None,
                            constraint_status: str,
@@ -7089,19 +7141,24 @@ def autonomous_optimization_worker(task_id: str) -> None:
             environment_drift = measured.get("comparison_status") == "environment_drift"
             improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
                            if measured.get("median") is not None and not environment_drift else None)
-            accepted = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            eligible = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
+            uncertainty_gate = (candidate_uncertainty_gate(reference, measured, config.get("objective", "minimize"))
+                                if eligible else {"status": "not_required", "reason": "primary_gate_not_met"})
+            uncertainty_insufficient = eligible and uncertainty_gate["status"] != "supported"
+            accepted = eligible and not uncertainty_insufficient
             constraint_violation = measured.get("constraint_status") == "violated"
             evidence_insufficient = (environment_drift or measured.get("comparison_status") != "comparable"
                                      or measured.get("metric_status") != "measured"
                                      or measured.get("correctness_status") not in {"PASS", "FAIL"}
-                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
+                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"}
+                                     or uncertainty_insufficient)
             item = {"iteration": current_iteration, "title": (starting_proposal or {}).get("title", "已批准候选"),
                     "summary": (starting_proposal or {}).get("summary", "测量当前已批准的候选版本。"),
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
-                    "pareto_status": pareto_status,
+                    "pareto_status": pareto_status, "uncertainty_gate": uncertainty_gate,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
                     "execution_trace": starting_trace + [
@@ -7118,6 +7175,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留基线版本。"
             elif environment_drift:
                 item["summary"] += " 基线与候选运行环境不同，性能结果不可比较；已停止搜索并保留基线版本。"
+            elif uncertainty_insufficient:
+                item["summary"] += " 中位数改善未通过波动门槛。需要至少各 5 个有效样本，并有支持 2% 改善的单侧秩置换证据；已保留当前最佳版本。"
             elif evidence_insufficient:
                 item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留基线版本。"
             state["iterations"].append(item)
@@ -7354,13 +7413,18 @@ def autonomous_optimization_worker(task_id: str) -> None:
             environment_drift = measured.get("comparison_status") == "environment_drift"
             improvement = (objective_improvement_percent(best_median, float(measured["median"]), config.get("objective", "minimize"))
                            if measured.get("median") is not None and not environment_drift else None)
-            accepted = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
+            eligible = (measured.get("comparison_status") == "comparable" and measured.get("metric_status") == "measured" and measured.get("correctness_status") == "PASS" and improvement is not None and improvement >= 2.0
                         and measured.get("constraint_status") in {"passed", "not_configured"})
+            uncertainty_gate = (candidate_uncertainty_gate(reference, measured, config.get("objective", "minimize"))
+                                if eligible else {"status": "not_required", "reason": "primary_gate_not_met"})
+            uncertainty_insufficient = eligible and uncertainty_gate["status"] != "supported"
+            accepted = eligible and not uncertainty_insufficient
             constraint_violation = measured.get("constraint_status") == "violated"
             evidence_insufficient = (environment_drift or measured.get("comparison_status") != "comparable"
                                      or measured.get("metric_status") != "measured"
                                      or measured.get("correctness_status") not in {"PASS", "FAIL"}
-                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"})
+                                     or measured.get("constraint_status") not in {"passed", "not_configured", "violated"}
+                                     or uncertainty_insufficient)
             provider_name = model_provider_state().get("provider", "configured_model")
             item = {"iteration": current_iteration, "title": proposal["title"], "summary": proposal["summary"],
                     "technique": proposal.get("technique"), "route": route,
@@ -7376,7 +7440,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
                     "status": "best" if accepted else "constraint_violation" if constraint_violation else "environment_drift" if environment_drift else "insufficient_evidence" if evidence_insufficient else "rejected", "median": measured.get("median"),
                     "improvement_percent": round(improvement, 3) if improvement is not None else None,
                     "correctness_status": measured.get("correctness_status"), "constraint_status": measured.get("constraint_status"),
-                    "pareto_status": pareto_status,
+                    "pareto_status": pareto_status, "uncertainty_gate": uncertainty_gate,
                     "metric_results": optimization_iteration_metric_results(measured, optimization_spec),
                     "experiment_id": measured.get("experiment_id"),
                     "changed_files": changed_files, "unified_diff": proposal["unified_diff"],
@@ -7385,6 +7449,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                 item["summary"] += " 候选违反硬约束，已停止后续搜索并保留当前最佳版本。"
             elif environment_drift:
                 item["summary"] += " 基线与候选运行环境不同，性能结果不可比较；已停止搜索并保留当前最佳版本。"
+            elif uncertainty_insufficient:
+                item["summary"] += " 中位数改善未通过波动门槛。需要至少各 5 个有效样本，并有支持 2% 改善的单侧秩置换证据；已保留当前最佳版本。"
             elif evidence_insufficient:
                 item["summary"] += " 当前指标、正确性或约束证据不足，已停止自动搜索并保留当前最佳版本。"
             state["iterations"].append(item)
