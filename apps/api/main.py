@@ -156,6 +156,17 @@ def model_provider_state() -> dict[str, Any]:
                 "configured": False, "error": str(exc)}
 
 
+def model_http_failure_message(status: int) -> str:
+    hints = {
+        401: "模型服务拒绝了 API Key，请检查模型与 API 设置。",
+        402: "模型服务报告余额不足，请检查账户余额。",
+        403: "模型服务拒绝访问，请检查账户权限和模型配置。",
+        429: "模型服务请求受限，请稍后重试。",
+    }
+    hint = hints.get(status, "模型服务请求失败，请检查配置或稍后重试。")
+    return f"{hint}（HTTP {status}）"
+
+
 def validate_deepseek_key() -> tuple[bool, str]:
     try:
         provider = configured_provider()
@@ -163,11 +174,21 @@ def validate_deepseek_key() -> tuple[bool, str]:
         ids = provider.list_models(timeout=15)
         if provider.model not in ids:
             return False, f"连接成功，但账户暂未列出模型 {provider.model}。"
+        if provider.name == "deepseek":
+            result = provider.complete(
+                [{"role": "user", "content": "Reply with OK only."}],
+                max_tokens=1200, temperature=0.3, timeout=20,
+            )
+            if not result.content or not result.content.strip():
+                return False, "模型已列出，但对话接口未返回可显示的正文。"
+            return True, f"对话测试成功，{provider.name} · {provider.model} 已返回正文。"
         return True, f"连接成功，{provider.name} · {provider.model} 可用。"
     except urllib.error.HTTPError as exc:
-        return False, "API Key 验证失败，请检查密钥后重试。" if exc.code in (401, 403) else f"模型服务返回 HTTP {exc.code}。"
-    except (urllib.error.URLError, TimeoutError, ValueError):
+        return False, model_http_failure_message(exc.code)
+    except (urllib.error.URLError, TimeoutError):
         return False, "无法连接模型服务，请检查服务状态和网络后重试。"
+    except (ValueError, KeyError, IndexError, TypeError):
+        return False, "模型服务返回了无法读取的响应，请检查模型配置或稍后重试。"
 
 
 def connect() -> sqlite3.Connection:
@@ -2711,8 +2732,21 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str, di
                                        "knowledge_source_count": len(knowledge_sources),
                                        "citation_membership_validated": True,
                                        "semantic_citation_grounding": "not_verified"}
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
-        return "模型服务暂时不可用，我先按已收集的信息继续引导：\n\n" + agent_followup(progress), "local_fallback", {"status": "fallback", "cited_sources": [], "invalid_citation_count": 0, "knowledge_source_count": len(knowledge_sources), "error_type": type(exc).__name__}
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            detail = model_http_failure_message(exc.code)
+        elif isinstance(exc, TimeoutError) or (
+            isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
+        ):
+            detail = "模型服务请求超时，请稍后重试。"
+        elif isinstance(exc, urllib.error.URLError):
+            detail = "无法连接模型服务，请检查网络后重试。"
+        else:
+            detail = "模型服务未返回可显示的回复，请重试或在设置中测试对话连接。"
+        return detail + "\n\n" + agent_followup(progress), "local_fallback", {
+            "status": "fallback", "cited_sources": [], "invalid_citation_count": 0,
+            "knowledge_source_count": len(knowledge_sources), "error_type": type(exc).__name__,
+        }
 
 
 def save_agent_reply_evidence(task_id: str, provider: str, inference: dict[str, Any],
