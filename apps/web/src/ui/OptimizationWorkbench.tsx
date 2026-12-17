@@ -13,7 +13,14 @@ type DiagnosticHypothesis = { category: string; title: string; confidence: strin
 type DiagnosticToolReadiness = { status: 'ready' | 'partial' | 'unavailable'; available_count: number; required_count: number; evidence_level: string; note: string; tools: { id: string; available: boolean; unavailable_reason?: string | null }[] }
 type ParetoPoint = { source: string; iteration?: number | null; title: string; experiment_id: string; metrics: Record<string, { value: number; direction: 'minimize' | 'maximize'; unit: string }>; changed_files: string[]; weighted_score?: number | null }
 type AgentPlan = { iteration: number; action_id: string; tool_call?: { arguments?: { action_id?: string } }; hypothesis?: string; rationale: string; expected_signal: string; confidence: string; model_source?: string; created_at?: string }
-type OptimizationState = { status: 'queued' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed' | 'cancelled'; stage: string; resume_stage?: string; pause_requested?: boolean; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; candidate_versions?: { version_id: string }[]; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[] }
+type MeasurementProgress = {
+  kind: 'baseline' | 'candidate'
+  iteration: number
+  phase: 'queued' | 'warmup' | 'sampling' | 'verifying'
+  completed: number
+  total: number
+}
+type OptimizationState = { status: 'queued' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed' | 'cancelled'; stage: string; resume_stage?: string; pause_requested?: boolean; iteration: number; max_iterations: number; samples_per_candidate?: number; warmup_runs?: number; no_improvement: number; baseline_median?: number | null; best_median: number | null; best_improvement_percent?: number; current_best_selection?: { source: string; experiment_id: string; reason: string; changed_files?: string[]; iteration?: number; improvement_percent?: number | null; correctness_status: string; constraint_status: string; comparison_status: string }; candidate_versions?: { version_id: string }[]; pareto_frontier?: ParetoPoint[]; pareto_recommendation?: { experiment_id: string; title: string; weighted_score: number | null; weights: Record<string, number>; explanation: string }; pareto_status?: string; metric?: string; metric_label?: string; objective?: string; stop_reason?: string | null; cancel_requested?: boolean; error?: string | null; iterations: Iteration[]; measurement_progress?: MeasurementProgress }
 type ExecutionTargetInfo = { selected: string; recommended: string; rationale: string; confidence: string; evidence: string[]; capabilities: { gpu_available: boolean; cuda_compiler: boolean; cuda_kernels: number; gpu_framework: boolean; gpu_backends?: string[]; languages: string[] }; options: { id: string; label: string; description: string }[] }
 type KnowledgeSource = { id: string; query: string; title: string; url: string; domain: string; snippet: string; fetched_at: string; source_kind?: string; path?: string; line_start?: number; line_end?: number; matched_terms?: string[]; score?: number; metadata?: { published_at?: string; modified_at?: string; version_hint?: string; license_hint?: string; technology_versions?: string[]; verification?: string; applicability?: { technology: string; page_version: string; status: string; detail: string }[] } }
 type EvidenceRecord = { id: string; evidence_type: string; source: string; status: string; summary: string; observed_at: string; data?: Record<string, unknown> }
@@ -237,6 +244,21 @@ export default function OptimizationWorkbench(props: Props) {
   const formatValue = (v?: number | null) => frameRate && v != null
     ? v.toFixed(3) + ' FPS' : metric(v, optimization?.metric, optimization?.metric_label)
   const scale = Math.max(0, baseline ?? 0, ...rounds.map(r => r.median ?? 0))
+  const chartRows = [
+    ...(baseline != null ? [{ name: '基线', value: baseline, status: 'baseline' }] : []),
+    ...rounds.map(round => ({ name: '第 ' + round.iteration + ' 轮', value: round.median, status: round.status })),
+  ]
+  const measurement = optimization?.measurement_progress
+  const measuringBaseline = active && optimization?.stage === 'baseline' && baseline == null
+  const measuringCandidate = active && optimization?.stage === 'measuring_candidate' &&
+    !rounds.some(round => round.iteration === optimization.iteration)
+  const liveRowName = measuringBaseline ? '基线' : measuringCandidate ? '第 ' + optimization.iteration + ' 轮' : null
+  if (liveRowName) chartRows.push({ name: liveRowName, value: null, status: 'measuring' })
+  const progressText = measurement?.phase === 'verifying' ? '核验结果中'
+    : measurement?.phase === 'warmup' ? '预热 ' + measurement.completed + '/' + measurement.total
+    : measurement?.phase === 'sampling' ? '采样 ' + measurement.completed + '/' + measurement.total
+    : '等待采样'
+  const progressPercent = measurement?.total ? measurement.completed / measurement.total * 100 : 0
   const activeConstraints = [
     props.hardConstraints.preserve_functional_output ? '保持功能正确性' : '按退出码检查正确性',
     props.hardConstraints.max_runtime_ms != null ? `运行时 ≤ ${props.hardConstraints.max_runtime_ms} ms` : '',
@@ -368,13 +390,20 @@ export default function OptimizationWorkbench(props: Props) {
           <section className="run-chart">
             <h3>各轮实测中位数</h3>
             <p>{optimization?.metric_label || props.primaryMetricLabel} · {props.objectiveDirection === 'maximize' ? '越高越好' : '越低越好'}</p>
-            {baseline == null ? <p>完成基线采样后，在这里对照每轮结果。</p> :
-              [{name: '基线', value: baseline, status: 'baseline'}, ...rounds.map(r => ({
-                name: '第 ' + r.iteration + ' 轮', value: r.median, status: r.status
-              }))].map(row => <div key={row.name} className="run-bar" data-result={row.status}>
-                <span>{row.name}</span><i><span style={{width: scale > 0 && row.value != null ? Math.max(0, row.value / scale * 100) + '%' : '0%'}}/></i>
+            {chartRows.length === 0 && <p>完成基线采样后，在这里对照每轮结果。</p>}
+            {chartRows.map(row => <div key={row.name} className="run-bar" data-result={row.status}>
+              <span>{row.name}</span>
+              {row.status === 'measuring' ? <>
+                <i role="progressbar" aria-label={row.name + '测量进度'}
+                  aria-valuenow={measurement?.total ? progressPercent : undefined} aria-valuetext={progressText}>
+                  <span style={{ width: progressPercent + '%' }}/>
+                </i>
+                <b>{progressText}</b>
+              </> : <>
+                <i><span style={{width: scale > 0 && row.value != null ? Math.max(0, row.value / scale * 100) + '%' : '0%'}}/></i>
                 <b>{row.value == null ? '无测量' : formatValue(row.value)}</b>
-              </div>)}
+              </>}
+            </div>)}
             <small>灰色为基线，蓝色为当前最佳候选。其他测量仅供对照。</small>
             <button onClick={() => showView('候选对比')}>查看验证状态与代码差异 <ArrowRight size={14}/></button>
           </section>

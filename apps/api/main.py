@@ -106,6 +106,7 @@ TASK_PREVIEWS.mkdir(parents=True, exist_ok=True)
 LOCK = threading.Lock()
 OPTIMIZER_LOCK = threading.Lock()
 ACTIVE_OPTIMIZERS: set[str] = set()
+OPTIMIZER_MEASUREMENT_PROGRESS: dict[str, dict[str, Any]] = {}
 ACTIVE_ANALYSES: set[str] = set()
 OPTIMIZER_CANCEL_EVENTS: dict[str, threading.Event] = {}
 OPTIMIZER_PAUSE_EVENTS: dict[str, threading.Event] = {}
@@ -6198,12 +6199,14 @@ def measure(task_id: str, kind: str, command: list[str], cwd: Path, config: dict
             cancel_event: threading.Event | None = None,
             reference_environment_signature: str | None = None,
             reference_accuracy: dict[str, Any] | None = None,
-            reference_gpu_events: dict[str, Any] | None = None) -> dict[str, Any]:
+            reference_gpu_events: dict[str, Any] | None = None,
+            report_progress: Callable[[str, int, int], None] | None = None) -> dict[str, Any]:
     scheduling = BENCHMARK_LANE.acquire(cancel_event, lambda: emit(
         task_id, "benchmark_queued", {"kind": kind, "summary": "等待当前基准实验结束。"}))
     try:
         return measure_in_lane(task_id, kind, command, cwd, config, reference_fingerprints,
-                               cancel_event, reference_environment_signature, scheduling, reference_accuracy, reference_gpu_events)
+                               cancel_event, reference_environment_signature, scheduling, reference_accuracy,
+                               reference_gpu_events, report_progress)
     finally:
         BENCHMARK_LANE.release()
 
@@ -6214,7 +6217,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             reference_environment_signature: str | None = None,
             scheduling: dict[str, Any] | None = None,
             reference_accuracy: dict[str, Any] | None = None,
-            reference_gpu_events: dict[str, Any] | None = None) -> dict[str, Any]:
+            reference_gpu_events: dict[str, Any] | None = None,
+            report_progress: Callable[[str, int, int], None] | None = None) -> dict[str, Any]:
     runs = config["measure_runs"]
     adaptive_extra_runs = int(config.get("adaptive_extra_runs", 0))
     max_runs = runs + adaptive_extra_runs
@@ -6253,8 +6257,12 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             cancelled = True
             break
         if index < config["warmup_runs"]:
+            if report_progress:
+                report_progress("warmup", warmup_completed, config["warmup_runs"])
             warmup_attempted += 1
         else:
+            if report_progress:
+                report_progress("sampling", len(samples), max(runs, len(samples) + 1))
             measurement_attempted += 1
         with tempfile.TemporaryDirectory(prefix=f"{kind}-", dir=RUNS) as run_dir:
             worktree = Path(run_dir) / "project"
@@ -6405,6 +6413,8 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                     break
         index += 1
     valid = len(samples) >= runs and not errors
+    if report_progress and valid and not cancelled:
+        report_progress("verifying", len(samples), len(samples))
     boundary_evidence = {"status": "not_checked", "start_signature": environment_signature,
                          "end_signature": None, "end_environment": None,
                          "scope": "host identity at batch boundaries; transient load is not measured"}
@@ -7321,6 +7331,17 @@ def autonomous_optimization_worker(task_id: str) -> None:
     cancel_event = OPTIMIZER_CANCEL_EVENTS.get(task_id)
     pause_event = OPTIMIZER_PAUSE_EVENTS.get(task_id)
 
+    def measurement_progress(kind: str, iteration: int) -> Callable[[str, int, int], None]:
+        def publish(phase: str, completed: int, total: int) -> None:
+            with OPTIMIZER_LOCK:
+                OPTIMIZER_MEASUREMENT_PROGRESS[task_id] = {
+                    "kind": kind, "iteration": iteration, "phase": phase,
+                    "completed": completed, "total": total,
+                }
+
+        publish("queued", 0, 0)
+        return publish
+
     def cancellation_requested() -> bool:
         return bool(cancel_event and cancel_event.is_set())
 
@@ -7453,7 +7474,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
         baseline_build_approved = optimization_build_approval_required(task_id, config, selected_target)
         baseline = run_optimizer_tool(task_id, "optimization_measurement",
                                       lambda: measure(task_id, "baseline", config["baseline_command"], source_root, config,
-                                                      cancel_event=cancel_event),
+                                                      cancel_event=cancel_event,
+                                                      report_progress=measurement_progress("baseline", 0)),
                                       {"task_id": task_id, "kind": "baseline", "execution_approved": True,
                                        "build_approved": baseline_build_approved},
                                       {"execution_approved": True, "build_approved": baseline_build_approved})
@@ -7545,7 +7567,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature,
                                                           reference_accuracy=baseline.get("accuracy_metrics"),
-                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics")),
+                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics"),
+                                                          report_progress=measurement_progress("candidate", current_iteration)),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -7821,7 +7844,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                                                           best_fingerprints, cancel_event=cancel_event,
                                                           reference_environment_signature=baseline_environment_signature,
                                                           reference_accuracy=baseline.get("accuracy_metrics"),
-                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics")),
+                                                          reference_gpu_events=baseline.get("gpu_throughput_metrics"),
+                                                          report_progress=measurement_progress("candidate", current_iteration)),
                                           {"task_id": task_id, "kind": "candidate", "execution_approved": True,
                                            "build_approved": candidate_build_approved},
                                           {"execution_approved": True, "build_approved": candidate_build_approved},
@@ -7969,6 +7993,7 @@ def autonomous_optimization_worker(task_id: str) -> None:
             emit(task_id, "optimization_failed", {"summary": str(exc)[:400]})
     finally:
         with OPTIMIZER_LOCK:
+            OPTIMIZER_MEASUREMENT_PROGRESS.pop(task_id, None)
             ACTIVE_OPTIMIZERS.discard(task_id)
             OPTIMIZER_CANCEL_EVENTS.pop(task_id, None)
             OPTIMIZER_PAUSE_EVENTS.pop(task_id, None)
@@ -8651,6 +8676,15 @@ class Handler(BaseHTTPRequestHandler):
             optimization = read_optimization_state(task_id)
             task = task_row(task_id)
             if optimization and task:
+                stage = optimization.get("stage")
+                with OPTIMIZER_LOCK:
+                    progress = OPTIMIZER_MEASUREMENT_PROGRESS.get(task_id)
+                if progress and (
+                    (progress["kind"] == "baseline" and stage == "baseline")
+                    or (progress["kind"] == "candidate" and stage == "measuring_candidate"
+                        and progress["iteration"] == optimization.get("iteration"))
+                ):
+                    optimization["measurement_progress"] = progress
                 refresh_pareto_recommendation(
                     optimization, normalize_optimization_spec(json.loads(task["goal_json"] or "{}")))
             return self.reply(200, {"optimization": optimization})
