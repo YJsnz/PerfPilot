@@ -1,0 +1,11 @@
+--- a/main.cu
++++ b/main.cu
+@@ -10,7 +10,7 @@
+ 
+ // Change this default to 1 to try the tiled implementation in the same workload.
+ #ifndef TRANSPOSE_TILED
+-#define TRANSPOSE_TILED 0
++#define TRANSPOSE_TILED 1
+ #endif
+ 
+ namespace {

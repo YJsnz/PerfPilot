@@ -1,0 +1,38 @@
+--- a/main.py
++++ b/main.py
+@@ -9,14 +9,27 @@
+     services: dict[str, dict[str, int]] = {}
+     row_count = 0
+     with input_path.open("r", newline="", encoding="utf-8") as handle:
+-        for row in csv.DictReader(handle):
+-            item = services.setdefault(row["service"], {"requests": 0, "errors": 0, "bytes": 0, "latency_ms": 0})
+-            status = int(row["status"])
+-            item["requests"] += 1
+-            item["errors"] += status >= 500
+-            item["bytes"] += int(row["bytes"])
+-            item["latency_ms"] += int(row["latency_ms"])
+-            row_count += 1
++        reader = csv.reader(handle)
++        header = next(reader, None)
++        if header is not None:
++            columns = {name: index for index, name in enumerate(header)}
++            service_col = columns["service"]
++            status_col = columns["status"]
++            bytes_col = columns["bytes"]
++            latency_col = columns["latency_ms"]
++            for row in reader:
++                if not row:
++                    continue
++                service = row[service_col]
++                item = services.get(service)
++                if item is None:
++                    item = services[service] = {"requests": 0, "errors": 0, "bytes": 0, "latency_ms": 0}
++                status = int(row[status_col])
++                item["requests"] += 1
++                item["errors"] += status >= 500
++                item["bytes"] += int(row[bytes_col])
++                item["latency_ms"] += int(row[latency_col])
++                row_count += 1
+ 
+     summary = {"rows": row_count, "services": services}
+     canonical = json.dumps(summary, sort_keys=True, separators=(",", ":")).encode()

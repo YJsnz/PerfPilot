@@ -1,0 +1,46 @@
+--- a/main.py
++++ b/main.py
+@@ -3,7 +3,6 @@
+ import argparse
+ import hashlib
+ import json
+-import math
+ from pathlib import Path
+ 
+ 
+@@ -48,17 +47,28 @@
+     """Apply 3x3 Sobel gradients and emit a binary edge mask."""
+     edges = bytearray(width * height)
+     edge_count = 0
++    # Compute horizontal terms once per row and retain only three rows.
++    def horizontal(y: int):
++        row = pixels[y * width:(y + 1) * width]
++        left, middle, right = row[:-2], row[1:-1], row[2:]
++        return ([r - l for l, r in zip(left, right)],
++                [l + 2 * m + r for l, m, r in zip(left, middle, right)])
++
++    threshold_squared = max(0, threshold) ** 2
++    above_dx, above_sum = horizontal(0)
++    middle_dx, middle_sum = horizontal(1)
+     for y in range(1, height - 1):
++        below_dx, below_sum = horizontal(y + 1)
+         row = y * width
+-        for x in range(1, width - 1):
+-            tl, tc, tr = pixels[row - width + x - 1:row - width + x + 2]
+-            ml, mr = pixels[row + x - 1], pixels[row + x + 1]
+-            bl, bc, br = pixels[row + width + x - 1:row + width + x + 2]
+-            gx = -tl + tr - 2 * ml + 2 * mr - bl + br
+-            gy = -tl - 2 * tc - tr + bl + 2 * bc + br
+-            if math.isqrt(gx * gx + gy * gy) >= threshold:
++        for x, (a, m, b, top, bottom) in enumerate(
++                zip(above_dx, middle_dx, below_dx, above_sum, below_sum), 1):
++            gx = a + 2 * m + b
++            gy = bottom - top
++            if gx * gx + gy * gy >= threshold_squared:
+                 edges[row + x] = 255
+                 edge_count += 1
++        above_dx, above_sum = middle_dx, middle_sum
++        middle_dx, middle_sum = below_dx, below_sum
+     return bytes(edges), edge_count
+ 
+ 
