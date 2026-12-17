@@ -177,7 +177,7 @@ def validate_deepseek_key() -> tuple[bool, str]:
         if provider.name == "deepseek":
             result = provider.complete(
                 [{"role": "user", "content": "Reply with OK only."}],
-                max_tokens=1200, temperature=0.3, timeout=20,
+                max_tokens=1200, temperature=0.3, timeout=20, thinking=False,
             )
             if not result.content or not result.content.strip():
                 return False, "模型已列出，但对话接口未返回可显示的正文。"
@@ -2704,9 +2704,18 @@ def deepseek_reply(task_id: str, progress: dict[str, Any]) -> tuple[str, str, di
               "\n\n项目知识库检索片段（可能为空）：\n" + knowledge)
     messages = [{"role": "system", "content": system}, *history]
     try:
-        completion = configured_provider().complete(messages, max_tokens=1200, temperature=0.3, timeout=45)
+        completion = configured_provider().complete(
+            messages, max_tokens=4096, temperature=0.3, timeout=45, thinking=False,
+        )
         content = completion.content
-        if not isinstance(content, str) or not content.strip(): raise ValueError("empty response")
+        if not isinstance(content, str) or not content.strip():
+            reason = completion.finish_reason
+            detail = ("模型在生成正文前用完了输出预算，请重试。" if reason == "length"
+                      else "模型服务未返回可显示的回复，请重试或在设置中测试对话连接。")
+            return detail + "\n\n" + agent_followup(progress), "local_fallback", {
+                "status": "fallback", "cited_sources": [], "invalid_citation_count": 0,
+                "knowledge_source_count": len(knowledge_sources), "error_type": "EmptyCompletion",
+            }
         answer = content.strip()
         cited_numbers = sorted({int(value) for value in re.findall(r"\[来源\s+(\d+)\]", answer)})
         valid_numbers = [number for number in cited_numbers if 1 <= number <= len(knowledge_sources)]

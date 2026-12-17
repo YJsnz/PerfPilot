@@ -49,6 +49,7 @@ class ModelProvider(Protocol):
         response_format: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        thinking: bool | None = None,
     ) -> Completion: ...
 
     def list_models(self, *, timeout: int = 15) -> set[str]: ...
@@ -87,6 +88,7 @@ class OpenAICompatibleProvider:
         response_format: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        thinking: bool | None = None,
     ) -> Completion:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -101,6 +103,8 @@ class OpenAICompatibleProvider:
             payload["tools"] = tools
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
+        if self.name == "deepseek" and thinking is not None:
+            payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
         result = self._request("chat/completions", payload, timeout)
         choice = result["choices"][0]
         message = choice["message"]
