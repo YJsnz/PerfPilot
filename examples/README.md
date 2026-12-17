@@ -9,6 +9,7 @@
 | CPU 算法 | `vision-sobel` | Python 热点分析、等价算法优化、输出哈希对照 | Python 3，无第三方包 |
 | ONNX 视频视觉 | `vision_armor` | 视频目标/关键点检测、ONNX Runtime CUDA、FPS 对照与视觉预览 | NVIDIA GPU、Python 3、见项目 requirements.txt |
 | GPU / CUDA | `cuda-vector-add` | CUDA Kernel、编译、GPU 执行、Sanitizer 正确性检查 | NVIDIA GPU、CUDA Toolkit、C++ Host Compiler |
+| GPU / CUDA 访存优化 | `cuda-transpose` | 矩阵转置、共享内存分块、端到端性能对照 | NVIDIA GPU、CUDA Toolkit、C++ Host Compiler |
 | 数据管线 | `csv-pipeline` | 文件读取、解析、聚合、内存与 I/O 路径分析 | Python 3，无第三方包 |
 
 ### 运行准备与证据范围
