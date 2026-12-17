@@ -2839,7 +2839,7 @@ def validate_patch_candidate_scope(source_root: Path, candidate_root: Path,
 
     source_files, _ = inventory(source_root)
     candidate_files, _ = inventory(candidate_root)
-    if source_files != candidate_files:
+    if source_files.keys() != candidate_files.keys():
         raise ValueError("候选 Patch 不得新增、删除或重命名项目文件。")
     if not set(changed_files).issubset(source_files):
         raise ValueError("Patch 修改路径不在项目文件清单中。")
@@ -6301,7 +6301,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                                                "reason": "invalid_or_duplicate_record", "independently_verified": False})
             if result.get("execution_backend_evidence"):
                 execution_backend_samples.append(result["execution_backend_evidence"])
-            if result.get("vision_stage_evidence", {}).get("status") == "measured":
+            if (result.get("vision_stage_evidence") or {}).get("status") == "measured":
                 vision_stage_samples.append(result["vision_stage_evidence"]["stages_ms"])
             if result.get("process_resources"):
                 process_resource_samples.append(result["process_resources"])
@@ -6407,7 +6407,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                      "measured" if metric_contract and metric_contract["adapter_id"] == "runner_process_io" and sum(1 for item in process_resource_samples if item.get(config["metric"]) is not None) == len(samples) else
                      "inconclusive")
     sample_count = len(samples)
-    resources_complete = len(process_resource_samples) == sample_count and all(item.get("status") == "measured" for item in process_resource_samples)
+    resources_complete = sample_count > 0 and len(process_resource_samples) == sample_count and all(item.get("status") == "measured" for item in process_resource_samples)
     cpu_times = [item["cpu_time_seconds"] for item in process_resource_samples if item.get("cpu_time_seconds") is not None]
     rss_values = [item["peak_rss_mb"] for item in process_resource_samples if item.get("peak_rss_mb") is not None]
     io_read_values = [item["read_bytes"] for item in process_resource_samples if item.get("read_bytes") is not None]
@@ -6465,11 +6465,11 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
                          "passed" if check_statuses else "not_configured")
     resource_metrics = {
         "cpu_time_seconds": {"status": "measured" if resources_complete and len(cpu_times) == sample_count else "unavailable",
-                             "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if len(cpu_times) == sample_count else None},
+                             "unit": "s", "samples": cpu_times, "median": statistics.median(cpu_times) if cpu_times and len(cpu_times) == sample_count else None},
         "peak_rss_mb": {"status": "measured" if resources_complete and len(rss_values) == sample_count else "unavailable",
                          "unit": "MiB", "samples": rss_values,
-                         "median": statistics.median(rss_values) if len(rss_values) == sample_count else None,
-                         "peak": max(rss_values) if len(rss_values) == sample_count else None},
+                         "median": statistics.median(rss_values) if rss_values and len(rss_values) == sample_count else None,
+                         "peak": max(rss_values) if rss_values and len(rss_values) == sample_count else None},
         "peak_vram_gb": {"status": "measured" if len(gpu_vram_values) == sample_count and sample_count > 0 else
                           "not_configured" if "peak_vram_gb" not in config.get("secondary_objectives", []) and config.get("metric") != "peak_vram_gb" else
                           "unavailable" if not gpu_vram_values else "partial",
@@ -6489,10 +6489,10 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
             "peak": max([item["working_tree_peak_bytes"] / (1024 * 1024) for item in process_resource_samples
                          if item.get("working_tree_peak_bytes") is not None], default=None),
         },
-        "read_bytes": {"status": "measured" if len(io_read_values) == sample_count else "unavailable", "unit": "bytes",
-                        "samples": io_read_values, "median": statistics.median(io_read_values) if len(io_read_values) == sample_count else None},
-        "write_bytes": {"status": "measured" if len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
-                         "samples": io_write_values, "median": statistics.median(io_write_values) if len(io_write_values) == sample_count else None},
+        "read_bytes": {"status": "measured" if io_read_values and len(io_read_values) == sample_count else "unavailable", "unit": "bytes",
+                        "samples": io_read_values, "median": statistics.median(io_read_values) if io_read_values and len(io_read_values) == sample_count else None},
+        "write_bytes": {"status": "measured" if io_write_values and len(io_write_values) == sample_count else "unavailable", "unit": "bytes",
+                         "samples": io_write_values, "median": statistics.median(io_write_values) if io_write_values and len(io_write_values) == sample_count else None},
         "throughput": {"status": "measured" if len(throughput_samples) == sample_count and sample_count > 0 else
                        "not_configured" if "throughput" not in config.get("secondary_objectives", []) and config.get("metric") != "throughput" else "unavailable",
                        "unit": "items/s", "samples": throughput_samples,
@@ -6682,7 +6682,7 @@ def measure_in_lane(task_id: str, kind: str, command: list[str], cwd: Path, conf
               "accuracy_metrics": accuracy_metrics,
               "gpu_throughput_metrics": gpu_event_metrics,
               "execution_backend_evidence": {
-                  "status": (execution_backend_samples[0]["status"] if len(execution_backend_samples) == len(samples)
+                  "status": (execution_backend_samples[0]["status"] if execution_backend_samples and len(execution_backend_samples) == len(samples)
                              and all(item["status"] == execution_backend_samples[0]["status"] for item in execution_backend_samples)
                              else "mixed" if execution_backend_samples and len(execution_backend_samples) == len(samples)
                              else "partial" if execution_backend_samples else "unreported"),
