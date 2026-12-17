@@ -45,9 +45,20 @@
 #root .run-bar[data-result="best"] i span { background: #006cea; }
 #root .run-bar[data-result="measuring"] i span { background: var(--pp-accent); }
 #root .run-bar[data-result="measuring"] b { color: var(--pp-accent); font-size: 13px; }
+.run-bar-preparing {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pp-accent);
+  font-size: 13px;
+}
+.run-bar-preparing svg { flex-shrink: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .run-bar[data-result="measuring"] i span { transition: width 180ms ease-out; }
+  .run-bar-preparing svg { animation: run-bar-spinner 900ms linear infinite; }
 }
+@keyframes run-bar-spinner { to { transform: rotate(360deg); } }
 #root .run-bar b { font: 600 15px var(--pp-font-display); font-variant-numeric: tabular-nums; text-align: right; }
 #root .experiment-desk .optimizer-context-strip { position: static; grid-template-columns: repeat(2,minmax(0,1fr)); }
 #root .experiment-desk .optimizer-context-goal { grid-column: 1/-1; grid-row: auto; }

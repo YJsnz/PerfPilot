@@ -7785,6 +7785,8 @@ def autonomous_optimization_worker(task_id: str) -> None:
                         continue
                     break
                 trial_root = CANDIDATES / f"{task_id}-trial-{uuid.uuid4().hex}"
+                state.update(stage="applying_candidate")
+                write_optimization_state(task_id, state)
                 patch_result = run_optimizer_tool(task_id, "apply_trial_patch",
                                                   lambda: apply_trial_patch(best_root, trial_root, proposal["unified_diff"]),
                                                   {"task_id": task_id, "execution_approved": True, "patch_validated": True},

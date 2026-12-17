@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
-import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, Package, Pause, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowRight, BookOpen, Check, Circle, Clock3, Cpu, ExternalLink, FileCode2, GitBranch, Globe2, LoaderCircle, Package, Pause, Play, RotateCcw, ShieldCheck, Sparkles, Square, Trophy, Video } from 'lucide-react'
 import Button from './primitives/Button'
 
 const API = 'http://127.0.0.1:8765/api'
@@ -125,7 +125,7 @@ type Props = {
 
 const stages: Record<string, string> = {
   queued: '准备 Runner', knowledge_search: '检索项目资料', baseline: '采集基线', profiling: '分析热点',
-  generating_candidate: '生成候选', measuring_candidate: '验证与测量', paused: '已在安全检查点暂停',
+  generating_candidate: '生成候选', applying_candidate: '应用候选代码', measuring_candidate: '验证与测量', paused: '已在安全检查点暂停',
   complete: '迭代完成', failed: '需要处理'
 }
 
@@ -250,10 +250,16 @@ export default function OptimizationWorkbench(props: Props) {
   ]
   const measurement = optimization?.measurement_progress
   const measuringBaseline = active && optimization?.stage === 'baseline' && baseline == null
-  const measuringCandidate = active && optimization?.stage === 'measuring_candidate' &&
-    !rounds.some(round => round.iteration === optimization.iteration)
-  const liveRowName = measuringBaseline ? '基线' : measuringCandidate ? '第 ' + optimization.iteration + ' 轮' : null
-  if (liveRowName) chartRows.push({ name: liveRowName, value: null, status: 'measuring' })
+  const stage = optimization?.stage
+  const iteration = optimization?.iteration ?? 0
+  const preparingCandidate = stage === 'generating_candidate' || stage === 'applying_candidate'
+  const hasActiveCandidate = active && iteration > 0 && (preparingCandidate || stage === 'measuring_candidate') &&
+    !rounds.some(round => round.iteration === iteration)
+  if (measuringBaseline) chartRows.push({ name: '基线', value: null, status: 'measuring' })
+  if (hasActiveCandidate) chartRows.push({
+    name: '第 ' + iteration + ' 轮', value: null, status: preparingCandidate ? 'preparing' : 'measuring',
+  })
+  const preparationText = stage === 'applying_candidate' ? '正在应用候选代码' : 'Agent 正在思考并生成方案'
   const progressText = measurement?.phase === 'verifying' ? '核验结果中'
     : measurement?.phase === 'warmup' ? '预热 ' + measurement.completed + '/' + measurement.total
     : measurement?.phase === 'sampling' ? '采样 ' + measurement.completed + '/' + measurement.total
@@ -371,7 +377,8 @@ export default function OptimizationWorkbench(props: Props) {
               ['knowledge_search', '检索资料', '联网 RAG'], ['baseline', '基线', `至少 ${sampleBudget} 次`], ['profiling', '定位热点', 'cProfile'],
               ['generating_candidate', '生成候选', '按证据改代码'], ['measuring_candidate', '验证并比较', `正确性 + 至多 ${sampleBudget + adaptiveExtraBudget} 次`]
             ].map(([key, title, subtitle], index) => {
-              const currentIndex = active ? (['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(optimization?.stage || '')) : -1
+              const pipelineStage = stage === 'applying_candidate' ? 'generating_candidate' : stage
+              const currentIndex = active ? ['knowledge_search', 'baseline', 'profiling', 'generating_candidate', 'measuring_candidate'].indexOf(pipelineStage || '') : -1
               const done = index < currentIndex
               const current = active && index === currentIndex
               return <div className={`optimizer-stage ${done ? 'done' : ''} ${current ? 'current' : ''}`} key={key}>
@@ -393,7 +400,10 @@ export default function OptimizationWorkbench(props: Props) {
             {chartRows.length === 0 && <p>完成基线采样后，在这里对照每轮结果。</p>}
             {chartRows.map(row => <div key={row.name} className="run-bar" data-result={row.status}>
               <span>{row.name}</span>
-              {row.status === 'measuring' ? <>
+              {row.status === 'preparing' ? <span className="run-bar-preparing" role="status">
+                <LoaderCircle size={15} aria-hidden="true"/>
+                {preparationText}
+              </span> : row.status === 'measuring' ? <>
                 <i role="progressbar" aria-label={row.name + '测量进度'}
                   aria-valuenow={measurement?.total ? progressPercent : undefined} aria-valuetext={progressText}>
                   <span style={{ width: progressPercent + '%' }}/>
