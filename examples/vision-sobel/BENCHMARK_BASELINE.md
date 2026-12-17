@@ -1,5 +1,8 @@
 # Sobel 基线测量记录
 
+此处保留历史测量。2026-12-17 修复了仓库中的 PGM 输入文件，当前结果见
+examples/PERFORMANCE_RESULTS.md。旧校验值不适用于重建后的输入。
+
 - 测量日期：2026-10-29（Asia/Shanghai）
 - 环境：Windows 10.0.26200；Python 3.14.6；无第三方依赖
 - 入口：`python main.py samples/checkerboard.pgm --output artifacts/edges.pgm`

@@ -10,6 +10,8 @@ A dependency-free grayscale image processing project for exercising PerfPilot's 
 - Algorithm: 3×3 Sobel gradient magnitude thresholding.
 - Output: a binary edge-mask PGM plus a stable JSON summary with the edge-pixel count and output checksum.
 
+If the PGM fixture needs to be restored, run python generate_fixture.py from this directory.
+
 ## Run
 
 ```powershell
